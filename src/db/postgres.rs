@@ -141,6 +141,10 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// An open PostgreSQL connection.
+///
+/// Cloning shares the pool, so a second handle can be handed to another view
+/// without opening more connections.
+#[derive(Clone)]
 pub struct Connection {
     pool: PgPool,
 }

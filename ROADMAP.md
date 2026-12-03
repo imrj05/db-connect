@@ -26,7 +26,8 @@ the tests, and — where they are user-visible — that inspection.
 | Theme tokens and component kit | in use by the shell and the dev gallery |
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
-| Schemas, tables, queries, results | not started |
+| Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
+| Queries and results | not started |
 | CI, first commit | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
@@ -45,6 +46,8 @@ needs a `trust` server and fails on a `scram` one by design.
 - [x] Extract design tokens into `src/theme.rs`.
 - [x] Build the component kit (`Panel`, `Button`, `EmptyState`, `ListRow`, `TextField`) and the `DB_CONNECT_GALLERY=1` dev screen.
 - [x] Split `src/lib.rs` from `src/main.rs` so `tests/` can import the crate.
+- [x] Debug-only env autoconnect (`DB_CONNECT_AUTOCONNECT=1`) so connected screens
+  can be verified without typing; compiled out of release builds.
 - [x] Run and visually inspect the app (2026-12-03).
 - [ ] Establish a first commit.
 - [ ] Add CI for formatting, build, and tests.
@@ -117,19 +120,30 @@ Not yet observed: Disconnect returning to `Idle`, and the unreachable-host messa
 
 - [x] Read schemas from the database (`Connection::schemas`).
 - [x] Read tables and views from the database (`Connection::tables`).
-- [ ] List schemas in the explorer UI.
-- [ ] List tables and views in the explorer UI.
-- [ ] Expand/collapse the tree (reuse `SidebarSection` and `ListRow`).
+- [x] List schemas in the explorer UI.
+- [x] List tables and views in the explorer UI, marking views.
+- [x] Expand and collapse a schema in the explorer UI.
 - [ ] Open a table.
-- [ ] Show loading, empty, and error states.
+- [ ] Show loading, empty, and error states — implemented, none observed yet.
 
 **Acceptance:** explorer data matches the test database and updates correctly after
-reconnecting.
+reconnecting. *Partly met: a disposable server's `public` schema, `widgets` table, and
+`widget_view` view rendered correctly, including the expanded state. Not observed: the
+expand/collapse click (the OS blocks synthetic input for this process, so the state
+was driven programmatically instead), loading/empty/error states, and reconnect
+behaviour.*
 
 ## Phase 3 — Read-only queries and results
 
 **Goal:** complete the main database-client workflow.
 
+- [x] Read column metadata for completion (`Connection::columns`, types and primary keys).
+- [x] SQL completion engine (`src/sql/completion.rs`): scope from the statement, alias
+  resolution, `*` for qualified tables, keywords, functions, ranking, string/comment
+  suppression.
+- [ ] SQL editor view: multiline input, gutter, syntax colours, caret readout.
+- [ ] Completion popup wired to the engine, keyboard driven.
+- [ ] Load the catalog when a connection opens.
 - [ ] Add SQL input.
 - [ ] Run a query using a restricted database role.
 - [ ] Render column names and results.
@@ -173,7 +187,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 19 tests: settings validation, password redaction, error text, text-field editing, form-to-config mapping, auth-failure wording |
+| Unit | 22 tests: settings validation, password redaction, error text, text-field editing, form-to-config mapping, auth-failure wording, icon assets |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -181,6 +195,16 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Run the ignored integration tests against a disposable database (2026-12-03),
   including a `trust` server for the passwordless case.
 - [ ] Add read-only enforcement, timeout, cancellation, and disconnect-during-query tests (Phase 3).
+
+### Design
+
+- [x] Document the interface contract in [design.md](design.md): layout, colour, type,
+  spacing, components, grid states, overlays, keyboard, accessibility, motion.
+- [x] Add the tokens named in design.md §14 (`env_*`, `selection`, `surface_muted`,
+  `border_subtle`, cell states), switch `accent` to blue, and move the shell to the
+  light-first chrome.
+- [ ] Build the shell from design.md (toolbar, environment pill, status bar).
+- [ ] Build the read-only data grid to design.md §8.
 
 ### Platform and packaging
 
@@ -198,6 +222,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 | `sqlx` 0.8.6 on a dedicated Tokio runtime | decided | 0.9.1 requires exactly rustc 1.94.0 and is very new |
 | No TLS in Phase 1 | decided | `ssl_mode(Prefer)`; servers requiring TLS fail loudly. Add `tls-rustls` with the connection form |
 | Credentials in memory only for now | decided | profiles and keychain belong to Phase 4 |
+| Env autoconnect for verification | decided | debug builds only (`cfg(debug_assertions)`), documented in the README |
+| Icons: Heroicons via the `heroicons` crate | decided | type-checked names/variants; colour baked into the SVG per tone because GPUI 0.2.2 does not tint |
 | Read-only first usable release | proposed | aligns with the safety model |
 | macOS first only | proposed | do not promise parity until each platform builds |
 | Import data from the Tauri app | open | needs a migration design before replacing the old app |
@@ -205,9 +231,11 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 ## Known gaps and risks
 
-- **Only one server has been exercised.** PostgreSQL 16 in a local container on a
-  non-default port; no remote server, no TLS, no IPv6-only host, no passwordless
-  authentication.
+- **Only local, over-privileged servers have been exercised.** A Docker container
+  with `scram` (authentication enforced) and a Homebrew PostgreSQL 16 whose
+  `pg_hba.conf` trusts loopback (any password accepted). The connecting role is a
+  superuser in both, so no read-only role, remote host, TLS, or IPv6-only host has
+  been tried.
 - **One window size has been inspected.** 1100×720 on one display; resizing, other
   displays, and high-DPI scaling are unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
@@ -238,6 +266,44 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
   added the component kit and gallery; added `sqlx`/`tokio`, the Tokio bridge,
   `ConnectionConfig` with validation and redaction, `DbError`, `Connection` with a
   timeout, the lib/bin split, and the integration test scaffold.
+- **2026-12-03** — SQL completion: `Connection::columns` (pg_catalog, PostgreSQL type
+  names, primary keys) and a pure completion engine in `src/sql/completion.rs` — 15
+  unit tests and a live-metadata integration test. The tests caught three defects on
+  the way: `where` was missing from the keyword list, `from a, b` lists were not parsed,
+  and a trailing identifier was treated as a table position even when it was the word
+  being typed. Not visible in the app yet: there is no editor or popup.
+- **2026-12-03** — Applied design.md's token pass: blue `accent`/`selection` (AA on
+  white), `env_local`/`env_staging`/`env_prod`, `surface_muted`, `border_subtle`,
+  `cell_dirty_bg`, `cell_match`, `overlay_scrim`; light sidebar with a hairline border;
+  sidebar section labels at 11px muted; icon tones renamed `Primary`/`Muted` because a
+  light sidebar made the old surface-based tones identical. Verified in the window
+  against the installed PostgreSQL.
+- **2026-12-03** — Wrote `design.md`, the interface contract for the rewrite, from the
+  TablePlus reference screenshots plus the Tauri app's `DESIGN.md`/`design-system.md`.
+  It records the layout model, tokens, component anatomy, grid states, overlay
+  patterns, keyboard map, accessibility requirements, an implementation map of what
+  exists and what is missing, and four open decisions (chrome tone, accent hue, fonts,
+  grid density).
+- **2026-12-03** — Icons: added the `heroicons` crate (v2.2.0, no default
+  features), an `AssetSource` that serves type-checked icons tinted per surface, and
+  applied them to the sidebar brand, schema chevrons, and table rows, plus an Icons
+  panel in the dev gallery. Verified in the window on both tones. Two GPUI 0.2.2
+  constraints are documented in the README: assets must come from `AssetSource`, and
+  an SVG is only painted when its element has a `text_color`.
+- **2026-12-03** — Checked the app and the metadata tests against an installed
+  Homebrew PostgreSQL 16 on `:5432` (`db_connect_test`): connected from the UI and
+  listed `public`. The server trusts loopback, so any password is accepted there and
+  `rejects_a_wrong_password` fails by design; the metadata test creates and drops its
+  own schema, leaving the database unchanged.
+- **2026-12-03** — Explorer: `src/ui/explorer.rs` mirrors the form's connection via an
+  observer, loads schemas on attach, tables on expand, and renders a sidebar tree with
+  `ListRow`'s new sidebar tone; `Connection` is now cheaply cloneable so the tree
+  shares the form's pool. Verified against a disposable server; the expand click was
+  driven programmatically because the OS blocks synthetic input here.
+- **2026-12-03** — Replaced the throwaway verification harness with a documented
+  debug-only autoconnect (`DB_CONNECT_AUTOCONNECT` plus `DB_CONNECT_*`), confirmed by
+  running the app against a disposable server: the form pre-filled and reached
+  `Connected` without any typing.
 - **2026-12-03** — Phase 2 data layer: `Connection::execute`, `schemas()`, and
   `tables(schema)` in `src/db/metadata.rs`, hiding PostgreSQL's own schemas and
   distinguishing base tables from views; verified against a disposable server with a

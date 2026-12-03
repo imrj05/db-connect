@@ -1,6 +1,6 @@
 //! The fixed navigation column and the labelled groups inside it.
 
-use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, px, svg, AnyElement, App, FontWeight, SharedString, Window};
 
 use crate::theme::Theme;
 
@@ -8,6 +8,7 @@ use crate::theme::Theme;
 #[derive(IntoElement)]
 pub struct Sidebar {
     title: SharedString,
+    icon: Option<SharedString>,
     sections: Vec<AnyElement>,
 }
 
@@ -15,8 +16,15 @@ impl Sidebar {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            icon: None,
             sections: Vec::new(),
         }
+    }
+
+    /// A leading icon for the brand, given as an asset path.
+    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon = Some(icon.into());
+        self
     }
 
     pub fn section(mut self, section: impl IntoElement) -> Self {
@@ -38,13 +46,29 @@ impl RenderOnce for Sidebar {
             .gap_6()
             .p_6()
             .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
             .text_color(theme.sidebar_text)
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
-            )
+            .child({
+                let mut header = div().flex().items_center().gap_2();
+
+                if let Some(icon) = self.icon {
+                    header = header.child(
+                        svg()
+                            .path(icon)
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .text_color(Theme::default().sidebar_text),
+                    );
+                }
+
+                header.child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.title),
+                )
+            })
             .children(self.sections)
     }
 }
@@ -72,11 +96,18 @@ impl SidebarSection {
 
 impl RenderOnce for SidebarSection {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let theme = Theme::default();
+
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_sm().child(self.title))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.sidebar_text_muted)
+                    .child(self.title),
+            )
             .children(self.children)
     }
 }

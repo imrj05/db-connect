@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use db_connect_gpui::db::{ConfigError, Connection, ConnectionConfig, DbError, TableKind};
+use db_connect_gpui::sql::{complete, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -131,6 +132,69 @@ async fn lists_schemas_tables_and_views() {
         .await
         .expect("could not list tables");
     assert!(missing.is_empty());
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn suggests_columns_from_live_metadata() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_complete";
+    connection
+        .execute(&format!("drop schema if exists {schema} cascade"))
+        .await
+        .expect("could not clear the test schema");
+    connection
+        .execute(&format!("create schema {schema}"))
+        .await
+        .expect("could not create the test schema");
+    connection
+        .execute(&format!(
+            "create table {schema}.widgets (
+                 id serial primary key,
+                 price numeric,
+                 created_at timestamptz
+             )"
+        ))
+        .await
+        .expect("could not create the test table");
+
+    let columns = connection
+        .columns(schema, "widgets")
+        .await
+        .expect("could not list columns");
+    assert_eq!(columns.len(), 3, "got {columns:?}");
+    assert_eq!(columns[0].name, "id");
+    assert_eq!(columns[0].type_name, "int4");
+    assert!(columns[0].primary_key);
+    assert_eq!(columns[1].type_name, "numeric");
+    assert!(!columns[1].primary_key);
+    assert_eq!(columns[2].type_name, "timestamptz");
+
+    let mut catalog = Catalog::new();
+    catalog.insert(schema, "widgets", columns);
+
+    let sql = format!("select w. from {schema}.widgets w");
+    let suggestions = complete(&catalog, &sql, "select w.".len());
+    assert_eq!(suggestions[0].label, "*");
+    assert_eq!(suggestions[0].detail.as_deref(), Some("widgets"));
+    assert!(
+        suggestions
+            .iter()
+            .any(|suggestion| suggestion.label == "created_at"
+                && suggestion.detail.as_deref() == Some("timestamptz")),
+        "got {:?}",
+        suggestions.iter().map(|s| &s.label).collect::<Vec<_>>()
+    );
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

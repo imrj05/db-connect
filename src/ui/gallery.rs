@@ -2,9 +2,10 @@
 //!
 //! Run with `DB_CONNECT_GALLERY=1 cargo run` to inspect the components.
 
-use gpui::{div, prelude::*, Context, Entity, Window};
+use gpui::{div, prelude::*, px, svg, Context, Entity, Window};
 
 use super::{Button, EmptyState, ListRow, Panel, TextField};
+use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
 pub struct Gallery {
@@ -74,6 +75,24 @@ impl Render for Gallery {
                 ),
             )
             .child(
+                Panel::new("Icons")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(icon(IconKind::CircleStack))
+                            .child(icon(IconKind::TableCells))
+                            .child(icon(IconKind::ChevronRight))
+                            .child(icon(IconKind::ChevronDown)),
+                    )
+                    .child(
+                        ListRow::new("icon-row", "widgets")
+                            .icon(IconKind::TableCells.path(IconTone::Primary))
+                            .detail("A list row with a leading icon"),
+                    ),
+            )
+            .child(
                 Panel::new("Text field").child(host.clone()).child(
                     div()
                         .flex()
@@ -95,4 +114,12 @@ impl Render for Gallery {
                 ),
             )
     }
+}
+
+fn icon(kind: IconKind) -> impl IntoElement {
+    svg()
+        .path(kind.path(IconTone::Primary))
+        .w(px(24.0))
+        .h(px(24.0))
+        .text_color(Theme::default().text)
 }

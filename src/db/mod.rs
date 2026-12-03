@@ -7,6 +7,6 @@ mod metadata;
 mod postgres;
 mod runtime;
 
-pub use metadata::{Table, TableKind};
+pub use metadata::{Column, Table, TableKind};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError};
 pub use runtime::{run, spawn};

@@ -1,9 +1,11 @@
-//! Design tokens for the DB Connect shell.
+//! Design tokens for the app, following `design.md`.
 //!
-//! Components read colors from here instead of hardcoding them, so the whole
-//! shell can be re-themed from one place.
+//! Components read colours from here instead of hardcoding them, so the shell can
+//! be re-themed from one place. Semantics are the authority: blue owns selection
+//! and primary action, green owns local/connected, amber owns staging and unsaved
+//! changes, red owns production and destruction.
 
-use gpui::{rgb, Rgba};
+use gpui::{rgb, rgba, Rgba};
 
 /// Semantic colors shared by every component.
 #[derive(Clone, Copy)]
@@ -18,10 +20,18 @@ pub struct Theme {
     pub text_subtle: Rgba,
     /// Background of raised surfaces such as panels and inputs.
     pub surface: Rgba,
+    /// Background of toolbars, grid headers, and the status bar.
+    pub surface_muted: Rgba,
     /// Hairline border around raised surfaces.
     pub border: Rgba,
+    /// Lighter divider inside a surface, such as a cell edge.
+    pub border_subtle: Rgba,
     /// Background of hovered rows and secondary controls.
     pub hover: Rgba,
+    /// Background of a selected row or cell.
+    pub selection: Rgba,
+    /// Text drawn on a selected row or cell.
+    pub selection_text: Rgba,
     /// Accent used for primary actions and focus.
     pub accent: Rgba,
     /// Accent of a hovered primary action.
@@ -34,33 +44,62 @@ pub struct Theme {
     pub disabled_text: Rgba,
     /// Error text and destructive states.
     pub danger: Rgba,
+    /// Local environment and connected states.
+    pub env_local: Rgba,
+    /// Staging environment and unsaved changes.
+    pub env_staging: Rgba,
+    /// Production environment and destructive intent.
+    pub env_prod: Rgba,
+    /// Background of a cell with an unsaved edit.
+    pub cell_dirty_bg: Rgba,
+    /// Ring around a cell matching the current search.
+    pub cell_match: Rgba,
+    /// Scrim behind modals and sheets.
+    pub overlay_scrim: Rgba,
     /// Sidebar background.
     pub sidebar: Rgba,
     /// Primary text on the sidebar.
     pub sidebar_text: Rgba,
     /// Secondary text on the sidebar.
     pub sidebar_text_muted: Rgba,
+    /// Hovered or selected row on the sidebar.
+    pub sidebar_hover: Rgba,
+    /// Error text on the sidebar.
+    pub sidebar_danger: Rgba,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            canvas: rgb(0xf7f7f5),
-            text: rgb(0x202522),
-            text_muted: rgb(0x5a6860),
-            text_subtle: rgb(0x69786e),
+            canvas: rgb(0xf9f9fb),
+            text: rgb(0x1c2230),
+            text_muted: rgb(0x6b7280),
+            text_subtle: rgb(0x9aa1ad),
             surface: rgb(0xffffff),
-            border: rgb(0xdcdcd6),
-            hover: rgb(0xeceee9),
-            accent: rgb(0x2f6f57),
-            accent_hover: rgb(0x285f4a),
+            surface_muted: rgb(0xf2f3f6),
+            border: rgb(0xd5d8de),
+            border_subtle: rgb(0xe4e6ea),
+            hover: rgb(0xeceef1),
+            selection: rgb(0x2563eb),
+            selection_text: rgb(0xffffff),
+            // 5.3:1 against white, so control text on it passes WCAG AA.
+            accent: rgb(0x2563eb),
+            accent_hover: rgb(0x1d4fd8),
             accent_text: rgb(0xffffff),
             disabled: rgb(0xe4e6e1),
             disabled_text: rgb(0x9aa39c),
-            danger: rgb(0xb3261e),
-            sidebar: rgb(0x1d2925),
-            sidebar_text: rgb(0xf1f5f1),
-            sidebar_text_muted: rgb(0xa8bbb0),
+            danger: rgb(0xb91c1c),
+            env_local: rgb(0x10b981),
+            env_staging: rgb(0xf59e0b),
+            env_prod: rgb(0xef4444),
+            cell_dirty_bg: rgb(0xfef3c7),
+            cell_match: rgb(0xef4444),
+            overlay_scrim: rgba(0x0a0e1638),
+            sidebar: rgb(0xf2f3f6),
+            sidebar_text: rgb(0x1c2230),
+            sidebar_text_muted: rgb(0x6b7280),
+            sidebar_hover: rgb(0xe4e7ec),
+            sidebar_danger: rgb(0xb91c1c),
         }
     }
 }

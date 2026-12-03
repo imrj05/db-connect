@@ -18,6 +18,15 @@ pub enum TableKind {
     View,
 }
 
+/// A column of a table, as completion and the grid need it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Column {
+    pub name: String,
+    /// The internal PostgreSQL type name, such as `int4` or `timestamptz`.
+    pub type_name: String,
+    pub primary_key: bool,
+}
+
 impl Connection {
     /// Lists the schemas a user would browse.
     ///
@@ -63,6 +72,47 @@ impl Connection {
                     } else {
                         TableKind::BaseTable
                     },
+                })
+            })
+            .collect()
+    }
+}
+
+impl Connection {
+    /// Lists `table`'s columns in declaration order.
+    pub async fn columns(&self, schema: &str, table: &str) -> Result<Vec<Column>, DbError> {
+        let rows = sqlx::query(
+            "select a.attname as name,
+                    t.typname as type_name,
+                    exists (
+                        select 1
+                        from pg_index i
+                        where i.indrelid = c.oid
+                          and i.indisprimary
+                          and a.attnum = any(i.indkey::int2[])
+                    ) as primary_key
+             from pg_attribute a
+             join pg_class c on c.oid = a.attrelid
+             join pg_namespace n on n.oid = c.relnamespace
+             join pg_type t on t.oid = a.atttypid
+             where n.nspname = $1
+               and c.relname = $2
+               and a.attnum > 0
+               and not a.attisdropped
+             order by a.attnum",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(self.pool())
+        .await
+        .map_err(DbError::from_sqlx)?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(Column {
+                    name: row.try_get("name").map_err(DbError::from_sqlx)?,
+                    type_name: row.try_get("type_name").map_err(DbError::from_sqlx)?,
+                    primary_key: row.try_get("primary_key").map_err(DbError::from_sqlx)?,
                 })
             })
             .collect()

@@ -2,7 +2,9 @@
 
 A ground-up native GPUI rewrite of DB Connect. It currently opens a window with a sidebar and a PostgreSQL connection form that can connect and disconnect. It cannot browse schemas, run queries, or manage data yet.
 
-[ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions behind it.
+[ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions
+behind it. [design.md](design.md) is the interface contract: layout, tokens, components,
+grid states, and the gaps between that spec and the current code.
 
 ## Setup and run
 
@@ -35,6 +37,37 @@ To inspect the component kit, run the development gallery:
 DB_CONNECT_GALLERY=1 cargo run
 ```
 
+## Icons
+
+Icons come from [Heroicons](https://heroicons.com) through the `heroicons` crate
+(v2.2.0), so icon names and variants are checked at compile time rather than at
+runtime. `src/icons.rs` serves them to GPUI:
+
+```rust
+svg().path(IconKind::ChevronRight.path(IconTone::Sidebar))
+```
+
+Two GPUI 0.2.2 details shape that module. SVGs are resolved through `AssetSource`,
+registered with `Application::with_assets`; and the renderer neither tints them nor
+paints them unless the element has a `text_color`. Colour is therefore baked into
+the SVG per surface tone (`IconTone::Canvas` / `IconTone::Sidebar`), and every icon
+element still sets `text_color` so it is drawn.
+
+## Development
+
+Debug builds can fill the connection form from the environment and connect on
+launch, which makes connected screens reachable without typing:
+
+```sh
+DB_CONNECT_AUTOCONNECT=1 DB_CONNECT_HOST=127.0.0.1 DB_CONNECT_PORT=55432 \
+DB_CONNECT_DATABASE=db_connect_test DB_CONNECT_USER=db_connect DB_CONNECT_PASSWORD=db_connect \
+cargo run
+```
+
+`DB_CONNECT_AUTOCONNECT` is the switch; the other variables fall back to the form's
+defaults when absent. This code is compiled out of release builds, so a shipped
+binary never reads these variables.
+
 ## Database tests
 
 The PostgreSQL integration tests are ignored by default. Point them at a disposable database and run:
@@ -52,6 +85,11 @@ cargo test --test postgres -- --ignored
 
 docker stop db-connect-test
 ```
+
+`rejects_a_wrong_password` needs a server that actually checks passwords. A server
+whose `pg_hba.conf` trusts `127.0.0.1` (the Homebrew default) accepts any password, so
+that test fails there by design: it asserts what the server does, not what the client
+sends.
 
 These tests connect, close, reject a wrong password, and connect without a password. The password may be left blank for servers that authenticate some other way, such as a `trust` or peer setup; `POSTGRES_HOST_AUTH_METHOD=trust` on the container above simulates that. Never point these tests at a database that holds data you care about.
 

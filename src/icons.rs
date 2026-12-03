@@ -1,0 +1,211 @@
+//! Icons, served from the Heroicons set through GPUI's asset source.
+//!
+//! GPUI resolves `svg().path(..)` through [`AssetSource`] and does not tint the
+//! result, so each icon is served with `currentColor` replaced by the colour its
+//! surface needs. Names and variants are checked by the `heroicons` crate, so a
+//! typo is a compile error rather than a missing image.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, Rgba, SharedString};
+use heroicons::{icon_name, icon_variant, Icon};
+
+use crate::theme::Theme;
+
+/// An icon the app draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconKind {
+    ChevronDown,
+    ChevronRight,
+    CircleStack,
+    TableCells,
+}
+
+/// How much emphasis an icon carries; decides the colour baked into the SVG.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconTone {
+    /// Default icon colour, for brand marks and active controls.
+    Primary,
+    /// Secondary icon colour, for disclosure chevrons and row affordances.
+    Muted,
+}
+
+impl IconKind {
+    /// The asset path for this icon, for `svg().path(..)`.
+    pub fn path(self, tone: IconTone) -> SharedString {
+        format!("icons/{}/{}.svg", tone.name(), self.name()).into()
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ChevronDown => "chevron-down",
+            Self::ChevronRight => "chevron-right",
+            Self::CircleStack => "circle-stack",
+            Self::TableCells => "table-cells",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::ChevronDown,
+            Self::ChevronRight,
+            Self::CircleStack,
+            Self::TableCells,
+        ]
+        .into_iter()
+        .find(|icon| icon.name() == name)
+    }
+
+    fn svg(self) -> String {
+        match self {
+            Self::ChevronDown => Icon {
+                name: icon_name::ChevronDown,
+                variant: icon_variant::Outline,
+                ..Default::default()
+            }
+            .to_string(),
+            Self::ChevronRight => Icon {
+                name: icon_name::ChevronRight,
+                variant: icon_variant::Outline,
+                ..Default::default()
+            }
+            .to_string(),
+            Self::CircleStack => Icon {
+                name: icon_name::CircleStack,
+                variant: icon_variant::Outline,
+                ..Default::default()
+            }
+            .to_string(),
+            Self::TableCells => Icon {
+                name: icon_name::TableCells,
+                variant: icon_variant::Outline,
+                ..Default::default()
+            }
+            .to_string(),
+        }
+    }
+}
+
+impl IconTone {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Muted => "muted",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Primary, Self::Muted]
+            .into_iter()
+            .find(|tone| tone.name() == name)
+    }
+
+    fn color(self, theme: Theme) -> Rgba {
+        match self {
+            Self::Primary => theme.text,
+            Self::Muted => theme.text_muted,
+        }
+    }
+}
+
+/// Replaces Heroicons' `currentColor` with a concrete colour.
+fn tint(svg: String, color: Rgba) -> String {
+    svg.replace("currentColor", &hex(color))
+}
+
+fn hex(color: Rgba) -> String {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(color.r),
+        channel(color.g),
+        channel(color.b)
+    )
+}
+
+/// The app's assets: Heroicons, tinted per surface.
+pub struct Assets {
+    theme: Theme,
+}
+
+impl Assets {
+    pub fn new(theme: Theme) -> Self {
+        Self { theme }
+    }
+}
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let Some(rest) = path.strip_prefix("icons/") else {
+            return Ok(None);
+        };
+        let Some((tone, file)) = rest.split_once('/') else {
+            return Ok(None);
+        };
+        let Some(name) = file.strip_suffix(".svg") else {
+            return Ok(None);
+        };
+        let (Some(icon), Some(tone)) = (IconKind::from_name(name), IconTone::from_name(tone))
+        else {
+            return Ok(None);
+        };
+
+        let svg = tint(icon.svg(), tone.color(self.theme));
+        Ok(Some(Cow::Owned(svg.into_bytes())))
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(path: &str) -> String {
+        let bytes = Assets::new(Theme::default())
+            .load(path)
+            .expect("load should not fail")
+            .expect("asset should exist");
+
+        String::from_utf8(bytes.into_owned()).expect("svg should be utf-8")
+    }
+
+    #[test]
+    fn serves_tinted_svg_without_current_color() {
+        let svg = load("icons/muted/chevron-right.svg");
+
+        assert!(svg.starts_with("<svg"));
+        assert!(!svg.contains("currentColor"));
+        assert!(svg.contains("#6b7280"), "muted icon colour: {svg}");
+    }
+
+    #[test]
+    fn tones_produce_different_colours() {
+        let primary = load("icons/primary/table-cells.svg");
+        let muted = load("icons/muted/table-cells.svg");
+
+        assert!(primary.contains("#1c2230"), "{primary}");
+        assert!(muted.contains("#6b7280"), "{muted}");
+        assert_ne!(primary, muted);
+    }
+
+    #[test]
+    fn unknown_paths_are_not_assets() {
+        let assets = Assets::new(Theme::default());
+
+        for path in [
+            "icons/muted/nope.svg",
+            "icons/nowhere/chevron-right.svg",
+            "icons/muted/chevron-right.png",
+            "logo.svg",
+        ] {
+            assert!(
+                assets.load(path).expect("load should not fail").is_none(),
+                "{path} should not resolve"
+            );
+        }
+    }
+}

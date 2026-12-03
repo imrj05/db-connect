@@ -49,6 +49,45 @@ impl ConnectionForm {
         }
     }
 
+    /// The open connection, if the form is connected.
+    pub fn connection(&self) -> Option<&Connection> {
+        self.connection.as_ref()
+    }
+
+    /// Fills the form from `DB_CONNECT_*` and connects, so the connected UI can
+    /// be reached without typing.
+    ///
+    /// Debug builds only: release builds do not read these variables at all, so
+    /// credentials cannot arrive this way in a shipped binary.
+    #[cfg(debug_assertions)]
+    pub(crate) fn autoconnect_from_env(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("DB_CONNECT_AUTOCONNECT").is_none() {
+            return;
+        }
+
+        let value = |name: &str| std::env::var(name).ok();
+
+        if let Some(host) = value("DB_CONNECT_HOST") {
+            self.host.update(cx, |field, cx| field.set_text(host, cx));
+        }
+        if let Some(port) = value("DB_CONNECT_PORT") {
+            self.port.update(cx, |field, cx| field.set_text(port, cx));
+        }
+        if let Some(database) = value("DB_CONNECT_DATABASE") {
+            self.database
+                .update(cx, |field, cx| field.set_text(database, cx));
+        }
+        if let Some(user) = value("DB_CONNECT_USER") {
+            self.user.update(cx, |field, cx| field.set_text(user, cx));
+        }
+        if let Some(password) = value("DB_CONNECT_PASSWORD") {
+            self.password
+                .update(cx, |field, cx| field.set_text(password, cx));
+        }
+
+        self.connect(cx);
+    }
+
     /// Reads the fields into settings, validating before any network work.
     fn config(&self, cx: &App) -> Result<ConnectionConfig, ConfigError> {
         config_from_fields(
@@ -186,7 +225,7 @@ impl Render for ConnectionForm {
         let (status_text, status_color) = match &self.status {
             Status::Idle => ("Not connected".to_string(), theme.text_muted),
             Status::Connecting => ("Connecting…".to_string(), theme.text_muted),
-            Status::Connected => ("Connected".to_string(), theme.accent),
+            Status::Connected => ("Connected".to_string(), theme.env_local),
             Status::Error(message) => (message.clone(), theme.danger),
         };
 
