@@ -10,7 +10,7 @@ Update this file in the same change that lands a feature: tick the box, add a li
 to [Progress log](#progress-log), and move anything newly blocked into
 [Known gaps](#known-gaps-and-risks).
 
-## Where things stand — 2026-12-03
+## Where things stand — 2026-12-04
 
 The repository is a **native shell with a working connection form**. It opens a
 window with a sidebar, renders the component kit, and connects to PostgreSQL from
@@ -22,16 +22,17 @@ the tests, and — where they are user-visible — that inspection.
 
 | Area | State |
 |---|---|
-| Window, sidebar, connection form | rendered and inspected on macOS (1100×720) |
+| Window, sidebar, connection form | rendered and inspected on macOS (1100×720, before the 2026-12-04 resize to 1200×750) |
 | Theme tokens and component kit | in use by the shell and the dev gallery |
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Queries and results | not started |
-| CI, first commit | not started |
+| CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 20 passed (19 unit + 1 offline integration). Against `postgres:16-alpine`,
+`cargo test` 38 passed (37 unit + 1 offline integration), 5 ignored integration tests
+that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
 
@@ -49,7 +50,7 @@ needs a `trust` server and fails on a `scram` one by design.
 - [x] Debug-only env autoconnect (`DB_CONNECT_AUTOCONNECT=1`) so connected screens
   can be verified without typing; compiled out of release builds.
 - [x] Run and visually inspect the app (2026-12-03).
-- [ ] Establish a first commit.
+- [x] Establish a first commit.
 - [ ] Add CI for formatting, build, and tests.
 
 **Acceptance:** a developer can follow the README and open the app on the supported
@@ -187,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 22 tests: settings validation, password redaction, error text, text-field editing, form-to-config mapping, auth-failure wording, icon assets |
+| Unit | 37 tests: settings validation, password redaction, error text, text-field editing, form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -203,7 +204,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Add the tokens named in design.md §14 (`env_*`, `selection`, `surface_muted`,
   `border_subtle`, cell states), switch `accent` to blue, and move the shell to the
   light-first chrome.
-- [ ] Build the shell from design.md (toolbar, environment pill, status bar).
+- [ ] Build the shell from design.md (toolbar, environment pill, navigation bar,
+  sidebar and grid footers).
 - [ ] Build the read-only data grid to design.md §8.
 
 ### Platform and packaging
@@ -236,14 +238,13 @@ by keyword matching; query errors stay visible and do not crash the app.
   `pg_hba.conf` trusts loopback (any password accepted). The connecting role is a
   superuser in both, so no read-only role, remote host, TLS, or IPv6-only host has
   been tried.
-- **One window size has been inspected.** 1100×720 on one display; resizing, other
-  displays, and high-DPI scaling are unchecked.
+- **One window size has been inspected.** 1100×720 on one display; the new 1200×750
+  default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
+  unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
 - **`TextField` is minimal** — append and backspace only; no cursor movement,
   selection, clipboard, or IME. Password masking works, but tab order is undefined,
   so moving between fields needs the mouse.
-- **Nothing is committed.** The repository has no commits, so no history or review
-  baseline exists.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -262,6 +263,24 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Checked design.md against the installed TablePlus (main window,
+  menus, Open Anything palette) and recorded it as design.md §17: palette moved to
+  `⌘P` because TablePlus uses `⌘K` to open a database; nav rail dropped; the bottom
+  bar split into a sidebar footer and a grid footer; navigation bar (back/forward,
+  breadcrumb) and a row inspector added; the environment pill now names
+  `schema.table`; the no-striping rule kept with its reason corrected. The grid,
+  filter bar, and SQL editor were not seen, because the test database's `public`
+  schema is empty.
+- **2026-12-04** — Design-review quick wins: buttons and text fields at the 28px `md`
+  height with 12px control text; a 2px `focus_ring` (accent @60%) outside focused text
+  fields; neutral `disabled` / `disabled_text` (the old values were green-tinted
+  leftovers); list rows fixed at 28px, single-line with a right-aligned detail, and a
+  `selection_muted` tint for selected rows instead of the hover colour; sidebar
+  sections scroll under a fixed header, with 11px semibold uppercase labels and
+  tighter padding; the tree indents 16px; explorer loads carry a generation so a
+  result from a closed connection is dropped; window opens at 1200×750 with a
+  960×600 minimum. `cargo check`, `fmt`, and `test` pass; not yet inspected in the
+  window, and the stale-load guard has no automated test.
 - **2026-12-03** — Split the inline UI into `theme` + `ui/sidebar` + `ui/workspace`;
   added the component kit and gallery; added `sqlx`/`tokio`, the Tokio bridge,
   `ConnectionConfig` with validation and redaction, `DbError`, `Connection` with a

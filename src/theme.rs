@@ -32,12 +32,16 @@ pub struct Theme {
     pub selection: Rgba,
     /// Text drawn on a selected row or cell.
     pub selection_text: Rgba,
+    /// Tinted background of a selected list or tree row, which keeps its text colour.
+    pub selection_muted: Rgba,
     /// Accent used for primary actions and focus.
     pub accent: Rgba,
     /// Accent of a hovered primary action.
     pub accent_hover: Rgba,
     /// Text and icons on the accent color.
     pub accent_text: Rgba,
+    /// Focus ring drawn outside a focused control.
+    pub focus_ring: Rgba,
     /// Background of disabled controls.
     pub disabled: Rgba,
     /// Text on disabled controls.
@@ -82,12 +86,17 @@ impl Default for Theme {
             hover: rgb(0xeceef1),
             selection: rgb(0x2563eb),
             selection_text: rgb(0xffffff),
+            // `selection` at 12%, per design.md §8.
+            selection_muted: rgba(0x2563eb1f),
             // 5.3:1 against white, so control text on it passes WCAG AA.
             accent: rgb(0x2563eb),
             accent_hover: rgb(0x1d4fd8),
             accent_text: rgb(0xffffff),
-            disabled: rgb(0xe4e6e1),
-            disabled_text: rgb(0x9aa39c),
+            // `accent` at 60%, per design.md §12.
+            focus_ring: rgba(0x2563eb99),
+            // design.md §10: `text_subtle` on `surface_muted`.
+            disabled: rgb(0xf2f3f6),
+            disabled_text: rgb(0x9aa1ad),
             danger: rgb(0xb91c1c),
             env_local: rgb(0x10b981),
             env_staging: rgb(0xf59e0b),

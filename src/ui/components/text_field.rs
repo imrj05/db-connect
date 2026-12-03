@@ -4,7 +4,7 @@
 //! one. There is no cursor movement, selection, clipboard, or IME support yet.
 
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, Keystroke, MouseButton, SharedString, Window,
+    div, prelude::*, px, rgba, Context, FocusHandle, Keystroke, MouseButton, SharedString, Window,
 };
 
 use crate::theme::Theme;
@@ -77,7 +77,8 @@ impl Render for TextField {
 
         let mut field = div()
             .track_focus(&self.focus)
-            .h(px(32.0))
+            // design.md §6: the `md` control height.
+            .h(px(28.0))
             .px(px(10.0))
             .flex()
             .items_center()
@@ -86,7 +87,7 @@ impl Render for TextField {
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
             .bg(theme.surface)
-            .text_sm()
+            .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, move |_, window, _| {
                 window.focus(&focus_handle);
             })
@@ -121,7 +122,17 @@ impl Render for TextField {
             }
         }
 
-        field
+        // The focus ring sits outside the field, so focusing never shifts the
+        // layout: the 2px border is always there and only its colour changes.
+        div()
+            .rounded(px(8.0))
+            .border_2()
+            .border_color(if focused {
+                theme.focus_ring
+            } else {
+                rgba(0x00000000)
+            })
+            .child(field)
     }
 }
 

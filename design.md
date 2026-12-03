@@ -3,7 +3,8 @@
 The interface contract for the native app. It reconciles three sources:
 
 1. **The reference:** eight TablePlus screenshots (data grid, filters, SQL overlay,
-   confirmation modal, export sheet, command palette, tabbed tables).
+   confirmation modal, export sheet, command palette, tabbed tables), checked on
+   2026-12-04 against the installed TablePlus — see §17.
 2. **The product's own docs:** `db-connect/DESIGN.md` and `db-connect/design-system.md`
    in the Tauri app — the established colours, type scale, and grid rules.
 3. **What is built:** `src/theme.rs` and `src/ui/components/` in this repository.
@@ -14,7 +15,7 @@ visual tuning against a running window. Everything else comes from the existing 
 ## Scope and method
 
 - **Resolved scope:** the whole app shell — window chrome, toolbar, sidebar, data
-  grid, status bar, and the four overlays in the reference.
+  grid, sidebar and grid footers, inspector, and the four overlays in the reference.
 - **Not covered:** settings, licensing, import/export engines beyond the sheet's
   layout, MongoDB/Redis views.
 - **Verified:** the reference screenshots (structure, ordering, labels, states) and
@@ -55,30 +56,36 @@ identities — DB Connect keeps its own icon set (Heroicons) and environment sem
 ## 3. Layout
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ traffic lights   tab strip (tables)                      toolbar icons       │ 44
-├────┬──────────────────────────────┬──────────────────────────────────────────┤
-│rail│ sidebar                      │ table title (centred in tab strip)       │ 32
-│ 56 │  tabs: Items Queries History │ filter bar (n rows, apply controls)      │ 28/row
-│    │  search field                ├──────────────────────────────────────────┤
-│    │  tree (Functions, Tables…)   │ grid header                              │ 28
-│    │                              │ gutter │ cells …                        │ 28/row
-├────┴──────────────────────────────┴──────────────────────────────────────────┤
-│ + ▾ │ schema ▾ │ Data Structure Index │ + Row │ 1 of 1,032 │ Filters Columns │ 32
-└──────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│ traffic lights  [icons]  ┃ env pill: ENV · engine : connection : db : schema.table ┃ [icons] │ 44
+├──────────────────────────┬────────────────────────────────────────┬──────────────────┤
+│ sidebar                  │ ‹ › breadcrumb (schema.table)      [⫼] │ inspector        │ 28
+│  tabs: Items Queries Hist│ tab strip (one tab per open table)     │  Details · …     │ 32
+│  search field      [≡]   │ filter bar (n rows, apply controls)    │  field search    │ 28/row
+│  tree (Functions,        ├────────────────────────────────────────┤  field · value   │
+│        Tables…)          │ grid header                            │  field · value   │ 28
+│                          │ gutter │ cells …                       │  …               │ 28/row
+├──────────────────────────┼────────────────────────────────────────┤                  │
+│ + ▾ │ schema ▾           │ Data Structure Index │ + Row │ 1 of N │ Filters Columns │ 32
+└──────────────────────────┴────────────────────────────────────────┴──────────────────┘
 ```
 
 | Region | Size | Rules |
 |---|---|---|
-| Window | default 1200×750, minimum 960×600 | Sidebar and grid resize; toolbar and status bar are fixed |
-| Toolbar | 44 | Connection pill centred-left; icons right-aligned; overflow hides items, never wraps |
-| Nav rail | 56 | Icon-only targets ≥ 28px; active item has a filled left indicator |
+| Window | default 1200×750, minimum 960×600 | Sidebar, grid, and inspector resize; toolbar and footers are fixed |
+| Toolbar | 44 | Icon groups left and right; environment pill fills the middle; overflow hides items, never wraps; panel toggles (sidebar, inspector) at the far ends |
 | Sidebar | 240 default, 200–360 | Resizable; sections collapse; tree indent 16 per level |
+| Sidebar footer | 32 | `+ ▾` (new item) and the schema picker; belongs to the sidebar, not the grid |
+| Navigation bar | 28 | Back / forward through visited objects, a breadcrumb of the current object, split-pane toggle at the right |
 | Tab strip | 32 | One tab per open table; active tab underlined; scrolls horizontally, never squeezes |
 | Filter bar | 28 per row | Grows downward; last row always has `+` |
 | Grid header | 28 | Sticky under the filter bar |
 | Grid row | 28 | Virtualised; row number gutter is right-aligned, muted |
-| Status bar | 32 | Left: actions and selectors. Right: filters, columns, pagination |
+| Grid footer | 32 | Left: Data / Structure / Index and `+ Row`. Right: count, filters, columns, pagination |
+| Inspector | 250 default, hidden until toggled | The selected row as a field list with its own search; "No row selected" when empty. Needed once rows are wider than the grid |
+
+There is **no nav rail**: the installed TablePlus has none, and nothing here needs one.
+The sidebar starts at the window edge.
 
 ## 4. Colour
 
@@ -90,7 +97,7 @@ owns production and destruction.
 |---|---|---|---|
 | `canvas` | `#F9F9FB` | `#1A1E26` | Window base |
 | `surface` | `#FFFFFF` | `#252A34` | Grid, panels, sidebar |
-| `surface_muted` | `#F2F3F6` | `#2C3240` | Toolbar, grid header, status bar |
+| `surface_muted` | `#F2F3F6` | `#2C3240` | Toolbar, grid header, footers |
 | `border` | `#D5D8DE` | `#464B57` @65% | Structural hairline |
 | `border_subtle` | `#E4E6EA` | `#464B57` @30% | Cell dividers |
 | `text` | `#1C2230` | `#DCE0E5` | Primary text and data |
@@ -112,7 +119,9 @@ Rules:
 - **Contrast:** body and control text ≥ 4.5:1; borders and icons ≥ 3:1. `danger` on
   light is `#B91C1C` for that reason, while destructive *fills* use `env_prod`.
 - **Environment pill:** always text + colour — `LOCAL`, `STAGING`, `PROD` — and its
-  colour is inherited by the primary CTA when the environment is not local.
+  colour is inherited by the primary CTA when the environment is not local. It also
+  names where you are (`schema.table`), as TablePlus's does. TablePlus shows no
+  environment word at all, only the fill colour; ours keeps the word on purpose.
 - **Selection:** selected row and selected cell share one blue; the active cell adds a
   1px inner ring of `accent`.
 - **NULL** is `text_muted`, italic — never an empty-looking cell.
@@ -162,15 +171,17 @@ the system stack explicitly; decide before the grid is built.
 
 | Component | Anatomy | States | Notes |
 |---|---|---|---|
-| Toolbar | `[icons] [env pill] [status] [icons]` | default / compact | Never wraps; overflow menu |
-| Env pill | dot + `ENV` + `PostgreSQL 18.4 :: host : db` | local / staging / prod | Text always present |
-| Nav rail | 56px, icon + optional label | idle / hover / active | Active: left 2px accent bar |
-| Sidebar tabs | `Items · Queries · History` | active / inactive | 32px, underline on active |
+| Toolbar | `[panel toggle] [icons] [env pill] [icons] [panel toggles]` | default / compact | Never wraps; overflow menu; actions that do not apply are disabled, not hidden |
+| Env pill | dot + `ENV` + `PostgreSQL 18.4 : connection : db : schema.table` | local / staging / prod | Fills the toolbar's middle; text always present; mono |
+| Navigation bar | `‹ ›` + breadcrumb + split toggle | idle / can't go back / can't go forward | Back/forward through visited objects |
+| Sidebar tabs | `Items · Queries · History` | active / inactive | 32px, underline on active (TablePlus uses a filled pill; we keep the underline to match every other tab strip here) |
+| Inspector | tabs + field search + field/value list | empty / row / multiple rows | "No row selected" when empty; values mono |
 | Search field | magnifier + input + filter icon | idle / focus / filled | `⌘F` focuses |
 | Tree row | chevron + type icon + name | idle / hover / selected / expanded | 28px; indent 16/level |
 | Filter row | checkbox + column + operator + value + `Applied` + `−` | enabled / disabled / applied / invalid | Invalid value: `danger` text + message |
 | Grid cell | text or NULL | idle / hover / selected / active / dirty / match | See §8 |
-| Status bar | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected` |
+| Sidebar footer | `+ ▾` + schema picker | idle / open | Lives under the sidebar only |
+| Grid footer | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected`; lives under the grid only |
 | Button | label | primary / secondary / ghost / destructive / disabled | 28px `md`, 24px `sm` |
 | Text field | label? + input | idle / focus / invalid / disabled | 28px; focus ring 2px `accent` @60% |
 | Select | value + chevron | idle / open / disabled | Keyboard: ↑↓ to move, Enter to pick |
@@ -179,7 +190,7 @@ the system stack explicitly; decide before the grid is built.
 | Badge / status dot | dot + label | success / warning / danger / neutral | Never colour alone |
 | Modal | header, body, footer | sm / md / lg | Scrim, focus trapped, `Esc` cancels |
 | Sheet | two columns, header, footer | md / lg | `Export…`, `Import…` |
-| Command palette | query + result rows + footer hint | empty / results / loading | `⌘K`; fuzzy; icon + name + context |
+| Command palette | query + result rows + footer hint | empty / results / loading | `⌘P`; fuzzy; icon + name + context; actions listed beside objects; shortcut hint right-aligned on each row |
 
 All icon-only controls need an accessible name (`IconButton` label, tooltip for
 sighted users). All controls keep a visible focus ring — never `outline: none`.
@@ -189,8 +200,10 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 - **Gutter:** row numbers, 1-based, right-aligned, `metadata` size, `text_subtle`.
 - **Header:** type icon (key/type), column name in sentence case, hairline separator;
   sort indicator replaces the left icon, never shifts the label.
-- **Rows:** 28px, `border_subtle` divider, no zebra striping (the reference uses none;
-  striping plus selection plus dirty cells is three background signals at once).
+- **Rows:** 28px, `border_subtle` divider, no zebra striping. This is a deliberate
+  departure: the installed TablePlus stripes alternate rows (about 26px each). We
+  don't, because striping plus selection plus dirty cells is three background signals
+  at once; the divider carries row rhythm instead.
 - **States:**
   - hover: `surface_muted`
   - selected row: `accent` @12% + 2px left accent bar
@@ -219,7 +232,9 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 - **Export sheet:** item tree with tri-state checkboxes, format tabs (CSV/JSON/SQL/XLSX),
   options, filename, `Export…`.
 - **Palette:** fuzzy query, grouped results (tables, queries, actions), each row shows
-  icon + name + context; `↑↓` moves, `Enter` opens, `Esc` closes.
+  icon + name + context and, for actions, its shortcut right-aligned in `text_muted`
+  (TablePlus prints it in uppercase orange; ours stays neutral so orange keeps meaning
+  staging); `↑↓` moves, `Enter` opens, `Esc` closes. About 560px wide, rows about 34px.
 
 ## 10. States and feedback
 
@@ -229,8 +244,8 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 | Empty | grid, tree, sidebar | Title + next action, not just "0 rows" |
 | Error | connection, query, tree | Human sentence first, detail second, recovery named |
 | Disabled | buttons, inputs | `text_subtle` on `surface_muted`; keep tooltip explaining why |
-| Unsaved | tab, cell, row | Dot on the tab, amber cell, count in the status bar |
-| Busy | query running | Spinner in the status bar + `Cancel` — the window stays interactive |
+| Unsaved | tab, cell, row | Dot on the tab, amber cell, count in the grid footer |
+| Busy | query running | Spinner in the grid footer + `Cancel` (`⌘.`) — the window stays interactive |
 
 ## 11. Keyboard
 
@@ -238,7 +253,10 @@ Proposed map; every action below must also exist as a visible control.
 
 | Keys | Action |
 |---|---|
-| `⌘K` | Command palette |
+| `⌘P` | Command palette ("Open anything") |
+| `⌘K` | Open database (as in TablePlus) |
+| `⌘⇧K` | Open connection (as in TablePlus) |
+| `⌘.` | Cancel running queries (as in TablePlus) |
 | `⌘F` | Filter bar focus |
 | `⌘↵` | Run / apply |
 | `Esc` | Close overlay, cancel edit |
@@ -257,7 +275,7 @@ Proposed map; every action below must also exist as a visible control.
 - Text ≥ 4.5:1, UI ≥ 3:1, including muted text on `surface_muted`.
 - Every pointer action has a keyboard path; focus order follows the visual order.
 - Grid cells are reachable by keyboard and announce column + value.
-- Layout survives 200% text scaling: toolbar and status bar may compress, never clip.
+- Layout survives 200% text scaling: toolbar and footers may compress, never clip.
 - Motion respects the platform reduce-motion setting (§13).
 
 ## 13. Motion
@@ -271,20 +289,22 @@ Proposed map; every action below must also exist as a visible control.
 
 ## 14. Implementation map
 
-**Exists** — `src/theme.rs` (19 colour tokens), `Panel`, `Button`, `EmptyState`,
-`ListRow` (canvas + sidebar tones, leading icon), `TextField` (masked, focus), and the
-Heroicons asset source in `src/icons.rs`.
+**Exists** — `src/theme.rs` (the colour tokens of §4, plus `selection_muted` for
+selected list rows and `focus_ring`), `Panel`, `Button` (28px), `EmptyState`,
+`ListRow` (28px, canvas + sidebar tones, leading icon, inline detail), `TextField`
+(28px, masked, outer focus ring), and the Heroicons asset source in `src/icons.rs`.
 
-**Token gaps** — `surface_muted`, `border_subtle`, `selection`, `selection_text`,
-`env_local`, `env_staging`, `env_prod`, `cell_dirty_bg`, `cell_match`,
-`overlay_scrim`, plus font roles and the spacing/size/radius scales above.
+**Token gaps** — font roles and the spacing/size/radius scales above are still
+literals in each component, not named tokens. Section-label tracking (0.06em) is not
+applied: GPUI 0.2.2 has no letter-spacing style.
 
-**Component gaps** — `Toolbar`, `EnvPill`, `NavRail`, `Tabs`, `SidebarTabs`,
-`SearchField`, `FilterBar`, `DataGrid`, `StatusBar`, `Select`, `Checkbox`,
-`SegmentedControl`, `Badge`, `Modal`, `Sheet`, `CommandPalette`.
+**Component gaps** — `Toolbar`, `EnvPill`, `NavigationBar`, `Tabs`, `SidebarTabs`,
+`SearchField`, `FilterBar`, `DataGrid`, `SidebarFooter`, `GridFooter`, `Inspector`,
+`Select`, `Checkbox`, `SegmentedControl`, `Badge`, `Modal`, `Sheet`, `CommandPalette`.
 
-**Order of work** — shell (toolbar + env pill + status bar, static) → grid (read-only,
-virtualised) → filter bar → tabs → overlays (SQL, confirm, palette, export).
+**Order of work** — shell (toolbar + env pill + footers, static) → grid (read-only,
+virtualised) → inspector → filter bar → tabs and navigation bar → overlays (SQL,
+confirm, palette, export).
 
 ## 15. SQL editor and completion
 
@@ -325,4 +345,39 @@ in scope, and `*` only for a qualified table.
 3. **Fonts.** Bundle Space Grotesk + JetBrains Mono (needed for the monospace data
    rule) or adopt the system stack and drop the product font spec.
 4. **Grid density.** 28px rows per the reference, versus the old doc's 32px. The
-   recommendation is 28 for the grid and 32 for list rows.
+   recommendation is 28 for the grid and 32 for list rows. (The installed TablePlus
+   uses about 26.)
+5. **Monospace beyond the grid.** TablePlus also sets the sidebar tree and the
+   environment pill in monospace, so every database name reads as data. The pill is
+   mono here already; the tree is open.
+6. **Toolbar material.** TablePlus's toolbar groups sit in macOS 26 glass capsules,
+   which AppKit draws for free. GPUI draws everything itself, so matching that look is
+   real work; the default is flat icon groups on `surface_muted`.
+
+## 17. Checked against the installed TablePlus (2026-12-04)
+
+Looked at the installed TablePlus, dark theme, connected to `db_connect_test`: the main
+window, the Navigate and Connection menus, and the Open Anything palette. Sizes are
+measured from screenshots, so treat them as ±2px. The changes above came from this.
+
+| Area | TablePlus | Effect on this spec |
+|---|---|---|
+| Palette shortcut | ⌘K opens a database; the palette is separate | §11: palette moved to ⌘P, ⌘K kept for open database |
+| Row striping | Alternate rows striped | §8: kept unstriped, reason corrected |
+| Nav rail | None | §3: removed |
+| Bottom bar | `+ ▾` and schema picker are the sidebar's footer | §3, §7: split into sidebar footer and grid footer |
+| Under the toolbar | Back / forward, breadcrumb, split-pane toggle | §3, §7: navigation bar added |
+| Right side | Inspector with Details and Assistant tabs, toggled from the toolbar | §3, §7: inspector added (Details only) |
+| Environment pill | Full-width coloured bar, mono, no environment word, includes `schema.table` | §4, §7: location added; environment word kept |
+| Sidebar tabs | Filled pill switch | §7: underline kept, noted as a choice |
+| Tree font | Monospace | §16: open decision 5 |
+
+**Seen but not adopted:** the AI Assistant tab, MCP Server / MCP Activity, Metrics
+Board, Diagram, Database User Management, workspaces, and split panes. None belong
+before Phase 4; revisit them with the roadmap.
+
+**Not checked:** the grid with rows, selection, dirty cells, the filter bar, the SQL
+editor, and the confirmation modal. The test database's `public` schema is empty and
+the schema picker could not be switched without taking over the screen. §1's
+screenshots remain the only source for those, and §8 and §9 are unverified against
+the installed version.

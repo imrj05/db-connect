@@ -89,7 +89,7 @@ impl Render for Gallery {
                     .child(
                         ListRow::new("icon-row", "widgets")
                             .icon(IconKind::TableCells.path(IconTone::Primary))
-                            .detail("A list row with a leading icon"),
+                            .detail("table"),
                     ),
             )
             .child(

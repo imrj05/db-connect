@@ -28,6 +28,10 @@ pub struct Explorer {
     schemas: Load<Vec<String>>,
     expanded: HashSet<String>,
     tables: HashMap<String, Load<Vec<Table>>>,
+    /// Bumped whenever the connection attaches or detaches. A load started under
+    /// an older generation belongs to a connection that is gone, so its result
+    /// is dropped instead of overwriting the current tree.
+    generation: u64,
 }
 
 impl Explorer {
@@ -41,6 +45,7 @@ impl Explorer {
             schemas: Load::Idle,
             expanded: HashSet::new(),
             tables: HashMap::new(),
+            generation: 0,
         }
     }
 
@@ -50,10 +55,12 @@ impl Explorer {
 
         match (connection, self.connection.is_some()) {
             (Some(connection), false) => {
+                self.generation += 1;
                 self.connection = Some(connection);
                 self.load_schemas(cx);
             }
             (None, true) => {
+                self.generation += 1;
                 self.connection = None;
                 self.schemas = Load::Idle;
                 self.expanded.clear();
@@ -69,6 +76,7 @@ impl Explorer {
             return;
         };
 
+        let generation = self.generation;
         self.schemas = Load::Loading;
         cx.notify();
 
@@ -76,6 +84,9 @@ impl Explorer {
             let result = db::run(async move { connection.schemas().await }).await;
 
             let _ = this.update(cx, |explorer, cx| {
+                if explorer.generation != generation {
+                    return;
+                }
                 explorer.schemas = match result {
                     Ok(schemas) => Load::Ready(schemas),
                     Err(error) => Load::Failed(error.to_string()),
@@ -106,6 +117,7 @@ impl Explorer {
 
         let name = schema.to_string();
         let lookup = name.clone();
+        let generation = self.generation;
         self.tables.insert(name.clone(), Load::Loading);
         cx.notify();
 
@@ -113,6 +125,9 @@ impl Explorer {
             let result = db::run(async move { connection.tables(&name).await }).await;
 
             let _ = this.update(cx, move |explorer, cx| {
+                if explorer.generation != generation {
+                    return;
+                }
                 explorer.tables.insert(
                     lookup,
                     match result {
@@ -144,7 +159,8 @@ impl Explorer {
     }
 
     fn tables(&self, schema: &str, theme: Theme) -> impl IntoElement {
-        let mut column = div().flex().flex_col().gap_1().pl(px(12.0));
+        // design.md §3: the tree indents 16px per level.
+        let mut column = div().flex().flex_col().pl(px(16.0));
 
         match self.tables.get(schema) {
             Some(Load::Failed(message)) => {
@@ -180,9 +196,9 @@ impl Explorer {
 
 fn note(text: &str, color: gpui::Rgba) -> impl IntoElement {
     div()
-        .px(px(12.0))
+        .px(px(8.0))
         .py(px(4.0))
-        .text_sm()
+        .text_size(px(12.0))
         .text_color(color)
         .child(text.to_string())
 }
@@ -190,7 +206,7 @@ fn note(text: &str, color: gpui::Rgba) -> impl IntoElement {
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
-        let mut column = div().flex().flex_col().gap_1();
+        let mut column = div().flex().flex_col();
 
         match &self.schemas {
             Load::Idle => {

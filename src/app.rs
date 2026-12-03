@@ -17,10 +17,12 @@ pub fn run() {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+            // design.md §3: default 1200×750, minimum 960×600.
+            let bounds = Bounds::centered(None, size(px(1200.0), px(750.0)), cx);
             let result = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.0), px(600.0))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("DB Connect".into()),
                         ..Default::default()

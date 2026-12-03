@@ -43,8 +43,8 @@ impl RenderOnce for Sidebar {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_6()
-            .p_6()
+            .gap_4()
+            .p_3()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
@@ -62,14 +62,26 @@ impl RenderOnce for Sidebar {
                     );
                 }
 
-                header.child(
+                header.px(px(8.0)).pt(px(4.0)).child(
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(self.title),
                 )
             })
-            .children(self.sections)
+            .child(
+                // Sections scroll under a fixed brand header; `min_h(0)` lets the
+                // column shrink below its content so the overflow can scroll.
+                div()
+                    .id("sidebar-sections")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(self.sections),
+            )
     }
 }
 
@@ -103,10 +115,14 @@ impl RenderOnce for SidebarSection {
             .flex_col()
             .gap_2()
             .child(
+                // design.md §5: section labels are 11 / 600, uppercase. GPUI 0.2.2
+                // has no letter-spacing, so the 0.06em tracking is not applied.
                 div()
+                    .px(px(8.0))
                     .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.sidebar_text_muted)
-                    .child(self.title),
+                    .child(self.title.to_uppercase()),
             )
             .children(self.children)
     }

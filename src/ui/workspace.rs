@@ -49,7 +49,7 @@ impl Render for Workspace {
             .child(
                 Sidebar::new("DB Connect")
                     .icon(IconKind::CircleStack.path(IconTone::Primary))
-                    .section(SidebarSection::new("EXPLORER").child(self.explorer.clone())),
+                    .section(SidebarSection::new("Explorer").child(self.explorer.clone())),
             )
             .child(div().flex_1().h_full().child(self.connections.clone()))
     }

@@ -64,7 +64,7 @@ impl RenderOnce for Button {
                     theme.disabled,
                     theme.disabled,
                     theme.disabled_text,
-                    theme.disabled,
+                    theme.border_subtle,
                 ),
                 (ButtonVariant::Primary, false) => (
                     theme.accent,
@@ -79,7 +79,8 @@ impl RenderOnce for Button {
 
         let mut button = div()
             .id(self.id)
-            .h(px(32.0))
+            // design.md §6: the `md` control height.
+            .h(px(28.0))
             .px(px(12.0))
             .flex()
             .items_center()
@@ -89,7 +90,8 @@ impl RenderOnce for Button {
             .border_color(border_color)
             .bg(background)
             .text_color(text_color)
-            .text_sm()
+            // design.md §5: control text is 12 / 500.
+            .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .child(self.label);
 
