@@ -13,7 +13,7 @@ use gpui::{
     ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 
 use super::text_edit::{single_line, EditState};
@@ -37,6 +37,8 @@ actions!(
         Cut,
         Paste,
         ShowCharacterPalette,
+        FocusNext,
+        FocusPrevious,
     ]
 );
 
@@ -65,6 +67,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-v", Paste, context),
     ]);
 
+    // Window-wide, so Tab also works before anything has focus; the workspace
+    // root handles it then, and a focused field handles it otherwise.
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrevious, None),
+    ]);
+
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-left", Home, context),
@@ -87,6 +96,12 @@ pub struct TextField {
     /// The last frame's shaped line and its bounds, for mapping clicks to offsets.
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// Set by a click that is about to focus the field, so the focus listener
+    /// leaves the caret where the click put it instead of selecting everything.
+    focused_by_mouse: bool,
+    /// Selects the contents when focus arrives from the keyboard. Created on the
+    /// first render, because registering it needs the window.
+    _focus_listener: Option<Subscription>,
 }
 
 impl TextField {
@@ -94,12 +109,16 @@ impl TextField {
         Self {
             edit: EditState::default(),
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            // A tab stop: Tab and Shift-Tab move between fields in the order they
+            // are drawn, which for a form is top-to-bottom, left-to-right.
+            focus: cx.focus_handle().tab_stop(true),
             masked: false,
             selecting: false,
             scroll_x: px(0.0),
             last_layout: None,
             last_bounds: None,
+            focused_by_mouse: false,
+            _focus_listener: None,
         }
     }
 
@@ -199,6 +218,22 @@ impl TextField {
         }
     }
 
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, _: &mut Context<Self>) {
+        window.focus_next();
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, _: &mut Context<Self>) {
+        window.focus_prev();
+    }
+
+    /// Runs when the field gains focus: from the keyboard, select everything so
+    /// the next keystroke replaces the value, as native fields do.
+    fn focused(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.focused_by_mouse) {
+            self.edit(cx, EditState::select_all);
+        }
+    }
+
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -214,7 +249,10 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        if !self.focus.is_focused(window) {
+            self.focused_by_mouse = true;
+            window.focus(&self.focus);
+        }
 
         if event.click_count >= 2 {
             self.selecting = false;
@@ -370,6 +408,10 @@ impl Render for TextField {
         let theme = Theme::default();
         let focused = self.focus.is_focused(window);
 
+        if self._focus_listener.is_none() {
+            self._focus_listener = Some(cx.on_focus(&self.focus, window, Self::focused));
+        }
+
         let field = div()
             .id("text-field")
             .key_context(CONTEXT)
@@ -390,6 +432,8 @@ impl Render for TextField {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

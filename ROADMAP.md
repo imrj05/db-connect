@@ -242,10 +242,10 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **`TextField` has no word movement or tab order.** Caret movement, selection,
-  clipboard, and IME work; ⌥←/⌥→ word jumps, double-click word selection (double-click
-  selects all), undo, and Tab between fields do not, so moving between fields still
-  needs the mouse.
+- **`TextField` has no word movement or undo.** Caret movement, selection, clipboard,
+  IME, and Tab between fields work; ⌥←/⌥→ word jumps, double-click word selection
+  (double-click selects all), and undo do not. Buttons are not tab stops yet, so Tab
+  cycles through the fields only and Connect still needs a click.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -264,6 +264,11 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Tab and Shift-Tab move between text fields in drawn order and wrap
+  around; Tab also works before anything has focus (handled at the workspace root).
+  A field reached from the keyboard selects its contents, as native fields do; a click
+  still places the caret. Uses GPUI's tab-stop map (`FocusHandle::tab_stop`), no
+  explicit indices. Not covered by a test.
 - **2026-12-04** — `TextField` rebuilt on GPUI's platform input handler (after
   GPUI's `examples/input.rs`): one shaped line positions the caret, paints the
   selection, and maps clicks, so the caret sits where the next character goes;

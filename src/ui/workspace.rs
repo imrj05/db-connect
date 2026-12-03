@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, Context, Entity, Window};
 
-use super::{ConnectionForm, Explorer, Gallery, Sidebar, SidebarSection};
+use super::{ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, Sidebar, SidebarSection};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
@@ -35,15 +35,19 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Tab moves focus even when nothing is focused yet.
+        let root = div()
+            .size_full()
+            .on_action(|_: &FocusNext, window, _| window.focus_next())
+            .on_action(|_: &FocusPrevious, window, _| window.focus_prev());
+
         if let Some(gallery) = self.gallery.clone() {
-            return div().size_full().child(gallery);
+            return root.child(gallery);
         }
 
         let theme = Theme::default();
 
-        div()
-            .size_full()
-            .flex()
+        root.flex()
             .bg(theme.canvas)
             .text_color(theme.text)
             .child(

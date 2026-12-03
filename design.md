@@ -261,7 +261,7 @@ Proposed map; every action below must also exist as a visible control.
 | `⌘↵` | Run / apply |
 | `Esc` | Close overlay, cancel edit |
 | `↑ ↓ ← →` | Move between cells |
-| `Tab` / `⇧Tab` | Next / previous cell |
+| `Tab` / `⇧Tab` | Next / previous cell in the grid; next / previous control elsewhere (built for text fields) |
 | `⌘C` | Copy cell, or the selection |
 | `Space` | Toggle row selection |
 | `⌘⇧C` | Copy selection as CSV |
