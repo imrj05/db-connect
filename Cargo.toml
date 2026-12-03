@@ -1,0 +1,10 @@
+[package]
+name = "db-connect-gpui"
+version = "0.1.0"
+edition = "2021"
+description = "A native GPUI shell for DB Connect"
+
+[dependencies]
+gpui = "0.2.2"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }

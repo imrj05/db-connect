@@ -1,0 +1,34 @@
+//! The Tokio runtime that database work runs on.
+//!
+//! GPUI schedules futures on its own thread pools, which have no Tokio reactor,
+//! so SQLx futures must be spawned onto a runtime of their own. Keeping that
+//! runtime here means the UI never learns about Tokio.
+
+use std::future::Future;
+use std::sync::OnceLock;
+
+use tokio::runtime::{Handle, Runtime};
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+fn handle() -> &'static Handle {
+    RUNTIME
+        .get_or_init(|| {
+            Runtime::new().expect("failed to start the Tokio runtime for database work")
+        })
+        .handle()
+}
+
+/// Runs a database future on the database runtime.
+///
+/// Await the returned future from a GPUI task: it resolves when the work is
+/// done and never blocks the UI thread.
+pub async fn run<T>(future: impl Future<Output = T> + Send + 'static) -> T
+where
+    T: Send + 'static,
+{
+    handle()
+        .spawn(future)
+        .await
+        .expect("database task panicked")
+}
