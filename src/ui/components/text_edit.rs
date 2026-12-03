@@ -274,6 +274,63 @@ impl EditState {
         self.reversed = false;
     }
 
+    /// Inserts `text` at `offset` and selects it, as one undo step: a drop
+    /// from another field, or a copy-drop within this one.
+    pub fn insert_at(&mut self, offset: usize, text: &str) {
+        let Some(offset) = self.boundary(offset) else {
+            return;
+        };
+        self.record(EditKind::Other);
+        self.text.insert_str(offset, text);
+        self.selected = offset..offset + text.len();
+        self.reversed = false;
+        self.marked = None;
+    }
+
+    /// Moves the text in `range` to `to` and selects it there, as one undo step.
+    /// Returns false, changing nothing, when `to` is inside `range` (dropping
+    /// a selection onto itself) or either is not a character boundary.
+    pub fn move_text(&mut self, range: Range<usize>, to: usize) -> bool {
+        let (Some(start), Some(end), Some(to)) = (
+            self.boundary(range.start),
+            self.boundary(range.end),
+            self.boundary(to),
+        ) else {
+            return false;
+        };
+        if start >= end || (start..=end).contains(&to) {
+            return false;
+        }
+        self.record(EditKind::Other);
+        let moved: String = self.text.drain(start..end).collect();
+        let to = if to > end { to - moved.len() } else { to };
+        self.text.insert_str(to, &moved);
+        self.selected = to..to + moved.len();
+        self.reversed = false;
+        self.marked = None;
+        true
+    }
+
+    /// Deletes `range`, as one undo step: the source side of a drag that moved
+    /// text into another field.
+    pub fn delete_range(&mut self, range: Range<usize>) {
+        let (Some(start), Some(end)) = (self.boundary(range.start), self.boundary(range.end))
+        else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        self.record(EditKind::Other);
+        self.selected = start..end;
+        self.splice(None, "");
+    }
+
+    /// `offset` if it is a character boundary inside the text.
+    fn boundary(&self, offset: usize) -> Option<usize> {
+        self.text.is_char_boundary(offset).then_some(offset)
+    }
+
     /// Returns to the state before the last undo step. Returns false when there
     /// is nothing to undo.
     pub fn undo(&mut self) -> bool {
@@ -764,6 +821,68 @@ mod tests {
         assert!(state.can_undo() && !state.can_redo());
         state.undo();
         assert!(!state.can_undo() && state.can_redo());
+    }
+
+    #[test]
+    fn moves_text_forward_and_backward() {
+        let mut state = EditState::new("one two three");
+        assert!(state.move_text(0..4, 8));
+        assert_eq!(state.text(), "two one three");
+        assert_eq!(state.selected_text(), "one ");
+
+        let mut state = EditState::new("one two three");
+        assert!(state.move_text(8..13, 0));
+        assert_eq!(state.text(), "threeone two ");
+        assert_eq!(state.selected_text(), "three");
+    }
+
+    #[test]
+    fn dropping_a_selection_onto_itself_changes_nothing() {
+        let mut state = EditState::new("one two");
+        for to in 4..=7 {
+            assert!(!state.move_text(4..7, to));
+        }
+        assert_eq!(state.text(), "one two");
+        assert!(!state.can_undo());
+    }
+
+    #[test]
+    fn a_move_is_one_undo_step() {
+        let mut state = EditState::new("ab");
+        state.move_text(0..1, 2);
+        assert_eq!(state.text(), "ba");
+        state.undo();
+        assert_eq!(state.text(), "ab");
+    }
+
+    #[test]
+    fn inserts_and_selects_dropped_text() {
+        let mut state = EditState::new("dbinternal");
+        state.insert_at(2, ".");
+        assert_eq!(state.text(), "db.internal");
+        assert_eq!(state.selected_range(), 2..3);
+        state.undo();
+        assert_eq!(state.text(), "dbinternal");
+    }
+
+    #[test]
+    fn deletes_a_dragged_away_range() {
+        let mut state = EditState::new("host:5432");
+        state.delete_range(4..9);
+        assert_eq!(state.text(), "host");
+        state.undo();
+        assert_eq!(state.text(), "host:5432");
+    }
+
+    #[test]
+    fn ignores_offsets_inside_a_character() {
+        let mut state = EditState::new("é!");
+        // Byte 1 is inside `é`.
+        assert!(!state.move_text(0..1, 3));
+        state.insert_at(1, "x");
+        state.delete_range(1..3);
+        assert_eq!(state.text(), "é!");
+        assert!(!state.can_undo());
     }
 
     #[test]

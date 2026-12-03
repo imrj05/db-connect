@@ -11,11 +11,12 @@ use std::ops::Range;
 
 use gpui::{
     actions, anchored, deferred, div, fill, point, prelude::*, px, relative, rgba, size,
-    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun,
-    UTF16Selection, UnderlineStyle, Window,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle,
+    DragMoveEvent, ElementId, ElementInputHandler, Entity, EntityId, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle,
+    WeakEntity, Window,
 };
 
 use super::edit_menu::{self, MenuContext, MenuItem};
@@ -131,6 +132,51 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Submitted;
 
+/// Selected text being dragged, from the field it came from.
+#[derive(Clone)]
+struct DraggedText {
+    source: WeakEntity<TextField>,
+    source_id: EntityId,
+    text: String,
+    range: Range<usize>,
+    /// The source's whole text when the drag began. If it changed before the
+    /// drop, the source is left alone rather than deleting the wrong range.
+    source_text: String,
+}
+
+/// The label that follows the pointer during a drag.
+struct DragPreview {
+    text: SharedString,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::default();
+        div()
+            .max_w(px(240.0))
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .text_size(px(13.0))
+            .text_color(theme.text)
+            .truncate()
+            .child(self.text.clone())
+    }
+}
+
+/// Whether the drop copies instead of moving: Option on macOS, Ctrl elsewhere,
+/// as in native text fields.
+fn copies(modifiers: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.alt
+    } else {
+        modifiers.control
+    }
+}
+
 /// An open right-click menu.
 #[derive(Clone, Copy, Debug)]
 struct OpenMenu {
@@ -156,6 +202,8 @@ pub struct TextField {
     /// Set by a click that is about to focus the field, so the focus listener
     /// leaves the caret where the click put it instead of selecting everything.
     focused_by_mouse: bool,
+    /// Where dragged text would land, while a drag is over this field.
+    drop_offset: Option<usize>,
     /// Select the contents when focus arrives from the keyboard, and close the
     /// menu when focus leaves. Created on the first render, because registering
     /// them needs the window.
@@ -177,6 +225,7 @@ impl TextField {
             last_layout: None,
             last_bounds: None,
             focused_by_mouse: false,
+            drop_offset: None,
             _focus_listeners: Vec::new(),
         }
     }
@@ -607,6 +656,129 @@ impl TextField {
         }
     }
 
+    /// An invisible handle over the selected text. Pressing on it and moving
+    /// starts a drag (GPUI's `on_drag`); pressing and releasing without moving
+    /// puts the caret there. Pressing anywhere else in the field still selects.
+    /// A masked field has no handle, so a password can't be dragged out.
+    fn drag_handle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selected = self.edit.selected_range();
+        if self.masked || self.selecting || self.menu.is_some() || selected.is_empty() {
+            return None;
+        }
+
+        // Visible part of the selection, in the text element's coordinates.
+        let bounds = self.last_bounds?;
+        let start = (self.x_for_offset(selected.start)? - self.scroll_x).max(px(0.0));
+        let end = (self.x_for_offset(selected.end)? - self.scroll_x).min(bounds.size.width);
+        if end <= start {
+            return None;
+        }
+
+        let dragged = DraggedText {
+            source: cx.weak_entity(),
+            source_id: cx.entity_id(),
+            text: self.edit.selected_text().to_string(),
+            range: selected,
+            source_text: self.edit.text().to_string(),
+        };
+
+        Some(
+            div()
+                .id("text-field-drag-handle")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                // The field's 10px padding puts the text element 10px in.
+                .left(px(10.0) + start)
+                .w(end - start)
+                .cursor(CursorStyle::Arrow)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|field, event: &MouseDownEvent, window, cx| {
+                        // Shift-click and double-click keep their usual meaning.
+                        if event.modifiers.shift || event.click_count > 1 {
+                            return;
+                        }
+                        if !field.focus.is_focused(window) {
+                            field.focused_by_mouse = true;
+                            window.focus(&field.focus);
+                        }
+                        // Keep the field from collapsing the selection: it may
+                        // be the start of a drag.
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(cx.listener(|field, event: &ClickEvent, window, cx| {
+                    if event.click_count() == 1 {
+                        let offset = field.offset_for_position(window.mouse_position());
+                        field.edit(cx, |edit| edit.move_to(offset));
+                    }
+                }))
+                .on_drag(dragged, |dragged, _, _, cx| {
+                    let text = dragged.text.clone().into();
+                    cx.new(|_| DragPreview { text })
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Tracks where a drag over this field would drop, for the drop caret.
+    fn on_drag_move(
+        &mut self,
+        event: &DragMoveEvent<DraggedText>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = event.event.position;
+        let offset = event
+            .bounds
+            .contains(&position)
+            .then(|| self.offset_for_position(position));
+        if offset != self.drop_offset {
+            self.drop_offset = offset;
+            cx.notify();
+        }
+    }
+
+    /// Drops dragged text here. Within one field the text moves (or, with the
+    /// copy modifier, is copied); from another field it is inserted here and
+    /// removed there unless copying. Each side is one undo step.
+    fn on_drop_text(&mut self, dragged: &DraggedText, window: &mut Window, cx: &mut Context<Self>) {
+        let offset = self
+            .drop_offset
+            .take()
+            .unwrap_or_else(|| self.offset_for_position(window.mouse_position()));
+        let copy = copies(window.modifiers());
+        let range = dragged.range.clone();
+
+        if dragged.source_id == cx.entity_id() {
+            if !copy {
+                self.edit.move_text(range, offset);
+            } else if !(range.start..=range.end).contains(&offset) {
+                self.edit.insert_at(offset, &dragged.text);
+            }
+        } else {
+            self.edit.insert_at(offset, &single_line(&dragged.text));
+            if !self.focus.is_focused(window) {
+                self.focused_by_mouse = true;
+                window.focus(&self.focus);
+            }
+            if !copy {
+                if let Some(source) = dragged.source.upgrade() {
+                    source.update(cx, |source, cx| {
+                        if source.edit.text() == dragged.source_text {
+                            source.edit.delete_range(range);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        }
+
+        self.menu = None;
+        cx.notify();
+    }
+
     /// The text offset nearest to a window position, from the last drawn frame.
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
         let (Some(bounds), Some(line)) = (self.last_bounds, self.last_layout.as_ref()) else {
@@ -736,6 +908,11 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
         let focused = self.focus.is_focused(window);
+        // A drag that ended outside any field leaves no drop caret behind.
+        if !cx.has_active_drag() {
+            self.drop_offset = None;
+        }
+        let drag_handle = self.drag_handle(cx);
 
         if self._focus_listeners.is_empty() {
             self._focus_listeners = vec![
@@ -784,6 +961,8 @@ impl Render for TextField {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_drag_move(cx.listener(Self::on_drag_move))
+            .on_drop(cx.listener(Self::on_drop_text))
             // design.md §6: the `md` control height.
             .h(px(28.0))
             .px(px(10.0))
@@ -796,7 +975,9 @@ impl Render for TextField {
             .bg(theme.surface)
             .text_size(px(13.0))
             .text_color(theme.text)
-            .child(TextElement { field: cx.entity() });
+            .relative()
+            .child(TextElement { field: cx.entity() })
+            .children(drag_handle);
 
         // The focus ring sits outside the field, so focusing never shifts the
         // layout: the 2px border is always there and only its colour changes.
@@ -822,6 +1003,8 @@ struct PrepaintState {
     line: ShapedLine,
     selection: Option<PaintQuad>,
     caret: Option<PaintQuad>,
+    /// A drop caret shows even in a field without focus.
+    dropping: bool,
     scroll_x: Pixels,
 }
 
@@ -950,7 +1133,7 @@ impl Element for TextElement {
         scroll_x = scroll_x.min((line_end - visible).max(px(0.0))).max(px(0.0));
 
         let selected = edit.selected_range();
-        let (selection, caret) = if selected.is_empty() {
+        let (selection, mut caret) = if selected.is_empty() {
             let caret = fill(
                 Bounds::new(
                     point(bounds.left() + caret_x - scroll_x, bounds.top()),
@@ -976,10 +1159,23 @@ impl Element for TextElement {
             (Some(selection), None)
         };
 
+        // While text is dragged over the field, the caret shows where it would land.
+        let dropping = field.drop_offset.is_some();
+        if let Some(offset) = field.drop_offset {
+            caret = Some(fill(
+                Bounds::new(
+                    point(bounds.left() + x_for(offset) - scroll_x, bounds.top()),
+                    size(caret_width, bounds.size.height),
+                ),
+                theme.accent,
+            ));
+        }
+
         PrepaintState {
             line,
             selection,
             caret,
+            dropping,
             scroll_x,
         }
     }
@@ -1010,7 +1206,7 @@ impl Element for TextElement {
             let _ = prepaint
                 .line
                 .paint(origin, window.line_height(), window, cx);
-            if focus.is_focused(window) {
+            if prepaint.dropping || focus.is_focused(window) {
                 if let Some(caret) = prepaint.caret.take() {
                     window.paint_quad(caret);
                 }

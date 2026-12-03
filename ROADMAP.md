@@ -31,7 +31,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 65 passed (64 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 71 passed (70 unit + 1 offline integration), 5 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -188,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 64 tests: edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 70 tests: text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -242,9 +242,8 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **`TextField` has no drag-and-drop** of selected text. Everything else a native
-  single-line field does is there, including a right-click menu and Tab between
-  fields and buttons.
+- **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
+  or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -263,6 +262,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Drag-and-drop of selected text in `TextField`. Press on the
+  selection and move to drag it; a caret shows where it will land, in the same field
+  or another one. Dropping moves the text (Option on macOS, Ctrl elsewhere, copies
+  instead); each field's change is one undo step, and the dropped text is selected.
+  Pressing on the selection without moving places the caret, and Shift-click and
+  double-click keep their meaning. A password can't be dragged out, and the source
+  is left alone if it changed mid-drag. Built on GPUI's `on_drag` / `on_drop` with an
+  invisible handle over the selection; `EditState` gains `insert_at`, `move_text`,
+  and `delete_range` with 6 tests. The mouse handling itself is not tested.
 - **2026-12-04** — Right-click menu on `TextField`: Undo, Redo, Cut, Copy, Paste,
   Select All, each with its shortcut shown. Items grey out when they can't apply
   (nothing selected, nothing to undo, an empty clipboard, and never Copy or Cut in a
