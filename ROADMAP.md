@@ -31,7 +31,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 47 passed (46 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 60 passed (59 unit + 1 offline integration), 5 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -188,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 46 tests: settings validation, password redaction, error text, text editing (caret, selection, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 59 tests: settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -242,10 +242,9 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **`TextField` has no word movement or undo.** Caret movement, selection, clipboard,
-  IME, and Tab between fields work; ⌥←/⌥→ word jumps, double-click word selection
-  (double-click selects all), and undo do not. Buttons are not tab stops yet, so Tab
-  cycles through the fields only; Enter in any field connects instead.
+- **Buttons are not tab stops.** Tab cycles through the text fields only; Enter in
+  any field connects instead. `TextField` itself has caret, selection, word movement,
+  clipboard, undo, IME, and Tab; it has no right-click menu and no drag-and-drop.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -264,6 +263,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — `TextField` word movement and undo. ⌥←/⌥→ jump by word (Ctrl on
+  Windows/Linux), with Shift to select; ⌥⌫/⌥⌦ delete a word and ⌘⌫ deletes to the
+  start; double-click selects a word and triple-click everything. Words follow
+  Unicode's rules, so `db.internal` and `user_name` are one word. ⌘Z/⌘⇧Z (and Ctrl-Y)
+  undo and redo; a run of typing or of Backspace is one step, moving the caret starts a
+  new one, paste and cut are always their own step, and 100 steps are kept. A masked
+  field treats its value as one word, so word jumps go to the ends instead of
+  revealing where the password's words break. 13 new tests in `text_edit.rs`; the
+  key bindings themselves are not tested.
 - **2026-12-04** — Enter in any connection field connects, like the Connect button:
   `TextField` emits `Submitted` on Enter (not while an input method is composing)
   and the form subscribes to all five fields. Enter while connecting or connected

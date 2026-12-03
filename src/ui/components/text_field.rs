@@ -40,6 +40,15 @@ actions!(
         FocusNext,
         FocusPrevious,
         Confirm,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToStart,
+        Undo,
+        Redo,
     ]
 );
 
@@ -67,6 +76,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-x", Cut, context),
         KeyBinding::new("secondary-v", Paste, context),
         KeyBinding::new("enter", Confirm, context),
+        KeyBinding::new("secondary-z", Undo, context),
+        KeyBinding::new("secondary-shift-z", Redo, context),
     ]);
 
     // Window-wide, so Tab also works before anything has focus; the workspace
@@ -83,6 +94,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-left", SelectToHome, context),
         KeyBinding::new("cmd-shift-right", SelectToEnd, context),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
+        KeyBinding::new("alt-left", WordLeft, context),
+        KeyBinding::new("alt-right", WordRight, context),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+        KeyBinding::new("alt-shift-right", SelectWordRight, context),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+        KeyBinding::new("alt-delete", DeleteWordRight, context),
+        KeyBinding::new("cmd-backspace", DeleteToStart, context),
+    ]);
+
+    // Windows and Linux use Ctrl for word movement, and Ctrl-Y for redo.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-left", WordLeft, context),
+        KeyBinding::new("ctrl-right", WordRight, context),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        KeyBinding::new("ctrl-y", Redo, context),
     ]);
 }
 
@@ -214,19 +244,81 @@ impl TextField {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.edit.selected_text().to_string(),
             ));
-            self.edit(cx, |edit| edit.replace(None, ""));
+            self.edit(cx, EditState::delete_selection);
         }
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = single_line(&text);
-            self.edit(cx, |edit| edit.replace(None, &text));
+            self.edit(cx, |edit| edit.paste(&text));
         }
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, _: &mut Context<Self>) {
         window.focus_next();
+    }
+
+    /// Runs a word-wise edit, or its whole-line version in a masked field: word
+    /// boundaries inside a password would reveal where its words break.
+    fn by_word(
+        &mut self,
+        cx: &mut Context<Self>,
+        word: fn(&mut EditState),
+        line: impl FnOnce(&mut EditState),
+    ) {
+        if self.masked {
+            self.edit(cx, line);
+        } else {
+            self.edit(cx, word);
+        }
+    }
+
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::move_word_left, |edit| edit.move_to(0));
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::move_word_right, |edit| {
+            edit.move_to(edit.text().len())
+        });
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::select_word_left, |edit| edit.select_to(0));
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::select_word_right, |edit| {
+            edit.select_to(edit.text().len())
+        });
+    }
+
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::delete_word_left, EditState::delete_to_start);
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.by_word(cx, EditState::delete_word_right, |edit| {
+            edit.select_to(edit.text().len());
+            edit.delete_selection();
+        });
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, EditState::delete_to_start);
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.undo() {
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.redo() {
+            cx.notify();
+        }
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -268,9 +360,16 @@ impl TextField {
             window.focus(&self.focus);
         }
 
+        // Double-click selects a word (everything in a masked field); triple-click
+        // selects everything.
         if event.click_count >= 2 {
             self.selecting = false;
-            self.edit(cx, EditState::select_all);
+            if event.click_count == 2 && !self.masked {
+                let offset = self.offset_for_position(event.position);
+                self.edit(cx, |edit| edit.select_range(edit.word_range_at(offset)));
+            } else {
+                self.edit(cx, EditState::select_all);
+            }
             return;
         }
 
@@ -451,6 +550,15 @@ impl Render for TextField {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_start))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
