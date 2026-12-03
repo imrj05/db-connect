@@ -183,7 +183,8 @@ the system stack explicitly; decide before the grid is built.
 | Sidebar footer | `+ ▾` + schema picker | idle / open | Lives under the sidebar only |
 | Grid footer | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected`; lives under the grid only |
 | Button | label | primary / secondary / ghost / destructive / disabled | 28px `md`, 24px `sm`; tab stop when enabled; Enter/Space click; focus ring from the keyboard only |
-| Text field | label? + input | idle / focus / invalid / disabled | 28px; focus ring 2px `accent` @60% |
+| Text field | label? + input | idle / focus / invalid / disabled | 28px; focus ring 2px `accent` @60%; right-click menu (Undo, Redo, Cut, Copy, Paste, Select All) |
+| Context menu | items with shortcut hints, separators | item: idle / highlighted / disabled | 200px wide, 24px rows; highlighted row is `accent` with `accent_text`; border, no shadow (§6); opens at the pointer and flips at window edges; ↑↓ Enter Esc |
 | Select | value + chevron | idle / open / disabled | Keyboard: ↑↓ to move, Enter to pick |
 | Checkbox | 14px box | unchecked / checked / mixed / disabled | Label is the hit target |
 | Segmented tabs | `Data · Structure · Index` | active / inactive | Active: accent text + 2px underline |

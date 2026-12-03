@@ -31,7 +31,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 60 passed (59 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 65 passed (64 unit + 1 offline integration), 5 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -188,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 59 tests: settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 64 tests: edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -242,8 +242,9 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **`TextField` has no right-click menu and no drag-and-drop.** Everything else a
-  native single-line field does is there, including Tab between fields and buttons.
+- **`TextField` has no drag-and-drop** of selected text. Everything else a native
+  single-line field does is there, including a right-click menu and Tab between
+  fields and buttons.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -262,6 +263,14 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Right-click menu on `TextField`: Undo, Redo, Cut, Copy, Paste,
+  Select All, each with its shortcut shown. Items grey out when they can't apply
+  (nothing selected, nothing to undo, an empty clipboard, and never Copy or Cut in a
+  masked field). Right-clicking keeps a selection it lands in and otherwise moves the
+  caret there. ↑/↓ move through enabled items, Enter runs one, Esc, a click outside,
+  typing, or leaving the field closes it, and Enter never submits the form while it is
+  open. Item rules and keyboard order live in `edit_menu.rs` with 4 tests; the
+  drawing and mouse handling are not tested.
 - **2026-12-04** — Enabled buttons are tab stops: Tab reaches Connect after the
   password field, Enter or Space clicks it (GPUI's own keyboard click), and the same
   2px outer focus ring as `TextField` shows it. A mouse click does not focus a button,

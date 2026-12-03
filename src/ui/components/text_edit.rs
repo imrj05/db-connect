@@ -295,6 +295,14 @@ impl EditState {
         true
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Saves the current state as an undo step, unless this edit continues a
     /// run of the same kind: typing or deleting at a caret, or composing.
     fn record(&mut self, kind: EditKind) {
@@ -746,6 +754,16 @@ mod tests {
         type_text(&mut state, "z");
         assert!(!state.redo());
         assert_eq!(state.text(), "z");
+    }
+
+    #[test]
+    fn reports_whether_undo_and_redo_are_available() {
+        let mut state = EditState::new("");
+        assert!(!state.can_undo() && !state.can_redo());
+        type_text(&mut state, "a");
+        assert!(state.can_undo() && !state.can_redo());
+        state.undo();
+        assert!(!state.can_undo() && state.can_redo());
     }
 
     #[test]

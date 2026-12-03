@@ -1,4 +1,5 @@
 mod button;
+mod edit_menu;
 mod empty_state;
 mod list_row;
 mod panel;

@@ -4,18 +4,21 @@
 //! and the emoji picker arrive the way the OS sends them. The text is shaped once
 //! per frame and that one layout positions the caret, paints the selection, and
 //! maps clicks back to offsets, so the caret is always drawn where the next
-//! character will go. Editing rules live in [`EditState`].
+//! character will go. Editing rules live in [`EditState`]; the right-click menu's
+//! items and enabled states live in `edit_menu.rs`.
 
 use std::ops::Range;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, rgba, size, App, Bounds, ClipboardItem,
-    ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, anchored, deferred, div, fill, point, prelude::*, px, relative, rgba, size,
+    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun,
+    UTF16Selection, UnderlineStyle, Window,
 };
 
+use super::edit_menu::{self, MenuContext, MenuItem};
 use super::text_edit::{single_line, EditState};
 use crate::theme::Theme;
 
@@ -49,6 +52,9 @@ actions!(
         DeleteToStart,
         Undo,
         Redo,
+        MenuUp,
+        MenuDown,
+        Dismiss,
     ]
 );
 
@@ -78,6 +84,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Confirm, context),
         KeyBinding::new("secondary-z", Undo, context),
         KeyBinding::new("secondary-shift-z", Redo, context),
+        // Only act while the right-click menu is open; otherwise they pass on.
+        KeyBinding::new("up", MenuUp, context),
+        KeyBinding::new("down", MenuDown, context),
+        KeyBinding::new("escape", Dismiss, context),
     ]);
 
     // Window-wide, so Tab also works before anything has focus; the workspace
@@ -121,8 +131,18 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Submitted;
 
+/// An open right-click menu.
+#[derive(Clone, Copy, Debug)]
+struct OpenMenu {
+    /// Where the click was, in window coordinates.
+    position: Point<Pixels>,
+    /// The item under the pointer or chosen with the arrow keys.
+    highlighted: Option<usize>,
+}
+
 pub struct TextField {
     edit: EditState,
+    menu: Option<OpenMenu>,
     placeholder: SharedString,
     focus: FocusHandle,
     masked: bool,
@@ -136,15 +156,17 @@ pub struct TextField {
     /// Set by a click that is about to focus the field, so the focus listener
     /// leaves the caret where the click put it instead of selecting everything.
     focused_by_mouse: bool,
-    /// Selects the contents when focus arrives from the keyboard. Created on the
-    /// first render, because registering it needs the window.
-    _focus_listener: Option<Subscription>,
+    /// Select the contents when focus arrives from the keyboard, and close the
+    /// menu when focus leaves. Created on the first render, because registering
+    /// them needs the window.
+    _focus_listeners: Vec<Subscription>,
 }
 
 impl TextField {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             edit: EditState::default(),
+            menu: None,
             placeholder: placeholder.into(),
             // A tab stop: Tab and Shift-Tab move between fields in the order they
             // are drawn, which for a form is top-to-bottom, left-to-right.
@@ -155,7 +177,7 @@ impl TextField {
             last_layout: None,
             last_bounds: None,
             focused_by_mouse: false,
-            _focus_listener: None,
+            _focus_listeners: Vec::new(),
         }
     }
 
@@ -181,9 +203,11 @@ impl TextField {
         cx.notify();
     }
 
-    /// Applies an edit and redraws.
+    /// Applies an edit and redraws. Any edit or caret move closes the menu, as
+    /// typing does in a native field.
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditState)) {
         change(&mut self.edit);
+        self.menu = None;
         cx.notify();
     }
 
@@ -232,27 +256,207 @@ impl TextField {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.masked && !self.edit.selected_range().is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.edit.selected_text().to_string(),
-            ));
-        }
+        self.run(MenuItem::Copy, cx);
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.masked && !self.edit.selected_range().is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.edit.selected_text().to_string(),
-            ));
-            self.edit(cx, EditState::delete_selection);
-        }
+        self.run(MenuItem::Cut, cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = single_line(&text);
-            self.edit(cx, |edit| edit.paste(&text));
+        self.run(MenuItem::Paste, cx);
+    }
+
+    /// Runs a command shared by the keyboard shortcuts and the menu, then
+    /// closes the menu.
+    fn run(&mut self, item: MenuItem, cx: &mut Context<Self>) {
+        let selected = !self.edit.selected_range().is_empty();
+        match item {
+            MenuItem::Undo => {
+                self.edit.undo();
+            }
+            MenuItem::Redo => {
+                self.edit.redo();
+            }
+            MenuItem::Copy | MenuItem::Cut if self.masked || !selected => {}
+            MenuItem::Copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.edit.selected_text().to_string(),
+                ));
+            }
+            MenuItem::Cut => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.edit.selected_text().to_string(),
+                ));
+                self.edit.delete_selection();
+            }
+            MenuItem::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.edit.paste(&single_line(&text));
+                }
+            }
+            MenuItem::SelectAll => self.edit.select_all(),
         }
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// What the menu needs to know to enable its items.
+    fn menu_context(&self, cx: &App) -> MenuContext {
+        MenuContext {
+            has_text: !self.edit.text().is_empty(),
+            has_selection: !self.edit.selected_range().is_empty(),
+            masked: self.masked,
+            can_undo: self.edit.can_undo(),
+            can_redo: self.edit.can_redo(),
+            can_paste: cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| !text.is_empty()),
+        }
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn step_menu(&mut self, step: isize, cx: &mut Context<Self>) {
+        let context = self.menu_context(cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.highlighted = edit_menu::step_highlight(menu.highlighted, step, &context);
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn menu_up(&mut self, _: &MenuUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_menu(-1, cx);
+    }
+
+    fn menu_down(&mut self, _: &MenuDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_menu(1, cx);
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            self.close_menu(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// Right-click: focus the field, put the caret under the pointer unless the
+    /// click lands in the current selection, and open the menu there.
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus.is_focused(window) {
+            self.focused_by_mouse = true;
+            window.focus(&self.focus);
+        }
+
+        let offset = self.offset_for_position(event.position);
+        let selected = self.edit.selected_range();
+        if selected.is_empty() || !(selected.start..=selected.end).contains(&offset) {
+            self.edit.move_to(offset);
+        }
+
+        self.menu = Some(OpenMenu {
+            position: event.position,
+            highlighted: None,
+        });
+        cx.notify();
+    }
+
+    /// The open menu, drawn above everything else at the click position.
+    fn render_menu(&self, menu: OpenMenu, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::default();
+        let context = self.menu_context(cx);
+        let mut index = 0;
+        let mut panel = div()
+            .id("text-field-menu")
+            // Blocks the field underneath, so clicking an item never also
+            // moves the caret.
+            .occlude()
+            .on_mouse_down_out(cx.listener(|field, _, _, cx| field.close_menu(cx)))
+            .w(px(200.0))
+            .p(px(4.0))
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .text_size(px(13.0));
+
+        for entry in edit_menu::LAYOUT {
+            let Some(item) = *entry else {
+                panel = panel.child(div().h(px(1.0)).my(px(4.0)).bg(theme.border_subtle));
+                continue;
+            };
+
+            let position = index;
+            index += 1;
+            let enabled = item.is_enabled(&context);
+            let highlighted = enabled && menu.highlighted == Some(position);
+
+            let (label_color, shortcut_color) = if !enabled {
+                (theme.text_subtle, theme.text_subtle)
+            } else if highlighted {
+                (theme.accent_text, theme.accent_text)
+            } else {
+                (theme.text, theme.text_muted)
+            };
+
+            let mut row = div()
+                .id(("text-field-menu-item", position))
+                .h(px(24.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(px(4.0))
+                .child(div().text_color(label_color).child(item.label()))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(shortcut_color)
+                        .child(item.shortcut()),
+                );
+
+            if highlighted {
+                row = row.bg(theme.accent);
+            }
+            if enabled {
+                row = row
+                    .on_mouse_move(cx.listener(move |field, _, _, cx| {
+                        if let Some(menu) = field.menu.as_mut() {
+                            if menu.highlighted != Some(position) {
+                                menu.highlighted = Some(position);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_click(cx.listener(move |field, _, _, cx| field.run(item, cx)));
+            }
+
+            panel = panel.child(row);
+        }
+
+        deferred(
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.0))
+                .child(panel),
+        )
+        .with_priority(1)
+        .into_any_element()
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, _: &mut Context<Self>) {
@@ -310,18 +514,28 @@ impl TextField {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.undo() {
-            cx.notify();
-        }
+        self.run(MenuItem::Undo, cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.redo() {
-            cx.notify();
-        }
+        self.run(MenuItem::Redo, cx);
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        // With the menu open, Enter chooses the highlighted item (or just closes
+        // the menu) and never submits.
+        if let Some(menu) = self.menu {
+            let context = self.menu_context(cx);
+            let item = menu
+                .highlighted
+                .and_then(|index| edit_menu::items().nth(index))
+                .filter(|item| item.is_enabled(&context));
+            match item {
+                Some(item) => self.run(item, cx),
+                None => self.close_menu(cx),
+            }
+            return;
+        }
         // Enter that finishes an input-method composition is not a submit.
         if self.edit.marked_range().is_none() {
             cx.emit(Submitted);
@@ -523,8 +737,11 @@ impl Render for TextField {
         let theme = Theme::default();
         let focused = self.focus.is_focused(window);
 
-        if self._focus_listener.is_none() {
-            self._focus_listener = Some(cx.on_focus(&self.focus, window, Self::focused));
+        if self._focus_listeners.is_empty() {
+            self._focus_listeners = vec![
+                cx.on_focus(&self.focus, window, Self::focused),
+                cx.on_blur(&self.focus, window, |field, _, cx| field.close_menu(cx)),
+            ];
         }
 
         let field = div()
@@ -548,6 +765,10 @@ impl Render for TextField {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::menu_up))
+            .on_action(cx.listener(Self::menu_down))
+            .on_action(cx.listener(Self::dismiss))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::word_left))
@@ -588,6 +809,7 @@ impl Render for TextField {
                 rgba(0x00000000)
             })
             .child(field)
+            .children(self.menu.map(|menu| self.render_menu(menu, cx)))
     }
 }
 
