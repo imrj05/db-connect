@@ -182,7 +182,7 @@ the system stack explicitly; decide before the grid is built.
 | Grid cell | text or NULL | idle / hover / selected / active / dirty / match | See §8 |
 | Sidebar footer | `+ ▾` + schema picker | idle / open | Lives under the sidebar only |
 | Grid footer | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected`; lives under the grid only |
-| Button | label | primary / secondary / ghost / destructive / disabled | 28px `md`, 24px `sm` |
+| Button | label | primary / secondary / ghost / destructive / disabled | 28px `md`, 24px `sm`; tab stop when enabled; Enter/Space click; focus ring from the keyboard only |
 | Text field | label? + input | idle / focus / invalid / disabled | 28px; focus ring 2px `accent` @60% |
 | Select | value + chevron | idle / open / disabled | Keyboard: ↑↓ to move, Enter to pick |
 | Checkbox | 14px box | unchecked / checked / mixed / disabled | Label is the hit target |
@@ -291,7 +291,7 @@ Proposed map; every action below must also exist as a visible control.
 ## 14. Implementation map
 
 **Exists** — `src/theme.rs` (the colour tokens of §4, plus `selection_muted` for
-selected list rows and `focus_ring`), `Panel`, `Button` (28px), `EmptyState`,
+selected list rows and `focus_ring`), `Panel`, `Button` (28px, tab stop, outer focus ring), `EmptyState`,
 `ListRow` (28px, canvas + sidebar tones, leading icon, inline detail), `TextField`
 (28px, masked, outer focus ring, caret/selection/clipboard/IME via GPUI's input
 handler; editing rules in `text_edit.rs`), and the Heroicons asset source in `src/icons.rs`.

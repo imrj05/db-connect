@@ -1,10 +1,21 @@
 //! A clickable action control.
+//!
+//! An enabled button is a tab stop: Tab reaches it, and Enter or Space clicks it
+//! (GPUI clicks a focused element on either key). A mouse click does not focus
+//! it, so the focus ring shows only when you got there from the keyboard, and a
+//! field you were typing in keeps its focus.
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, FontWeight, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, rgba, App, ClickEvent, ElementId, FontWeight, MouseButton, SharedString,
+    Window,
+};
 
 use crate::theme::Theme;
+
+/// The hover group shared by a button's focus wrapper and its face.
+const GROUP: &str = "button";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -24,7 +35,9 @@ pub struct Button {
 }
 
 impl Button {
-    /// `id` must be unique among the elements of the containing view.
+    /// `id` must be unique among the elements of the containing view. It also
+    /// keeps the button's focus across renders, so two buttons that replace each
+    /// other in place (Connect, Disconnect) should share one id.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -77,8 +90,7 @@ impl RenderOnce for Button {
                 }
             };
 
-        let mut button = div()
-            .id(self.id)
+        let mut face = div()
             // design.md §6: the `md` control height.
             .h(px(28.0))
             .px(px(12.0))
@@ -96,13 +108,32 @@ impl RenderOnce for Button {
             .child(self.label);
 
         if !self.disabled {
-            button = button.hover(move |style| style.bg(background_hover));
+            face = face.group_hover(GROUP, move |style| style.bg(background_hover));
         }
+
+        // The focusable element is a wrapper whose 2px border is the focus ring,
+        // drawn outside the face exactly like `TextField`'s, so focusing never
+        // shifts the layout and the two controls line up.
+        let mut button = div()
+            .id(self.id)
+            .group(GROUP)
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .border_2()
+            .border_color(rgba(0x00000000));
 
         if let (false, Some(on_click)) = (self.disabled, self.on_click) {
-            button = button.on_click(move |event, window, cx| on_click(event, window, cx));
+            button = button
+                // A disabled button is skipped by Tab.
+                .tab_index(0)
+                .focus(move |style| style.border_color(theme.focus_ring))
+                // Runs before GPUI's own focus-on-click listener and stops it.
+                // The click itself still happens.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |event, window, cx| on_click(event, window, cx));
         }
 
-        button
+        button.child(face)
     }
 }

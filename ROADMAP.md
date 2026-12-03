@@ -242,9 +242,8 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **Buttons are not tab stops.** Tab cycles through the text fields only; Enter in
-  any field connects instead. `TextField` itself has caret, selection, word movement,
-  clipboard, undo, IME, and Tab; it has no right-click menu and no drag-and-drop.
+- **`TextField` has no right-click menu and no drag-and-drop.** Everything else a
+  native single-line field does is there, including Tab between fields and buttons.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -263,6 +262,11 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Enabled buttons are tab stops: Tab reaches Connect after the
+  password field, Enter or Space clicks it (GPUI's own keyboard click), and the same
+  2px outer focus ring as `TextField` shows it. A mouse click does not focus a button,
+  so the ring appears only from the keyboard and a field keeps its focus. Disabled
+  buttons are skipped. Not covered by a test.
 - **2026-12-04** — `TextField` word movement and undo. ⌥←/⌥→ jump by word (Ctrl on
   Windows/Linux), with Shift to select; ⌥⌫/⌥⌦ delete a word and ⌘⌫ deletes to the
   start; double-click selects a word and triple-click everything. Words follow
