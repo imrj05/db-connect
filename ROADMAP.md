@@ -245,7 +245,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 - **`TextField` has no word movement or undo.** Caret movement, selection, clipboard,
   IME, and Tab between fields work; ⌥←/⌥→ word jumps, double-click word selection
   (double-click selects all), and undo do not. Buttons are not tab stops yet, so Tab
-  cycles through the fields only and Connect still needs a click.
+  cycles through the fields only; Enter in any field connects instead.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -264,6 +264,10 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — Enter in any connection field connects, like the Connect button:
+  `TextField` emits `Submitted` on Enter (not while an input method is composing)
+  and the form subscribes to all five fields. Enter while connecting or connected
+  does nothing, because `connect` already ignores those states. Not covered by a test.
 - **2026-12-04** — Tab and Shift-Tab move between text fields in drawn order and wrap
   around; Tab also works before anything has focus (handled at the workspace root).
   A field reached from the keyboard selects its contents, as native fields do; a click

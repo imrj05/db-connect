@@ -11,7 +11,7 @@ use std::ops::Range;
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgba, size, App, Bounds, ClipboardItem,
     ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
@@ -39,6 +39,7 @@ actions!(
         ShowCharacterPalette,
         FocusNext,
         FocusPrevious,
+        Confirm,
     ]
 );
 
@@ -65,6 +66,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, context),
         KeyBinding::new("secondary-x", Cut, context),
         KeyBinding::new("secondary-v", Paste, context),
+        KeyBinding::new("enter", Confirm, context),
     ]);
 
     // Window-wide, so Tab also works before anything has focus; the workspace
@@ -83,6 +85,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
     ]);
 }
+
+/// Emitted when Enter is pressed in the field, for the view that owns it to act
+/// on — a form submits, a search runs. The field itself does nothing with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Submitted;
 
 pub struct TextField {
     edit: EditState,
@@ -222,6 +229,13 @@ impl TextField {
         window.focus_next();
     }
 
+    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        // Enter that finishes an input-method composition is not a submit.
+        if self.edit.marked_range().is_none() {
+            cx.emit(Submitted);
+        }
+    }
+
     fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, _: &mut Context<Self>) {
         window.focus_prev();
     }
@@ -299,6 +313,8 @@ impl TextField {
         Some(line.x_for_index(self.edit.display_offset(offset, self.masked)))
     }
 }
+
+impl EventEmitter<Submitted> for TextField {}
 
 impl Focusable for TextField {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -434,6 +450,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::confirm))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

@@ -259,6 +259,7 @@ Proposed map; every action below must also exist as a visible control.
 | `⌘.` | Cancel running queries (as in TablePlus) |
 | `⌘F` | Filter bar focus |
 | `⌘↵` | Run / apply |
+| `↵` in a form field | Submit the form (Connect in the connection form) |
 | `Esc` | Close overlay, cancel edit |
 | `↑ ↓ ← →` | Move between cells |
 | `Tab` / `⇧Tab` | Next / previous cell in the grid; next / previous control elsewhere (built for text fields) |

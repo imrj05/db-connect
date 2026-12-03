@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, App, Context, Entity, Task, Window};
+use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Task, Window};
 
-use super::components::{Button, Panel, TextField};
+use super::components::{Button, Panel, Submitted, TextField};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError};
 use crate::theme::Theme;
 
@@ -33,19 +33,35 @@ pub struct ConnectionForm {
     connection: Option<Connection>,
     /// Held so an in-flight connect is cancelled only when the form is dropped.
     _task: Option<Task<()>>,
+    /// Enter in any field connects; dropped with the form.
+    _submits: Vec<Subscription>,
 }
 
 impl ConnectionForm {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let host = cx.new(|cx| TextField::new("localhost", cx).with_text("localhost"));
+        let port = cx.new(|cx| TextField::new("5432", cx).with_text("5432"));
+        let database = cx.new(|cx| TextField::new("database", cx));
+        let user = cx.new(|cx| TextField::new("user", cx));
+        let password = cx.new(|cx| TextField::new("password (optional)", cx).masked());
+
+        // Enter in any field acts like the Connect button. `connect` already
+        // ignores it while connecting or connected, so no extra guard is needed.
+        let _submits = [&host, &port, &database, &user, &password]
+            .into_iter()
+            .map(|field| cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)))
+            .collect();
+
         Self {
-            host: cx.new(|cx| TextField::new("localhost", cx).with_text("localhost")),
-            port: cx.new(|cx| TextField::new("5432", cx).with_text("5432")),
-            database: cx.new(|cx| TextField::new("database", cx)),
-            user: cx.new(|cx| TextField::new("user", cx)),
-            password: cx.new(|cx| TextField::new("password (optional)", cx).masked()),
+            host,
+            port,
+            database,
+            user,
+            password,
             status: Status::Idle,
             connection: None,
             _task: None,
+            _submits,
         }
     }
 
