@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use db_connect_gpui::db::{ConfigError, Connection, ConnectionConfig, DbError};
+use db_connect_gpui::db::{ConfigError, Connection, ConnectionConfig, DbError, TableKind};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -34,7 +34,7 @@ fn from_env(password: &str) -> ConnectionConfig {
 #[ignore = "requires a disposable PostgreSQL instance"]
 async fn connects_and_closes() {
     let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
-    let connection = Connection::connect(&from_env(&password), TIMEOUT)
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
         .await
         .unwrap_or_else(|error| panic!("could not connect: {error}"));
 
@@ -46,7 +46,7 @@ async fn connects_and_closes() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL instance"]
 async fn rejects_a_wrong_password() {
-    let error = Connection::connect(&from_env("definitely-not-the-password"), TIMEOUT)
+    let error = Connection::connect(from_env("definitely-not-the-password"), TIMEOUT)
         .await
         .err();
 
@@ -61,10 +61,80 @@ async fn rejects_incomplete_settings_before_connecting() {
     let mut config = from_env("");
     config.host = "  ".to_string();
 
-    let error = Connection::connect(&config, TIMEOUT).await.err();
+    let error = Connection::connect(config, TIMEOUT).await.err();
 
     assert!(
         matches!(&error, Some(DbError::Config(ConfigError::MissingHost))),
         "expected a missing-host error, got {error:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires a PostgreSQL instance that accepts connections without a password"]
+async fn connects_without_a_password() {
+    let connection = Connection::connect(from_env(""), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect without a password: {error}"));
+
+    assert!(!connection.is_closed());
+    connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn lists_schemas_tables_and_views() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_meta";
+    connection
+        .execute(&format!("drop schema if exists {schema} cascade"))
+        .await
+        .expect("could not clear the test schema");
+    connection
+        .execute(&format!("create schema {schema}"))
+        .await
+        .expect("could not create the test schema");
+    connection
+        .execute(&format!("create table {schema}.widgets (id int)"))
+        .await
+        .expect("could not create the test table");
+    connection
+        .execute(&format!(
+            "create view {schema}.widget_view as select 1 as one"
+        ))
+        .await
+        .expect("could not create the test view");
+
+    let schemas = connection.schemas().await.expect("could not list schemas");
+    assert!(schemas.iter().any(|name| name == schema));
+    assert!(schemas.iter().any(|name| name == "public"));
+    assert!(!schemas.iter().any(|name| name == "information_schema"));
+    assert!(!schemas.iter().any(|name| name.starts_with("pg_")));
+
+    let tables = connection
+        .tables(schema)
+        .await
+        .expect("could not list tables");
+    assert_eq!(tables.len(), 2, "got {tables:?}");
+    assert!(tables
+        .iter()
+        .any(|table| table.name == "widgets" && table.kind == TableKind::BaseTable));
+    assert!(tables
+        .iter()
+        .any(|table| table.name == "widget_view" && table.kind == TableKind::View));
+
+    let missing = connection
+        .tables("no_such_schema")
+        .await
+        .expect("could not list tables");
+    assert!(missing.is_empty());
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
 }

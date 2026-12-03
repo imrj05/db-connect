@@ -32,6 +32,8 @@ pub struct Theme {
     pub disabled: Rgba,
     /// Text on disabled controls.
     pub disabled_text: Rgba,
+    /// Error text and destructive states.
+    pub danger: Rgba,
     /// Sidebar background.
     pub sidebar: Rgba,
     /// Primary text on the sidebar.
@@ -55,6 +57,7 @@ impl Default for Theme {
             accent_text: rgb(0xffffff),
             disabled: rgb(0xe4e6e1),
             disabled_text: rgb(0x9aa39c),
+            danger: rgb(0xb3261e),
             sidebar: rgb(0x1d2925),
             sidebar_text: rgb(0xf1f5f1),
             sidebar_text_muted: rgb(0xa8bbb0),

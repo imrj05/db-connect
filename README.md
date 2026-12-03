@@ -1,6 +1,8 @@
 # DB Connect GPUI
 
-A ground-up native GPUI rewrite of DB Connect. This repository currently contains only an application window, a sidebar, and a workspace placeholder. It cannot connect to databases, run queries, or manage data yet.
+A ground-up native GPUI rewrite of DB Connect. It currently opens a window with a sidebar and a PostgreSQL connection form that can connect and disconnect. It cannot browse schemas, run queries, or manage data yet.
+
+[ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions behind it.
 
 ## Setup and run
 
@@ -37,13 +39,21 @@ DB_CONNECT_GALLERY=1 cargo run
 
 The PostgreSQL integration tests are ignored by default. Point them at a disposable database and run:
 
+A throwaway server, if you have Docker:
+
 ```sh
-DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=db_connect_test \
+docker run -d --rm --name db-connect-test \
+  -e POSTGRES_PASSWORD=db_connect -e POSTGRES_USER=db_connect -e POSTGRES_DB=db_connect_test \
+  -p 55432:5432 postgres:16-alpine
+
+DB_HOST=127.0.0.1 DB_PORT=55432 DB_NAME=db_connect_test \
 DB_USER=db_connect DB_PASSWORD=db_connect \
 cargo test --test postgres -- --ignored
+
+docker stop db-connect-test
 ```
 
-These tests connect, close, and reject a wrong password. Never point them at a database that holds data you care about.
+These tests connect, close, reject a wrong password, and connect without a password. The password may be left blank for servers that authenticate some other way, such as a `trust` or peer setup; `POSTGRES_HOST_AUTH_METHOD=trust` on the container above simulates that. Never point these tests at a database that holds data you care about.
 
 ## Next PostgreSQL milestones
 

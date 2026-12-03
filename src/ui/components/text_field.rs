@@ -13,6 +13,7 @@ pub struct TextField {
     text: String,
     placeholder: SharedString,
     focus: FocusHandle,
+    masked: bool,
 }
 
 impl TextField {
@@ -21,7 +22,20 @@ impl TextField {
             text: String::new(),
             placeholder: placeholder.into(),
             focus: cx.focus_handle(),
+            masked: false,
         }
+    }
+
+    /// Starts the field with `text` already entered.
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    /// Renders the contents as bullets, for secrets such as passwords.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -96,7 +110,12 @@ impl Render for TextField {
                     .child(self.placeholder.clone()),
             );
         } else {
-            field = field.child(div().text_color(theme.text).child(self.text.clone()));
+            let shown = if self.masked {
+                "•".repeat(self.text.chars().count())
+            } else {
+                self.text.clone()
+            };
+            field = field.child(div().text_color(theme.text).child(shown));
             if focused {
                 field = field.child(caret());
             }

@@ -2,11 +2,12 @@
 
 use gpui::{div, prelude::*, Context, Entity, Window};
 
-use super::{EmptyState, Gallery, Sidebar, SidebarSection};
+use super::{ConnectionForm, EmptyState, Gallery, Sidebar, SidebarSection};
 use crate::theme::Theme;
 
 pub struct Workspace {
     gallery: Option<Entity<Gallery>>,
+    connections: Entity<ConnectionForm>,
 }
 
 impl Workspace {
@@ -15,6 +16,7 @@ impl Workspace {
             gallery: std::env::var_os("DB_CONNECT_GALLERY")
                 .is_some()
                 .then(|| cx.new(|cx| Gallery::new(cx))),
+            connections: cx.new(|cx| ConnectionForm::new(cx)),
         }
     }
 }
@@ -35,26 +37,12 @@ impl Render for Workspace {
             .child(
                 Sidebar::new("DB Connect").section(
                     SidebarSection::new("CONNECTIONS").child(
-                        EmptyState::new("No connections yet")
-                            .description("Connections are not available yet.")
+                        EmptyState::new("No saved connections")
+                            .description("Profiles are not saved yet.")
                             .on_sidebar(),
                     ),
                 ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .items_center()
-                    .gap_3()
-                    .p_8()
-                    .child(
-                        EmptyState::new("Workspace")
-                            .description("Database tools will appear here in a future release.")
-                            .hint("This is a placeholder; no database features are implemented."),
-                    ),
-            )
+            .child(div().flex_1().h_full().child(self.connections.clone()))
     }
 }

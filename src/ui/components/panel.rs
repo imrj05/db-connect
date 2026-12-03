@@ -29,6 +29,7 @@ impl RenderOnce for Panel {
         let theme = Theme::default();
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_4()

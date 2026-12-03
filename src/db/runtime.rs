@@ -32,3 +32,11 @@ where
         .await
         .expect("database task panicked")
 }
+
+/// Starts a database future without waiting for it.
+///
+/// Used when there is no GPUI context to await on, such as releasing a
+/// connection while the form is being dropped.
+pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+    handle().spawn(future);
+}

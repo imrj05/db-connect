@@ -15,7 +15,10 @@ pub struct ConnectionConfig {
     pub port: u16,
     pub database: String,
     pub user: String,
-    /// May be empty on servers that authenticate without a password.
+    /// May be empty. Whether an empty password is acceptable is decided by the
+    /// server's authentication method, not by the client; an empty value is sent
+    /// as-is. Ambient credentials such as `PGPASSWORD` or `~/.pgpass` are never
+    /// read, so the connection uses exactly what is set here.
     pub password: String,
 }
 
@@ -74,7 +77,7 @@ pub enum DbError {
 }
 
 impl DbError {
-    fn from_sqlx(error: sqlx::Error) -> Self {
+    pub(super) fn from_sqlx(error: sqlx::Error) -> Self {
         match error {
             sqlx::Error::Database(database_error) => {
                 let message = database_error.message().to_string();
@@ -147,7 +150,7 @@ impl Connection {
     ///
     /// Callers run this through [`crate::db::run`] so the UI thread keeps
     /// painting while the server answers.
-    pub async fn connect(config: &ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
+    pub async fn connect(config: ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
         config.validate()?;
 
         let connecting = PgPoolOptions::new()
@@ -160,6 +163,24 @@ impl Connection {
             Ok(Err(error)) => Err(DbError::from_sqlx(error)),
             Ok(Ok(pool)) => Ok(Self { pool }),
         }
+    }
+
+    /// Runs a statement that returns no rows, such as DDL, and reports how many
+    /// rows it affected.
+    ///
+    /// There is no client-side SQL inspection here: whether a statement may
+    /// change data is enforced by the database role the connection uses.
+    pub async fn execute(&self, statement: &str) -> Result<u64, DbError> {
+        let result = sqlx::query(statement)
+            .execute(&self.pool)
+            .await
+            .map_err(DbError::from_sqlx)?;
+
+        Ok(result.rows_affected())
+    }
+
+    pub(super) fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// Closes the pool, waiting for in-flight queries to finish.
