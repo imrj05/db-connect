@@ -10,6 +10,8 @@ pub fn run() {
     Application::new()
         .with_assets(Assets::new(Theme::default()))
         .run(|cx| {
+            crate::ui::bind_text_field_keys(cx);
+
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit();

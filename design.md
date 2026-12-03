@@ -292,7 +292,8 @@ Proposed map; every action below must also exist as a visible control.
 **Exists** — `src/theme.rs` (the colour tokens of §4, plus `selection_muted` for
 selected list rows and `focus_ring`), `Panel`, `Button` (28px), `EmptyState`,
 `ListRow` (28px, canvas + sidebar tones, leading icon, inline detail), `TextField`
-(28px, masked, outer focus ring), and the Heroicons asset source in `src/icons.rs`.
+(28px, masked, outer focus ring, caret/selection/clipboard/IME via GPUI's input
+handler; editing rules in `text_edit.rs`), and the Heroicons asset source in `src/icons.rs`.
 
 **Token gaps** — font roles and the spacing/size/radius scales above are still
 literals in each component, not named tokens. Section-label tracking (0.06em) is not

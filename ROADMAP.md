@@ -31,7 +31,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 38 passed (37 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 47 passed (46 unit + 1 offline integration), 5 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -188,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 37 tests: settings validation, password redaction, error text, text-field editing, form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 46 tests: settings validation, password redaction, error text, text editing (caret, selection, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -242,9 +242,10 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **`TextField` is minimal** — append and backspace only; no cursor movement,
-  selection, clipboard, or IME. Password masking works, but tab order is undefined,
-  so moving between fields needs the mouse.
+- **`TextField` has no word movement or tab order.** Caret movement, selection,
+  clipboard, and IME work; ⌥←/⌥→ word jumps, double-click word selection (double-click
+  selects all), undo, and Tab between fields do not, so moving between fields still
+  needs the mouse.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -263,6 +264,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-04** — `TextField` rebuilt on GPUI's platform input handler (after
+  GPUI's `examples/input.rs`): one shaped line positions the caret, paints the
+  selection, and maps clicks, so the caret sits where the next character goes;
+  ⌘C/⌘X/⌘V/⌘A, ←/→ with Shift, Home/End and ⌘←/⌘→, click and drag to select,
+  double-click to select all, IME and the emoji picker; long values scroll to keep
+  the caret visible. Pasted text loses trailing line breaks. A masked field shows one
+  bullet per character, pastes, never copies or cuts, and answers the input system
+  with bullets. Editing rules live in `text_edit.rs` with 13 tests; the view itself
+  has no automated test.
 - **2026-12-04** — Checked design.md against the installed TablePlus (main window,
   menus, Open Anything palette) and recorded it as design.md §17: palette moved to
   `⌘P` because TablePlus uses `⌘K` to open a database; nav rail dropped; the bottom

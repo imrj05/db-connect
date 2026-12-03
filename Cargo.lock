@@ -1297,6 +1297,7 @@ dependencies = [
  "heroicons",
  "sqlx",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]

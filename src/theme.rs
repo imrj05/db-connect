@@ -42,6 +42,8 @@ pub struct Theme {
     pub accent_text: Rgba,
     /// Focus ring drawn outside a focused control.
     pub focus_ring: Rgba,
+    /// Background behind selected text in an input.
+    pub text_selection: Rgba,
     /// Background of disabled controls.
     pub disabled: Rgba,
     /// Text on disabled controls.
@@ -94,6 +96,8 @@ impl Default for Theme {
             accent_text: rgb(0xffffff),
             // `accent` at 60%, per design.md §12.
             focus_ring: rgba(0x2563eb99),
+            // `accent` at 25%: text stays readable on it.
+            text_selection: rgba(0x2563eb40),
             // design.md §10: `text_subtle` on `surface_muted`.
             disabled: rgb(0xf2f3f6),
             disabled_text: rgb(0x9aa1ad),

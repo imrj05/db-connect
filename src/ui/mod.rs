@@ -5,7 +5,7 @@ mod gallery;
 mod sidebar;
 mod workspace;
 
-pub use components::{Button, EmptyState, ListRow, Panel, TextField};
+pub use components::{bind_text_field_keys, Button, EmptyState, ListRow, Panel, TextField};
 pub use connections::ConnectionForm;
 pub use explorer::Explorer;
 pub use gallery::Gallery;
