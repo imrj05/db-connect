@@ -31,6 +31,7 @@ use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::saved_queries::SavedQueries;
 use crate::sql::Catalog;
 use crate::theme::Theme;
+use crate::workspace_state::{Rect, SavedTab, SavedTabs, SavedWindow, WindowMode, WorkspaceState};
 
 actions!(
     workspace,
@@ -67,6 +68,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
         KeyBinding::new(shortcut("cmd-]", "alt-right"), GoForward, Some(CONTEXT)),
     ]);
+}
+
+/// The window's bounds as saved. Full screen is saved as windowed: opening
+/// straight into its own Space is more surprise than restore.
+fn saved_window(window: &Window) -> SavedWindow {
+    let (bounds, mode) = match window.window_bounds() {
+        gpui::WindowBounds::Windowed(bounds) => (bounds, WindowMode::Windowed),
+        gpui::WindowBounds::Maximized(bounds) => (bounds, WindowMode::Maximized),
+        gpui::WindowBounds::Fullscreen(bounds) => (bounds, WindowMode::Windowed),
+    };
+    SavedWindow {
+        bounds: Rect {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        },
+        mode,
+    }
 }
 
 /// Which runs the History tab lists: the connected server and database's.
@@ -109,10 +129,15 @@ pub struct Workspace {
     next_query: usize,
     /// Query tabs' text, kept between launches per server and database.
     drafts: Drafts,
-    /// The `(server, database)` the open query tabs' drafts belong to; set
-    /// while connected. Kept apart from the form, whose target is already
-    /// gone by the time a disconnect is seen.
-    draft_scope: Option<(String, String)>,
+    /// The `(server, database)` the open tabs and drafts belong to; set while
+    /// connected. Kept apart from the form, whose target is already gone by
+    /// the time a disconnect is seen.
+    scope: Option<(String, String)>,
+    /// Panels, window, and each database's tabs, as last left.
+    state: WorkspaceState,
+    /// The window's latest bounds, written after resizing pauses.
+    window_bounds: Option<SavedWindow>,
+    window_save: Option<Task<()>>,
     /// A pending write, pushed back by each edit.
     draft_save: Option<Task<()>>,
     /// Tables and columns for completion, loaded once per connection. Empty
@@ -125,7 +150,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: WorkspaceState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = cx.new(|cx| ConnectionForm::new(cx));
 
         #[cfg(debug_assertions)]
@@ -172,13 +197,15 @@ impl Workspace {
                 workspace
                     .saved_list
                     .update(cx, |list, cx| list.set_scope(scope.clone(), cx));
-                match (&workspace.draft_scope, scope) {
-                    // Just connected: bring this database's query tabs back.
-                    (None, Some(scope)) => workspace.restore_drafts(scope, cx),
-                    // Just disconnected: keep the tabs' text before they close.
+                match (&workspace.scope, scope) {
+                    // Just connected: bring this database's tabs back.
+                    (None, Some(scope)) => workspace.restore_tabs(scope, cx),
+                    // Just disconnected: keep the tabs and their text before
+                    // they close.
                     (Some(_), None) => {
                         workspace.save_drafts(cx);
-                        workspace.draft_scope = None;
+                        workspace.save_layout(cx);
+                        workspace.scope = None;
                         workspace.draft_save = None;
                     }
                     _ => {}
@@ -198,7 +225,16 @@ impl Workspace {
             // The last keystrokes may still be waiting for the save delay.
             cx.on_app_quit(|workspace, cx| {
                 workspace.save_drafts(cx);
+                workspace.save_window();
                 async {}
+            }),
+            // Moving or resizing is saved once it settles.
+            cx.observe_window_bounds(window, |workspace, window, cx| {
+                workspace.window_bounds = Some(saved_window(window));
+                workspace.window_save = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
+                    let _ = this.update(cx, |workspace, _| workspace.save_window());
+                }));
             }),
         ];
 
@@ -208,16 +244,19 @@ impl Workspace {
                 .then(|| cx.new(|cx| Gallery::new(cx))),
             connections,
             explorer,
-            sidebar_open: true,
-            inspector_open: false,
-            sidebar_tab: SidebarTab::default(),
+            sidebar_open: state.layout().sidebar_open,
+            inspector_open: state.layout().inspector_open,
+            sidebar_tab: SidebarTab::from_key(&state.layout().sidebar_tab),
             tabs: OpenTabs::default(),
             history: History::default(),
             grids: HashMap::new(),
             queries: HashMap::new(),
             next_query: 1,
             drafts: Drafts::open_default(),
-            draft_scope: None,
+            scope: None,
+            state,
+            window_bounds: None,
+            window_save: None,
             draft_save: None,
             catalog: Rc::new(Catalog::new()),
             catalog_load: None,
@@ -249,17 +288,25 @@ impl Workspace {
     /// Brings `table` to the front, opening a tab (and reading its rows) if it
     /// has none. Not a visit by itself: back / forward call this directly.
     fn open_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        if self.add_table(table.clone(), cx) {
+            self.tabs.open(Tab::Table(table));
+            self.tabs_changed(cx);
+        }
+    }
+
+    /// Makes sure `table` has a view. Its rows are read when its tab first
+    /// comes to the front (`tabs_changed`). False when not connected.
+    fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) -> bool {
         let Some(connection) = self.connections.read(cx).connection().cloned() else {
-            return;
+            return false;
         };
-        if !self.grids.contains_key(&table) {
-            let grid = cx.new(|cx| TableView::new(table.clone(), connection, cx));
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.grids.entry(table.clone()) {
+            let grid = cx.new(|cx| TableView::new(table, connection, cx));
             // The footer shows the grid's count and selection.
             let observing = cx.observe(&grid, |_, _, cx| cx.notify());
-            self.grids.insert(table.clone(), (grid, observing));
+            entry.insert((grid, observing));
         }
-        self.tabs.open(Tab::Table(table));
-        self.tabs_changed(cx);
+        true
     }
 
     /// Reads every table's columns for completion and hands them to the open
@@ -338,14 +385,75 @@ impl Workspace {
         Some(query)
     }
 
-    /// Reopens `scope`'s saved query tabs, with their text, without running
-    /// anything.
-    fn restore_drafts(&mut self, scope: (String, String), cx: &mut Context<Self>) {
+    /// Reopens `scope`'s tabs as they were left, in order, with the same one
+    /// in front. Nothing runs; only the front tab, if it is a table, reads
+    /// its rows. Query tabs come from the drafts, so one left blank (no
+    /// draft) stays closed; drafts the layout doesn't list go at the end.
+    fn restore_tabs(&mut self, scope: (String, String), cx: &mut Context<Self>) {
         let drafts = self.drafts.get(&scope.0, &scope.1).to_vec();
-        self.draft_scope = Some(scope);
-        for Draft { number, sql, saved } in drafts {
+        let layout = self
+            .state
+            .tabs(&scope.0, &scope.1)
+            .cloned()
+            .unwrap_or_default();
+        self.scope = Some(scope);
+
+        let mut queries: Vec<Draft> = Vec::new();
+        let mut order: Vec<Tab> = Vec::new();
+        for tab in &layout.tabs {
+            match tab {
+                SavedTab::Table { schema, name } => {
+                    order.push(Tab::Table(TableRef::new(schema, name)))
+                }
+                SavedTab::Query { number } => {
+                    if let Some(draft) = drafts.iter().find(|draft| draft.number == *number) {
+                        order.push(Tab::Query(*number));
+                        queries.push(draft.clone());
+                    }
+                }
+            }
+        }
+        for draft in &drafts {
+            if !queries.iter().any(|query| query.number == draft.number) {
+                order.push(Tab::Query(draft.number));
+                queries.push(draft.clone());
+            }
+        }
+
+        for tab in order {
+            match tab {
+                Tab::Table(table) => {
+                    if self.add_table(table.clone(), cx) {
+                        self.tabs.open(Tab::Table(table));
+                    }
+                }
+                Tab::Query(number) => {
+                    if let Some(draft) = queries.iter().find(|draft| draft.number == number) {
+                        self.restore_query(draft.clone(), cx);
+                    }
+                }
+            }
+        }
+
+        let active = layout.active.map(|tab| match tab {
+            SavedTab::Table { schema, name } => Tab::Table(TableRef::new(schema, name)),
+            SavedTab::Query { number } => Tab::Query(number),
+        });
+        if let Some(index) =
+            active.and_then(|active| self.tabs.iter().position(|tab| *tab == active))
+        {
+            self.tabs.activate(index);
+        }
+        self.tabs_changed(cx);
+    }
+
+    /// Reopens one query tab from its draft, linked to its saved query if
+    /// that still exists.
+    fn restore_query(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        let Draft { number, sql, saved } = draft;
+        {
             let Some(query) = self.add_query(number, Some(sql), cx) else {
-                continue;
+                return;
             };
             // Linked again only if the saved query still exists; its saved
             // text is the baseline, so edits made before quitting show as such.
@@ -358,12 +466,50 @@ impl Workspace {
             });
             query.update(cx, |query, cx| query.set_saved(saved, cx));
         }
-        self.tabs_changed(cx);
+    }
+
+    /// Writes the panels and, while connected, this database's tabs.
+    fn save_layout(&mut self, cx: &App) {
+        let sidebar_open = self.sidebar_open;
+        let inspector_open = self.inspector_open;
+        let sidebar_tab = self.sidebar_tab.key().to_string();
+        self.state.update(|layout| {
+            layout.sidebar_open = sidebar_open;
+            layout.inspector_open = inspector_open;
+            layout.sidebar_tab = sidebar_tab;
+        });
+
+        let Some((server, database)) = &self.scope else {
+            return;
+        };
+        let saved = |tab: &Tab| match tab {
+            Tab::Table(table) => Some(SavedTab::Table {
+                schema: table.schema.clone(),
+                name: table.name.clone(),
+            }),
+            // A blank query has no draft, so it isn't restored either.
+            Tab::Query(number) => self
+                .queries
+                .get(number)
+                .filter(|(query, _)| !query.read(cx).text(cx).trim().is_empty())
+                .map(|_| SavedTab::Query { number: *number }),
+        };
+        let tabs = SavedTabs {
+            tabs: self.tabs.iter().filter_map(saved).collect(),
+            active: self.tabs.active().and_then(saved),
+        };
+        self.state.set_tabs(server, database, tabs);
+    }
+
+    fn save_window(&mut self) {
+        if let Some(window) = self.window_bounds {
+            self.state.update(|layout| layout.window = Some(window));
+        }
     }
 
     /// Saves the drafts once typing has paused for [`DRAFT_SAVE_DELAY`].
     fn schedule_draft_save(&mut self, cx: &mut Context<Self>) {
-        if self.draft_scope.is_none() {
+        if self.scope.is_none() {
             return;
         }
         // Replacing the task cancels the one before, so only the pause saves.
@@ -375,7 +521,7 @@ impl Workspace {
 
     /// Writes the open query tabs' text as this connection's drafts.
     fn save_drafts(&mut self, cx: &mut Context<Self>) {
-        let Some((server, database)) = &self.draft_scope else {
+        let Some((server, database)) = &self.scope else {
             return;
         };
         let mut drafts: Vec<Draft> = self
@@ -539,6 +685,11 @@ impl Workspace {
             .retain(|number, _| tabs.contains(&Tab::Query(*number)));
         // A closed query tab takes its draft with it.
         self.save_drafts(cx);
+        self.save_layout(cx);
+        // A table's rows are read the first time its tab is in front.
+        if let Some(grid) = self.active_grid().cloned() {
+            grid.update(cx, |grid, cx| grid.ensure_loaded(cx));
+        }
         let selected = self.tabs.active().and_then(Tab::as_table).cloned();
         self.explorer
             .update(cx, |explorer, cx| explorer.set_selected(selected, cx));
@@ -547,11 +698,13 @@ impl Workspace {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.save_layout(cx);
         cx.notify();
     }
 
     fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         self.inspector_open = !self.inspector_open;
+        self.save_layout(cx);
         cx.notify();
     }
 
@@ -1061,6 +1214,7 @@ impl Workspace {
             self.sidebar_tab,
             cx.listener(|workspace, tab: &SidebarTab, _, cx| {
                 workspace.sidebar_tab = *tab;
+                workspace.save_layout(cx);
                 cx.notify();
             }),
             body,

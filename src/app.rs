@@ -1,10 +1,50 @@
 use gpui::{
-    point, px, size, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds,
+    WindowOptions,
 };
 
 use crate::icons::Assets;
 use crate::theme::Theme;
 use crate::ui::Workspace;
+use crate::workspace_state::{place_window, Rect, WindowMode, WorkspaceState};
+
+/// design.md §3: the window's minimum size.
+const MIN_SIZE: (f32, f32) = (960.0, 600.0);
+
+/// The window as it was left, if it still fits a display; otherwise the
+/// default 1200×750, centred.
+fn window_bounds(state: &WorkspaceState, cx: &App) -> WindowBounds {
+    let displays: Vec<Rect> = cx
+        .displays()
+        .iter()
+        .map(|display| {
+            let bounds = display.bounds();
+            Rect {
+                x: f32::from(bounds.origin.x),
+                y: f32::from(bounds.origin.y),
+                width: f32::from(bounds.size.width),
+                height: f32::from(bounds.size.height),
+            }
+        })
+        .collect();
+    let placed = state
+        .layout()
+        .window
+        .and_then(|saved| place_window(&saved, &displays, MIN_SIZE).map(|rect| (saved.mode, rect)));
+    match placed {
+        Some((mode, rect)) => {
+            let bounds = Bounds {
+                origin: point(px(rect.x), px(rect.y)),
+                size: size(px(rect.width), px(rect.height)),
+            };
+            match mode {
+                WindowMode::Maximized => WindowBounds::Maximized(bounds),
+                _ => WindowBounds::Windowed(bounds),
+            }
+        }
+        None => WindowBounds::Windowed(Bounds::centered(None, size(px(1200.0), px(750.0)), cx)),
+    }
+}
 
 pub fn run() {
     Application::new()
@@ -25,12 +65,13 @@ pub fn run() {
             })
             .detach();
 
-            // design.md §3: default 1200×750, minimum 960×600.
-            let bounds = Bounds::centered(None, size(px(1200.0), px(750.0)), cx);
+            // design.md §3: default 1200×750, minimum 960×600; or as left.
+            let state = WorkspaceState::open_default();
+            let bounds = window_bounds(&state, cx);
             let result = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(960.0), px(600.0))),
+                    window_bounds: Some(bounds),
+                    window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
                     // design.md §3: on macOS the toolbar replaces the title bar and
                     // the traffic lights sit inside it, centred in its 44px.
                     titlebar: Some(TitlebarOptions {
@@ -41,7 +82,7 @@ pub fn run() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| Workspace::new(window, cx)),
+                |window, cx| cx.new(|cx| Workspace::new(state, window, cx)),
             );
             match result {
                 Ok(_) => cx.activate(true),

@@ -98,8 +98,6 @@ impl<T: PartialEq> OpenTabs<T> {
     }
 
     /// Brings the tab at `index` to the front; ignored if there is none.
-    /// The app brings tabs forward by table (`open`); tests use indexes.
-    #[cfg(test)]
     pub fn activate(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active = Some(index);

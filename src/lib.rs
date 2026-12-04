@@ -10,3 +10,4 @@ pub mod sql;
 pub mod storage;
 pub mod theme;
 pub mod ui;
+pub mod workspace_state;

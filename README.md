@@ -70,8 +70,9 @@ The variables are `DB_CONNECT_HOST`, `DB_CONNECT_PORT`, `DB_CONNECT_DATABASE`,
 builds: a shipped binary starts with an empty form, never reads these variables, and
 does not contain the test values.
 
-Query history (`history.jsonl`), the open query tabs' drafts (`drafts.json`), and
-saved queries (`saved_queries.json`) are written to the app's data folder (`~/Library/Application Support/DB Connect` on
+Query history (`history.jsonl`), the open query tabs' drafts (`drafts.json`), saved
+queries (`saved_queries.json`), and the window, panels and open tabs
+(`workspace.json`) are written to the app's data folder (`~/Library/Application Support/DB Connect` on
 macOS). Set `DB_CONNECT_DATA_DIR` to keep a debug run's files somewhere else:
 
 ```sh

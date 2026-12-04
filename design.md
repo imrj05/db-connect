@@ -459,6 +459,17 @@ one; closing a tab discards its draft, the same as closing an unsaved editor
 buffer without a file. Saved queries (the Queries tab) are the place for SQL meant to
 be kept.
 
+**Workspace restore.** The app reopens as it was left, without doing anything on
+its own.
+
+| Part | Spec |
+|---|---|
+| Window | same place and size, or maximized, if most of it (≥100×100 points) lands on a connected display — shrunk to fit, pulled onto it if hanging off; otherwise 1200×750 centred. Full screen comes back windowed |
+| Panels | sidebar and inspector shown or hidden as left; same sidebar tab |
+| Tabs | per server and database: tables and queries in strip order, same tab in front, restored on connect |
+| Safety | never connects by itself; no query runs; only the front table reads rows, the rest when first shown |
+| Gone since | a dropped table's tab shows the server's error with `Try again`; a blank query tab isn't restored |
+
 **Saved queries.** `⌘S` in a query tab saves it; the first save asks for a name.
 
 | Part | Spec |

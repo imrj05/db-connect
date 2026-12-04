@@ -13,6 +13,8 @@ use crate::ui::tabs::TableRef;
 pub const ROW_LIMIT: usize = 1_000;
 
 enum State {
+    /// Opened without reading yet: a restored tab that isn't in front.
+    Waiting,
     Loading,
     Ready,
     Failed(String),
@@ -33,6 +35,8 @@ pub struct TableView {
 }
 
 impl TableView {
+    /// A tab for `table`. It reads nothing until [`Self::ensure_loaded`], so
+    /// tabs restored behind the front one cost the database nothing.
     pub fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
         let filters = cx.new(|_| FilterBar::new());
         let results = cx.new(ResultGrid::new);
@@ -41,18 +45,23 @@ impl TableView {
             // The footer and inspector follow the grid's selection.
             cx.observe(&results, |_, _, cx| cx.notify()),
         ];
-        let mut view = Self {
+        Self {
             table,
             connection,
-            state: State::Loading,
+            state: State::Waiting,
             results,
             filters,
             refreshing: false,
             _load: None,
             _subscriptions,
-        };
-        view.load(cx);
-        view
+        }
+    }
+
+    /// Reads the rows the first time the tab is shown.
+    pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Waiting) {
+            self.load(cx);
+        }
     }
 
     pub fn results(&self) -> &Entity<ResultGrid> {
@@ -131,6 +140,7 @@ impl TableView {
     /// The grid footer's text: row count, limit, and selection.
     pub fn summary(&self, cx: &App) -> SharedString {
         match &self.state {
+            State::Waiting => "".into(),
             State::Loading => "Loading rows…".into(),
             State::Ready if self.refreshing => "Loading rows…".into(),
             State::Failed(_) => "Could not load rows".into(),
@@ -160,7 +170,7 @@ impl Render for TableView {
 
         match &self.state {
             // design.md §10: say what is loading.
-            State::Loading => root.child(Self::message(
+            State::Waiting | State::Loading => root.child(Self::message(
                 theme,
                 format!("Loading {}…", self.table.qualified()),
             )),

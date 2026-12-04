@@ -25,6 +25,23 @@ pub enum SidebarTab {
 impl SidebarTab {
     const ALL: [Self; 3] = [Self::Items, Self::Queries, Self::History];
 
+    /// How the tab is named in the saved workspace.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Items => "items",
+            Self::Queries => "queries",
+            Self::History => "history",
+        }
+    }
+
+    /// The tab saved as `key`; Items for anything else.
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.key() == key)
+            .unwrap_or_default()
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Items => "Items",
@@ -135,5 +152,18 @@ impl RenderOnce for Sidebar {
                     .border_color(theme.border)
                     .child(self.footer),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_tabs_round_trip_through_their_keys() {
+        for tab in SidebarTab::ALL {
+            assert_eq!(SidebarTab::from_key(tab.key()), tab);
+        }
+        assert_eq!(SidebarTab::from_key("nonsense"), SidebarTab::Items);
     }
 }
