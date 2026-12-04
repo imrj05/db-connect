@@ -98,6 +98,9 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Suggestion>
     // scope come from the whole statement, because `FROM` is usually written after
     // the caret is already sitting on `alias.` in the SELECT list.
     let tokens_before = tokenize(before);
+    if typing_a_number(&tokens_before, before.len()) {
+        return Vec::new();
+    }
     let statement = tokenize(text);
     let (word, qualifier) = word_at(&tokens_before, before);
 
@@ -381,6 +384,22 @@ fn word_at(tokens: &[Token<'_>], before: &str) -> (String, Option<String>) {
             (String::new(), qualifier)
         }
         _ => (String::new(), None),
+    }
+}
+
+/// True when the caret sits right after a number (`limit 1`) or its decimal
+/// point (`1.`): nothing to complete there, and an open list would only take
+/// Enter away from the newline.
+fn typing_a_number(tokens: &[Token<'_>], input_len: usize) -> bool {
+    let number = |token: &Token<'_>| {
+        token.kind == Kind::Other && token.text.starts_with(|c: char| c.is_ascii_digit())
+    };
+    match tokens {
+        [.., last] if last.end == input_len && number(last) => true,
+        [.., before_dot, dot] if dot.kind == Kind::Dot && dot.end == input_len => {
+            number(before_dot) && before_dot.end + 1 == dot.end
+        }
+        _ => false,
     }
 }
 
@@ -793,6 +812,19 @@ mod tests {
             .iter()
             .find(|suggestion| suggestion.label == label)
             .unwrap_or_else(|| panic!("missing {label} in {:?}", labels(suggestions)))
+    }
+
+    #[test]
+    fn nothing_is_offered_while_typing_a_number() {
+        assert!(at("select 1").is_empty());
+        assert!(at("select * from products limit 25").is_empty());
+        assert!(at("select 1.").is_empty());
+        assert!(at("select 1.5").is_empty());
+        // A space after the number is a new word again.
+        assert!(!at("select 1 ").is_empty());
+        // Digits inside a name are still part of the name.
+        let text = "select * from t2";
+        assert!(!typing_a_number(&tokenize(text), text.len()));
     }
 
     #[test]
