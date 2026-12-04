@@ -6,13 +6,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{div, prelude::*, px, Context, ElementId, Entity, Window};
+use gpui::{div, prelude::*, px, Context, ElementId, Entity, EventEmitter, Window};
 
 use super::components::{EmptyState, ListRow};
+use super::tabs::TableRef;
 use super::ConnectionForm;
 use crate::db::{self, Connection, Table, TableKind};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
+
+/// A table row was clicked: open it in a tab.
+pub struct OpenTable(pub TableRef);
 
 /// A value that arrives asynchronously.
 enum Load<T> {
@@ -32,7 +36,11 @@ pub struct Explorer {
     /// an older generation belongs to a connection that is gone, so its result
     /// is dropped instead of overwriting the current tree.
     generation: u64,
+    /// The table in front in the tab strip, highlighted in the tree.
+    selected: Option<TableRef>,
 }
+
+impl EventEmitter<OpenTable> for Explorer {}
 
 impl Explorer {
     pub fn new(form: Entity<ConnectionForm>, cx: &mut Context<Self>) -> Self {
@@ -46,6 +54,15 @@ impl Explorer {
             expanded: HashSet::new(),
             tables: HashMap::new(),
             generation: 0,
+            selected: None,
+        }
+    }
+
+    /// Highlights the table that is in front, or none.
+    pub fn set_selected(&mut self, table: Option<TableRef>, cx: &mut Context<Self>) {
+        if self.selected != table {
+            self.selected = table;
+            cx.notify();
         }
     }
 
@@ -158,7 +175,7 @@ impl Explorer {
         .on_click(cx.listener(move |explorer, _, _, cx| explorer.toggle(&name, cx)))
     }
 
-    fn tables(&self, schema: &str, theme: Theme) -> impl IntoElement {
+    fn tables(&self, schema: &str, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         // design.md §3: the tree indents 16px per level.
         let mut column = div().flex().flex_col().pl(px(16.0));
 
@@ -171,12 +188,18 @@ impl Explorer {
             }
             Some(Load::Ready(tables)) => {
                 for table in tables {
+                    let target = TableRef::new(&table.schema, &table.name);
+                    let selected = self.selected.as_ref() == Some(&target);
                     let mut row = ListRow::new(
                         ElementId::Name(format!("table-{}-{}", table.schema, table.name).into()),
                         table.name.clone(),
                     )
                     .icon(IconKind::TableCells.path(IconTone::Muted))
-                    .on_sidebar();
+                    .on_sidebar()
+                    .selected(selected)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(OpenTable(target.clone()));
+                    }));
 
                     if table.kind == TableKind::View {
                         row = row.detail("view");
@@ -230,7 +253,7 @@ impl Render for Explorer {
                     column = column.child(self.schema_row(schema, cx));
 
                     if self.expanded.contains(schema) {
-                        column = column.child(self.tables(schema, theme));
+                        column = column.child(self.tables(schema, theme, cx));
                     }
                 }
             }

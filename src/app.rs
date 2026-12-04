@@ -1,5 +1,5 @@
 use gpui::{
-    px, size, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
 };
 
 use crate::icons::Assets;
@@ -11,6 +11,7 @@ pub fn run() {
         .with_assets(Assets::new(Theme::default()))
         .run(|cx| {
             crate::ui::bind_text_field_keys(cx);
+            crate::ui::bind_workspace_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -25,9 +26,13 @@ pub fn run() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(960.0), px(600.0))),
+                    // design.md §3: on macOS the toolbar replaces the title bar and
+                    // the traffic lights sit inside it, centred in its 44px.
                     titlebar: Some(TitlebarOptions {
                         title: Some("DB Connect".into()),
-                        ..Default::default()
+                        appears_transparent: cfg!(target_os = "macos"),
+                        traffic_light_position: cfg!(target_os = "macos")
+                            .then(|| point(px(16.0), px(15.0))),
                     }),
                     ..Default::default()
                 },

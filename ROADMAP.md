@@ -31,7 +31,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 71 passed (70 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 80 passed (79 unit + 1 offline integration), 5 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -124,7 +124,7 @@ Not yet observed: Disconnect returning to `Idle`, and the unreachable-host messa
 - [x] List schemas in the explorer UI.
 - [x] List tables and views in the explorer UI, marking views.
 - [x] Expand and collapse a schema in the explorer UI.
-- [ ] Open a table.
+- [x] Open a table in a tab (no rows yet: the grid is Phase 3).
 - [ ] Show loading, empty, and error states — implemented, none observed yet.
 
 **Acceptance:** explorer data matches the test database and updates correctly after
@@ -188,7 +188,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 70 tests: text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 79 tests: open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -204,8 +204,10 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Add the tokens named in design.md §14 (`env_*`, `selection`, `surface_muted`,
   `border_subtle`, cell states), switch `accent` to blue, and move the shell to the
   light-first chrome.
-- [ ] Build the shell from design.md (toolbar, environment pill, navigation bar,
-  sidebar and grid footers).
+- [x] Build the shell from design.md (toolbar, environment pill, navigation bar,
+  sidebar and grid footers, tab strip, inspector).
+- [ ] Welcome window and connection sheet (design.md §3); needs saved profiles.
+- [ ] Resizable sidebar and inspector; back / forward history in the navigation bar.
 - [ ] Build the read-only data grid to design.md §8.
 
 ### Platform and packaging
@@ -242,6 +244,11 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
+- **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
+  (transparent title bar, traffic lights inside the toolbar). GPUI 0.2.2 has no
+  window-drag call on macOS, so dragging relies on AppKit's own title bar strip.
+- **The environment bar has no environment.** Connections carry none until saved
+  profiles exist, so the bar is neutral and never says local, staging, or production.
 - **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
 - **Credential model unproven.** The old app's storage and SSH code must not be
@@ -261,6 +268,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — The main-window shell from design.md §3. The toolbar replaces the
+  title bar on macOS and holds the sidebar toggle, the environment bar
+  (`PostgreSQL : user@host:port : database : schema.table`, monospace), Disconnect,
+  and the inspector toggle. The sidebar has Items / Queries / History tabs and a
+  footer with the connected database. Clicking a table opens it in a tab (one tab per
+  table, `⌘W` closes, the tree highlights the tab in front); the navigation bar shows
+  a breadcrumb, with back / forward disabled until there is history. Data / Structure
+  footer and the Details inspector show their empty states. `⌥⌘S` and `⌥⌘I` toggle
+  the panels. New `IconButton` with a name tooltip; `OpenTabs` with 8 tests. design.md
+  gains the welcome window, the tab views, pending changes, the cell viewer,
+  production safety, query history, EXPLAIN, and recommendations for decisions 3, 5,
+  and 6.
 
 - **2026-12-04** — Drag-and-drop of selected text in `TextField`. Press on the
   selection and move to drag it; a caret shows where it will land, in the same field

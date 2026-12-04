@@ -1,35 +1,62 @@
-//! The fixed navigation column and the labelled groups inside it.
+//! The left column: Items / Queries / History tabs, a scrolling body, and a
+//! 32px footer (design.md §3).
 
-use gpui::{div, prelude::*, px, svg, AnyElement, App, FontWeight, SharedString, Window};
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, AnyElement, App, ElementId, FontWeight, Window};
 
 use crate::theme::Theme;
 
-/// The sidebar shell: a brand title followed by any number of sections.
+/// design.md §3: the sidebar's default width.
+pub const SIDEBAR_WIDTH: f32 = 240.0;
+
+/// Which list the sidebar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    /// The schema tree.
+    #[default]
+    Items,
+    /// Saved queries.
+    Queries,
+    /// Queries that ran.
+    History,
+}
+
+impl SidebarTab {
+    const ALL: [Self; 3] = [Self::Items, Self::Queries, Self::History];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Items => "Items",
+            Self::Queries => "Queries",
+            Self::History => "History",
+        }
+    }
+}
+
+type OnSelect = Rc<dyn Fn(&SidebarTab, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 pub struct Sidebar {
-    title: SharedString,
-    icon: Option<SharedString>,
-    sections: Vec<AnyElement>,
+    active: SidebarTab,
+    on_select: OnSelect,
+    body: AnyElement,
+    footer: AnyElement,
 }
 
 impl Sidebar {
-    pub fn new(title: impl Into<SharedString>) -> Self {
+    pub fn new(
+        active: SidebarTab,
+        on_select: impl Fn(&SidebarTab, &mut Window, &mut App) + 'static,
+        body: impl IntoElement,
+        footer: impl IntoElement,
+    ) -> Self {
         Self {
-            title: title.into(),
-            icon: None,
-            sections: Vec::new(),
+            active,
+            on_select: Rc::new(on_select),
+            body: body.into_any_element(),
+            footer: footer.into_any_element(),
         }
-    }
-
-    /// A leading icon for the brand, given as an asset path.
-    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon = Some(icon.into());
-        self
-    }
-
-    pub fn section(mut self, section: impl IntoElement) -> Self {
-        self.sections.push(section.into_any_element());
-        self
     }
 }
 
@@ -37,93 +64,76 @@ impl RenderOnce for Sidebar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let theme = Theme::default();
 
+        // design.md §7: 32px, underline on the active tab.
+        let tabs = div()
+            .h(px(32.0))
+            .flex_shrink_0()
+            .flex()
+            .px(px(8.0))
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .children(SidebarTab::ALL.into_iter().map(|tab| {
+                let on_select = self.on_select.clone();
+                let active = tab == self.active;
+
+                div()
+                    .id(ElementId::Name(
+                        format!("sidebar-tab-{}", tab.label()).into(),
+                    ))
+                    .h_full()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .border_b_2()
+                    .border_color(if active {
+                        theme.accent
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active {
+                        theme.sidebar_text
+                    } else {
+                        theme.sidebar_text_muted
+                    })
+                    .hover(move |style| style.text_color(theme.sidebar_text))
+                    .on_click(move |_, window, cx| on_select(&tab, window, cx))
+                    .child(tab.label())
+            }));
+
         div()
-            .w(px(240.0))
+            .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_4()
-            .p_3()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
             .text_color(theme.sidebar_text)
-            .child({
-                let mut header = div().flex().items_center().gap_2();
-
-                if let Some(icon) = self.icon {
-                    header = header.child(
-                        svg()
-                            .path(icon)
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .text_color(Theme::default().sidebar_text),
-                    );
-                }
-
-                header.px(px(8.0)).pt(px(4.0)).child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.title),
-                )
-            })
+            .child(tabs)
             .child(
-                // Sections scroll under a fixed brand header; `min_h(0)` lets the
-                // column shrink below its content so the overflow can scroll.
+                // `min_h(0)` lets the body shrink below its content so it scrolls.
                 div()
-                    .id("sidebar-sections")
+                    .id("sidebar-body")
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .children(self.sections),
+                    .p(px(8.0))
+                    .child(self.body),
             )
-    }
-}
-
-/// A titled group of sidebar entries.
-#[derive(IntoElement)]
-pub struct SidebarSection {
-    title: SharedString,
-    children: Vec<AnyElement>,
-}
-
-impl SidebarSection {
-    pub fn new(title: impl Into<SharedString>) -> Self {
-        Self {
-            title: title.into(),
-            children: Vec::new(),
-        }
-    }
-
-    pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
-        self
-    }
-}
-
-impl RenderOnce for SidebarSection {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let theme = Theme::default();
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
             .child(
-                // design.md §5: section labels are 11 / 600, uppercase. GPUI 0.2.2
-                // has no letter-spacing, so the 0.06em tracking is not applied.
                 div()
-                    .px(px(8.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.sidebar_text_muted)
-                    .child(self.title.to_uppercase()),
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(self.footer),
             )
-            .children(self.children)
     }
 }

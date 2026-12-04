@@ -87,6 +87,51 @@ identities — DB Connect keeps its own icon set (Heroicons) and environment sem
 There is **no nav rail**: the installed TablePlus has none, and nothing here needs one.
 The sidebar starts at the window edge.
 
+**Window chrome.** The title bar is transparent and the toolbar takes its place, as
+in TablePlus: the traffic lights sit inside the toolbar's left edge (inset 80px of
+toolbar padding), and the toolbar's empty space drags the window.
+
+**Panel toggles.** `⌥⌘S` shows or hides the sidebar and `⌥⌘I` the inspector, each
+also a toolbar button at that side. Hiding a panel gives its width to the grid.
+
+### Welcome window
+
+Each main window belongs to one connection, so the app opens to a small separate
+window that picks one (about 720×460, not resizable below that):
+
+```
+┌───────────────────────────┬──────────────────────────────┐
+│ 🔍 Search connections      │                              │
+│ ▾ LOCAL                    │        [app icon]            │
+│   ● db_connect_test  PG    │        DB Connect            │
+│ ▾ PRODUCTION               │                              │
+│   ● billing          PG    │   Create a connection  ⌘N    │
+│                            │   Open recent…               │
+│ + ▾        [Import]        │                              │
+└───────────────────────────┴──────────────────────────────┘
+```
+
+- **Left column:** saved connections grouped by environment. Each row is a status
+  dot in the environment colour, the name, and the engine. The group heading carries
+  the environment word, so colour is never the only signal.
+- **Open:** double-click or Enter on a row opens its main window; the welcome window
+  stays open for the next one.
+- **Connection form:** a sheet over the welcome window with an environment picker
+  (local / development / staging / production), and **Test** beside **Connect**.
+- **Until saved profiles exist (Phase 4):** the main window shows the connection form
+  in the content area instead, and the left column lists this run's connections only.
+
+### Views inside a tab
+
+| View | Layout |
+|---|---|
+| **Data** | Filter bar, grid, grid footer (§8) |
+| **Structure** | A grid of the table's columns (name, type, nullable, default, foreign key), indexes below it; read-only first |
+| **SQL query** | Editor above, results grid below, draggable divider between them (§15). `⌘↵` runs the statement under the caret, `⇧⌘↵` runs all; several result sets become tabs in the bottom pane |
+
+Data and Structure are the grid footer's segmented control; a SQL query is its own
+tab in the tab strip.
+
 ## 4. Colour
 
 Semantics are the authority; the reference decides the *feel*. Blue owns selection and
@@ -222,6 +267,13 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   skeleton bars, error shows the message and a retry action.
 - **Editing:** cell enters edit on double-click or Enter; `Esc` reverts, `Enter`/`Tab`
   commits locally; nothing reaches the server until `Commit`.
+- **Pending changes:** with any local edit, a 32px bar sits above the grid footer:
+  `3 changes · Review · Discard · Commit` (`⌘S` commits). **Review** opens the exact
+  SQL that will run, in the confirmation modal of §9. The tab shows the unsaved dot.
+- **Cell viewer:** `⌘Y` on a JSON or long text cell opens a popover anchored to the
+  cell with the value pretty-printed in mono, scrollable, with **Copy**. `Esc` or
+  `⌘Y` again closes it. (`⌘Y` is Quick Look's other key in Finder; `Space` already
+  toggles row selection here.)
 
 ## 9. Overlays
 
@@ -248,6 +300,18 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 | Unsaved | tab, cell, row | Dot on the tab, amber cell, count in the grid footer |
 | Busy | query running | Spinner in the grid footer + `Cancel` (`⌘.`) — the window stays interactive |
 
+### Production safety
+
+A connection tagged production is guarded by default, beyond what TablePlus does:
+
+- It opens **read-only**. A lock button in the toolbar unlocks writes for this window
+  only, and the environment bar says `READ-ONLY` until then.
+- The environment bar uses `env_prod` across its full width.
+- Every write button names its target: `Commit to billing`, `Delete 3 rows from
+  billing`.
+- Staging gets the confirmation modal but not the read-only start; local and
+  development get neither.
+
 ## 11. Keyboard
 
 Proposed map; every action below must also exist as a visible control.
@@ -268,6 +332,9 @@ Proposed map; every action below must also exist as a visible control.
 | `Space` | Toggle row selection |
 | `⌘⇧C` | Copy selection as CSV |
 | `⌘T` / `⌘W` | New / close table tab |
+| `⌥⌘S` / `⌥⌘I` | Show or hide the sidebar / inspector |
+| `⌘S` | Commit pending changes |
+| `⌘Y` | Open the cell viewer |
 
 ## 12. Accessibility requirements
 
@@ -301,11 +368,16 @@ handler; editing rules in `text_edit.rs`), and the Heroicons asset source in `sr
 literals in each component, not named tokens. Section-label tracking (0.06em) is not
 applied: GPUI 0.2.2 has no letter-spacing style.
 
-**Component gaps** — `Toolbar`, `EnvPill`, `NavigationBar`, `Tabs`, `SidebarTabs`,
-`SearchField`, `FilterBar`, `DataGrid`, `SidebarFooter`, `GridFooter`, `Inspector`,
-`Select`, `Checkbox`, `SegmentedControl`, `Badge`, `Modal`, `Sheet`, `CommandPalette`.
+**Shell (built 2026-12-04)** — `src/ui/workspace.rs` draws the toolbar, environment
+bar, navigation bar, tab strip (`src/ui/tabs.rs`), grid footer, and inspector;
+`src/ui/sidebar.rs` the sidebar tabs and footer; `IconButton` the icon-only controls,
+with a tooltip carrying its name. Sizes match §3; the panels are not resizable yet.
 
-**Order of work** — shell (toolbar + env pill + footers, static) → grid (read-only,
+**Component gaps** — `SearchField`, `FilterBar`, `DataGrid`, `Select`, `Checkbox`,
+`SegmentedControl` (the grid footer's is static), `Badge`, `Modal`, `Sheet`,
+`CommandPalette`, the welcome window, and panel resizing.
+
+**Order of work** — ~~shell~~ → grid (read-only,
 virtualised) → inspector → filter bar → tabs and navigation bar → overlays (SQL,
 confirm, palette, export).
 
@@ -340,22 +412,35 @@ Rules the engine already enforces (`src/sql/completion.rs`): 50-suggestion cap,
 case-insensitive prefix ranking, one suggestion per column name when several tables are
 in scope, and `*` only for a qualified table.
 
+**Query history.** Each run is recorded with its text, connection, database,
+duration, row count, and outcome. The sidebar's History tab lists them newest first;
+Enter re-opens one in a new SQL tab, and nothing re-runs without `⌘↵`.
+
+**EXPLAIN.** A result from `EXPLAIN (FORMAT JSON)` renders as a plan tree instead of
+text: one row per node with its type, relation, estimated rows, and a bar for its
+share of total cost (actual time too with `ANALYZE`). The slowest node is marked with
+an icon and a label, not colour alone. A toggle shows the raw text.
+
 ## 16. Open decisions
 
 1. ~~Chrome tone.~~ **Decided:** light-first; the dark theme will come later from the
    same tokens.
 2. ~~Accent.~~ **Decided:** blue `#2563EB` for selection/primary; green is `env_local`.
 3. **Fonts.** Bundle Space Grotesk + JetBrains Mono (needed for the monospace data
-   rule) or adopt the system stack and drop the product font spec.
+   rule) or adopt the system stack and drop the product font spec. **Recommended:**
+   the system UI font for chrome, with only JetBrains Mono bundled for data. One font
+   instead of two keeps the binary smaller, and chrome then matches the platform.
 4. **Grid density.** 28px rows per the reference, versus the old doc's 32px. The
    recommendation is 28 for the grid and 32 for list rows. (The installed TablePlus
    uses about 26.)
 5. **Monospace beyond the grid.** TablePlus also sets the sidebar tree and the
    environment pill in monospace, so every database name reads as data. The pill is
-   mono here already; the tree is open.
+   mono here already; the tree is open. **Recommended:** mono, so a table name reads
+   the same in the tree, the breadcrumb, and a query.
 6. **Toolbar material.** TablePlus's toolbar groups sit in macOS 26 glass capsules,
    which AppKit draws for free. GPUI draws everything itself, so matching that look is
-   real work; the default is flat icon groups on `surface_muted`.
+   real work; the default is flat icon groups on `surface_muted`. **Recommended:**
+   flat. Drawing glass in GPUI costs a lot for little gain.
 
 ## 17. Checked against the installed TablePlus (2026-12-04)
 

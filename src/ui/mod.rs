@@ -3,13 +3,14 @@ mod connections;
 mod explorer;
 mod gallery;
 mod sidebar;
+mod tabs;
 mod workspace;
 
 pub use components::{
-    bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious, ListRow, Panel, TextField,
+    bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious, IconButton, ListRow, Panel,
+    TextField,
 };
-pub use connections::ConnectionForm;
+pub use connections::{ConnectionForm, Target};
 pub use explorer::Explorer;
 pub use gallery::Gallery;
-pub use sidebar::{Sidebar, SidebarSection};
-pub use workspace::Workspace;
+pub use workspace::{bind_keys as bind_workspace_keys, Workspace};

@@ -16,9 +16,15 @@ use crate::theme::Theme;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     CircleStack,
     TableCells,
+    XMark,
+    /// A window outline with its left column marked; toggles the sidebar.
+    PanelLeft,
+    /// A window outline with its right column marked; toggles the inspector.
+    PanelRight,
 }
 
 /// How much emphasis an icon carries; decides the colour baked into the SVG.
@@ -28,7 +34,20 @@ pub enum IconTone {
     Primary,
     /// Secondary icon colour, for disclosure chevrons and row affordances.
     Muted,
+    /// Disabled controls.
+    Subtle,
 }
+
+const ALL: [IconKind; 8] = [
+    IconKind::ChevronDown,
+    IconKind::ChevronLeft,
+    IconKind::ChevronRight,
+    IconKind::CircleStack,
+    IconKind::TableCells,
+    IconKind::XMark,
+    IconKind::PanelLeft,
+    IconKind::PanelRight,
+];
 
 impl IconKind {
     /// The asset path for this icon, for `svg().path(..)`.
@@ -39,51 +58,55 @@ impl IconKind {
     fn name(self) -> &'static str {
         match self {
             Self::ChevronDown => "chevron-down",
+            Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
             Self::CircleStack => "circle-stack",
             Self::TableCells => "table-cells",
+            Self::XMark => "x-mark",
+            Self::PanelLeft => "panel-left",
+            Self::PanelRight => "panel-right",
         }
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::ChevronDown,
-            Self::ChevronRight,
-            Self::CircleStack,
-            Self::TableCells,
-        ]
-        .into_iter()
-        .find(|icon| icon.name() == name)
+        ALL.into_iter().find(|icon| icon.name() == name)
     }
 
     fn svg(self) -> String {
         match self {
-            Self::ChevronDown => Icon {
-                name: icon_name::ChevronDown,
-                variant: icon_variant::Outline,
-                ..Default::default()
-            }
-            .to_string(),
-            Self::ChevronRight => Icon {
-                name: icon_name::ChevronRight,
-                variant: icon_variant::Outline,
-                ..Default::default()
-            }
-            .to_string(),
-            Self::CircleStack => Icon {
-                name: icon_name::CircleStack,
-                variant: icon_variant::Outline,
-                ..Default::default()
-            }
-            .to_string(),
-            Self::TableCells => Icon {
-                name: icon_name::TableCells,
-                variant: icon_variant::Outline,
-                ..Default::default()
-            }
-            .to_string(),
+            Self::ChevronDown => outline(icon_name::ChevronDown),
+            Self::ChevronLeft => outline(icon_name::ChevronLeft),
+            Self::ChevronRight => outline(icon_name::ChevronRight),
+            Self::CircleStack => outline(icon_name::CircleStack),
+            Self::TableCells => outline(icon_name::TableCells),
+            Self::XMark => outline(icon_name::XMark),
+            // Heroicons has no panel toggle. These are drawn on its grid
+            // (24 viewBox, 1.5 stroke, round joins) so they sit with the rest.
+            Self::PanelLeft => panel("M9 4.5v15"),
+            Self::PanelRight => panel("M15 4.5v15"),
         }
     }
+}
+
+fn outline<Name>(name: Name) -> String
+where
+    Name: heroicons::IconName,
+    for<'a> Icon<'a, Name, icon_variant::Outline>: heroicons::ToSvg,
+{
+    Icon {
+        name,
+        variant: icon_variant::Outline,
+        id: "",
+        class: "",
+    }
+    .to_string()
+}
+
+/// A rounded window outline with one divider, in Heroicons' outline style.
+fn panel(divider: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><rect x="3" y="4.5" width="18" height="15" rx="2.25" stroke-linejoin="round"/><path stroke-linecap="round" d="{divider}"/></svg>"#
+    )
 }
 
 impl IconTone {
@@ -91,11 +114,12 @@ impl IconTone {
         match self {
             Self::Primary => "primary",
             Self::Muted => "muted",
+            Self::Subtle => "subtle",
         }
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        [Self::Primary, Self::Muted]
+        [Self::Primary, Self::Muted, Self::Subtle]
             .into_iter()
             .find(|tone| tone.name() == name)
     }
@@ -104,6 +128,7 @@ impl IconTone {
         match self {
             Self::Primary => theme.text,
             Self::Muted => theme.text_muted,
+            Self::Subtle => theme.text_subtle,
         }
     }
 }
@@ -190,6 +215,15 @@ mod tests {
         assert!(primary.contains("#1c2230"), "{primary}");
         assert!(muted.contains("#6b7280"), "{muted}");
         assert_ne!(primary, muted);
+    }
+
+    #[test]
+    fn every_icon_is_served() {
+        for icon in ALL {
+            let svg = load(&icon.path(IconTone::Muted));
+            assert!(svg.starts_with("<svg"), "{icon:?}: {svg}");
+            assert!(!svg.contains("currentColor"), "{icon:?}");
+        }
     }
 
     #[test]

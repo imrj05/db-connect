@@ -1,15 +1,61 @@
-//! The application view: the sidebar and the main content area.
+//! The main window: toolbar, sidebar, the tabbed content area, and the
+//! inspector (design.md §3).
+//!
+//! This is the shell. Every region has its final size and an empty state; the
+//! grid, filters, and inspector contents arrive in later phases.
 
-use gpui::{div, prelude::*, Context, Entity, Window};
+use gpui::{
+    actions, div, prelude::*, px, rgba, App, Context, ElementId, Entity, FontWeight, KeyBinding,
+    SharedString, Subscription, Window,
+};
 
-use super::{ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, Sidebar, SidebarSection};
-use crate::icons::{IconKind, IconTone};
+use super::components::{EmptyState, IconButton};
+use super::explorer::OpenTable;
+use super::sidebar::{Sidebar, SidebarTab};
+use super::tabs::OpenTabs;
+use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery};
+use crate::icons::IconKind;
 use crate::theme::Theme;
+
+actions!(workspace, [ToggleSidebar, ToggleInspector, CloseTab]);
+
+const CONTEXT: &str = "Workspace";
+
+/// design.md §3: the inspector's default width.
+const INSPECTOR_WIDTH: f32 = 250.0;
+
+/// Room for the macOS traffic lights, which sit inside the toolbar.
+const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
+
+/// Monospace for anything that is data: names of servers, databases, tables.
+const MONO: &str = "Menlo";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("alt-secondary-s", ToggleSidebar, Some(CONTEXT)),
+        KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
+        KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
+    ]);
+}
+
+/// How a shortcut is written in a tooltip on this platform.
+fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
 
 pub struct Workspace {
     gallery: Option<Entity<Gallery>>,
     connections: Entity<ConnectionForm>,
     explorer: Entity<Explorer>,
+    sidebar_open: bool,
+    inspector_open: bool,
+    sidebar_tab: SidebarTab,
+    tabs: OpenTabs,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
@@ -23,21 +69,473 @@ impl Workspace {
         // Pick up a connection that already exists, before any notification.
         let _ = explorer.update(cx, |explorer, cx| explorer.refresh(cx));
 
+        let _subscriptions = vec![
+            cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
+                workspace.tabs.open(table.clone());
+                workspace.tabs_changed(cx);
+            }),
+            // Tabs belong to the connection: they close when it does.
+            cx.observe(&connections, |workspace, connections, cx| {
+                if connections.read(cx).target().is_none() {
+                    workspace.tabs.clear();
+                    workspace.tabs_changed(cx);
+                }
+                cx.notify();
+            }),
+        ];
+
         Self {
             gallery: std::env::var_os("DB_CONNECT_GALLERY")
                 .is_some()
                 .then(|| cx.new(|cx| Gallery::new(cx))),
             connections,
             explorer,
+            sidebar_open: true,
+            inspector_open: false,
+            sidebar_tab: SidebarTab::default(),
+            tabs: OpenTabs::default(),
+            _subscriptions,
         }
+    }
+
+    /// Keeps the tree's highlight on the tab in front.
+    fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        let selected = self.tabs.active().cloned();
+        self.explorer
+            .update(cx, |explorer, cx| explorer.set_selected(selected, cx));
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector_open = !self.inspector_open;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tabs.close(index);
+        self.tabs_changed(cx);
+    }
+
+    fn toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let connected = self.connections.read(cx).target().is_some();
+
+        let sidebar_toggle = IconButton::new(
+            "toggle-sidebar",
+            IconKind::PanelLeft,
+            if self.sidebar_open {
+                "Hide sidebar"
+            } else {
+                "Show sidebar"
+            },
+        )
+        .shortcut(shortcut("⌥⌘S", "Ctrl+Alt+S"))
+        .active(self.sidebar_open)
+        .on_click(cx.listener(|workspace, _, _, cx| workspace.toggle_sidebar(cx)));
+
+        let inspector_toggle = IconButton::new(
+            "toggle-inspector",
+            IconKind::PanelRight,
+            if self.inspector_open {
+                "Hide inspector"
+            } else {
+                "Show inspector"
+            },
+        )
+        .shortcut(shortcut("⌥⌘I", "Ctrl+Alt+I"))
+        .active(self.inspector_open)
+        .on_click(cx.listener(|workspace, _, _, cx| workspace.toggle_inspector(cx)));
+
+        div()
+            .h(px(44.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl(px(TRAFFIC_LIGHT_INSET))
+            .pr(px(8.0))
+            .bg(theme.surface_muted)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(sidebar_toggle)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(self.environment_bar(theme, cx)),
+            )
+            .when(connected, |toolbar| {
+                toolbar.child(
+                    Button::new("disconnect", "Disconnect").on_click(cx.listener(
+                        |workspace, _, _, cx| {
+                            workspace
+                                .connections
+                                .update(cx, |form, cx| form.disconnect(cx));
+                        },
+                    )),
+                )
+            })
+            .child(inspector_toggle)
+    }
+
+    /// design.md §7 env pill: where this window points, in full.
+    ///
+    /// Connections carry no environment yet (that comes with saved profiles), so
+    /// the bar is neutral and has no environment word rather than guessing one.
+    fn environment_bar(&self, theme: Theme, cx: &App) -> impl IntoElement {
+        let target = self.connections.read(cx).target();
+
+        let (dot, text, color): (_, SharedString, _) = match target {
+            None => (theme.text_subtle, "Not connected".into(), theme.text_muted),
+            Some(target) => {
+                let mut parts = vec![
+                    "PostgreSQL".to_string(),
+                    target.server(),
+                    target.database.clone(),
+                ];
+                if let Some(table) = self.tabs.active() {
+                    parts.push(table.qualified());
+                }
+                (theme.env_local, parts.join(" : ").into(), theme.text)
+            }
+        };
+
+        div()
+            .h(px(28.0))
+            .mx_auto()
+            .max_w(px(640.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .font_family(MONO)
+                    .text_size(px(12.0))
+                    .text_color(color)
+                    .child(text),
+            )
+    }
+
+    /// Back / forward and a breadcrumb of the object in front.
+    fn navigation_bar(&self, theme: Theme, cx: &App) -> impl IntoElement {
+        let target = self.connections.read(cx).target();
+
+        let crumb: Vec<(SharedString, bool)> = match (target, self.tabs.active()) {
+            (_, Some(table)) => vec![
+                (table.schema.clone().into(), false),
+                (table.name.clone().into(), true),
+            ],
+            (Some(target), None) => vec![(target.database.clone().into(), true)],
+            (None, None) => vec![("Not connected".into(), false)],
+        };
+
+        let mut breadcrumb = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .font_family(MONO)
+            .text_size(px(12.0));
+        for (index, (part, current)) in crumb.into_iter().enumerate() {
+            if index > 0 {
+                breadcrumb = breadcrumb.child(div().text_color(theme.text_subtle).child("›"));
+            }
+            breadcrumb = breadcrumb.child(
+                div()
+                    .truncate()
+                    .text_color(if current {
+                        theme.text
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(part),
+            );
+        }
+
+        div()
+            .h(px(28.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(4.0))
+            .bg(theme.surface)
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            // Disabled until there is a history of visited objects to move through.
+            .child(IconButton::new("nav-back", IconKind::ChevronLeft, "Back").disabled(true))
+            .child(IconButton::new("nav-forward", IconKind::ChevronRight, "Forward").disabled(true))
+            .child(breadcrumb)
+    }
+
+    fn tab_strip(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.tabs.active_index();
+
+        let tabs = self.tabs.iter().enumerate().map(|(index, table)| {
+            let is_active = active == Some(index);
+
+            div()
+                .id(ElementId::Name(format!("tab-{}", table.qualified()).into()))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl(px(12.0))
+                .pr(px(2.0))
+                .relative()
+                .border_r_1()
+                .border_color(theme.border_subtle)
+                // An element has one border colour, so the active underline is
+                // its own 2px bar along the bottom edge.
+                .when(is_active, |tab| {
+                    tab.bg(theme.canvas).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(2.0))
+                            .bg(theme.accent),
+                    )
+                })
+                .when(!is_active, |tab| {
+                    tab.hover(move |style| style.bg(theme.hover))
+                })
+                .on_click(cx.listener(move |workspace, _, _, cx| {
+                    workspace.tabs.activate(index);
+                    workspace.tabs_changed(cx);
+                }))
+                .child(
+                    div()
+                        .max_w(px(180.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if is_active {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(table.name.clone()),
+                )
+                .child(
+                    IconButton::new(
+                        ElementId::Name(format!("close-tab-{}", table.qualified()).into()),
+                        IconKind::XMark,
+                        format!("Close {}", table.qualified()),
+                    )
+                    .shortcut(if is_active {
+                        shortcut("⌘W", "Ctrl+W")
+                    } else {
+                        ""
+                    })
+                    .on_click(cx.listener(move |workspace, _, _, cx| {
+                        // Otherwise the tab underneath gets the click too.
+                        cx.stop_propagation();
+                        workspace.close_tab(index, cx);
+                    })),
+                )
+        });
+
+        div()
+            .id("tab-strip")
+            .h(px(32.0))
+            .flex_shrink_0()
+            .flex()
+            // design.md §3: scrolls horizontally, never squeezes.
+            .overflow_x_scroll()
+            .bg(theme.surface_muted)
+            .border_b_1()
+            .border_color(theme.border)
+            .children(tabs)
+    }
+
+    fn content(&self, cx: &App) -> impl IntoElement {
+        let connected = self.connections.read(cx).target().is_some();
+
+        if !connected {
+            // Until the welcome window exists (design.md §3), connecting happens here.
+            return div()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(self.connections.clone())
+                .into_any_element();
+        }
+
+        let empty = match self.tabs.active() {
+            None => EmptyState::new("No table open")
+                .description("Pick a table under Items to open it here."),
+            Some(table) => EmptyState::new(table.qualified())
+                .description("Rows will show here once the data grid is built."),
+        };
+
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_8()
+            .child(empty)
+            .into_any_element()
+    }
+
+    /// design.md §3: view switch on the left, counts on the right.
+    fn grid_footer(&self, theme: Theme) -> impl IntoElement {
+        let segment = |label: &'static str, active: bool| {
+            div()
+                .h_full()
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .border_t_2()
+                .border_color(if active {
+                    theme.accent
+                } else {
+                    rgba(0x00000000)
+                })
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active {
+                    theme.text
+                } else {
+                    theme.text_subtle
+                })
+                .child(label)
+        };
+
+        div()
+            .h(px(32.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(8.0))
+            .bg(theme.surface_muted)
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .child(segment("Data", true))
+                    .child(segment("Structure", false)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child("No rows loaded"),
+            )
+    }
+
+    fn inspector(&self, theme: Theme) -> impl IntoElement {
+        div()
+            .w(px(INSPECTOR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .px(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .h_full()
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .border_b_2()
+                            .border_color(theme.accent)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.sidebar_text)
+                            .child("Details"),
+                    ),
+            )
+            .child(
+                div().p(px(16.0)).child(
+                    EmptyState::new("No row selected")
+                        .description("Select a row to see its fields here.")
+                        .on_sidebar(),
+                ),
+            )
+    }
+
+    fn sidebar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.sidebar_tab {
+            SidebarTab::Items => self.explorer.clone().into_any_element(),
+            SidebarTab::Queries => EmptyState::new("No saved queries")
+                .description("Saving queries comes with Phase 4.")
+                .on_sidebar()
+                .into_any_element(),
+            SidebarTab::History => EmptyState::new("No history yet")
+                .description("Queries you run will be listed here.")
+                .on_sidebar()
+                .into_any_element(),
+        };
+
+        let target = self.connections.read(cx).target();
+        let (dot, label): (_, SharedString) = match target {
+            Some(target) => (theme.env_local, target.database.clone().into()),
+            None => (theme.text_subtle, "Not connected".into()),
+        };
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w(px(0.0))
+            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+            .child(
+                div()
+                    .truncate()
+                    .font_family(MONO)
+                    .text_size(px(12.0))
+                    .text_color(theme.sidebar_text_muted)
+                    .child(label),
+            );
+
+        Sidebar::new(
+            self.sidebar_tab,
+            cx.listener(|workspace, tab: &SidebarTab, _, cx| {
+                workspace.sidebar_tab = *tab;
+                cx.notify();
+            }),
+            body,
+            footer,
+        )
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Tab moves focus even when nothing is focused yet.
         let root = div()
             .size_full()
+            .key_context(CONTEXT)
             .on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev());
 
@@ -46,15 +544,42 @@ impl Render for Workspace {
         }
 
         let theme = Theme::default();
+        let has_tab = self.tabs.active().is_some();
+
+        let main = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.navigation_bar(theme, cx))
+            .child(self.tab_strip(theme, cx))
+            .child(self.content(cx))
+            .when(has_tab, |main| main.child(self.grid_footer(theme)));
 
         root.flex()
+            .flex_col()
             .bg(theme.canvas)
             .text_color(theme.text)
-            .child(
-                Sidebar::new("DB Connect")
-                    .icon(IconKind::CircleStack.path(IconTone::Primary))
-                    .section(SidebarSection::new("Explorer").child(self.explorer.clone())),
+            .on_action(
+                cx.listener(|workspace, _: &ToggleSidebar, _, cx| workspace.toggle_sidebar(cx)),
             )
-            .child(div().flex_1().h_full().child(self.connections.clone()))
+            .on_action(
+                cx.listener(|workspace, _: &ToggleInspector, _, cx| workspace.toggle_inspector(cx)),
+            )
+            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
+                workspace.tabs.close_active();
+                workspace.tabs_changed(cx);
+            }))
+            .child(self.toolbar(theme, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .when(self.sidebar_open, |row| row.child(self.sidebar(theme, cx)))
+                    .child(main)
+                    .when(self.inspector_open, |row| row.child(self.inspector(theme))),
+            )
     }
 }

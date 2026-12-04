@@ -23,6 +23,32 @@ enum Status {
     Error(String),
 }
 
+/// Where the open connection points, for the toolbar's environment bar. The
+/// password is left out on purpose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+}
+
+impl Target {
+    fn from_config(config: &ConnectionConfig) -> Self {
+        Self {
+            user: config.user.clone(),
+            host: config.host.clone(),
+            port: config.port,
+            database: config.database.clone(),
+        }
+    }
+
+    /// `user@host:port`.
+    pub fn server(&self) -> String {
+        format!("{}@{}:{}", self.user, self.host, self.port)
+    }
+}
+
 pub struct ConnectionForm {
     host: Entity<TextField>,
     port: Entity<TextField>,
@@ -31,6 +57,8 @@ pub struct ConnectionForm {
     password: Entity<TextField>,
     status: Status,
     connection: Option<Connection>,
+    /// Set together with `connection`.
+    target: Option<Target>,
     /// Held so an in-flight connect is cancelled only when the form is dropped.
     _task: Option<Task<()>>,
     /// Enter in any field connects; dropped with the form.
@@ -60,6 +88,7 @@ impl ConnectionForm {
             password,
             status: Status::Idle,
             connection: None,
+            target: None,
             _task: None,
             _submits,
         }
@@ -68,6 +97,11 @@ impl ConnectionForm {
     /// The open connection, if the form is connected.
     pub fn connection(&self) -> Option<&Connection> {
         self.connection.as_ref()
+    }
+
+    /// Where the open connection points, if the form is connected.
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
     }
 
     /// Fills the form from `DB_CONNECT_*` and connects, so the connected UI can
@@ -130,6 +164,7 @@ impl ConnectionForm {
         };
 
         let had_password = !config.password.is_empty();
+        let target = Target::from_config(&config);
 
         self.status = Status::Connecting;
         cx.notify();
@@ -141,6 +176,7 @@ impl ConnectionForm {
                 match result {
                     Ok(connection) => {
                         form.connection = Some(connection);
+                        form.target = Some(target);
                         form.status = Status::Connected;
                     }
                     Err(error) => {
@@ -152,10 +188,11 @@ impl ConnectionForm {
         }));
     }
 
-    fn disconnect(&mut self, cx: &mut Context<Self>) {
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.take() else {
             return;
         };
+        self.target = None;
 
         self.status = Status::Idle;
         cx.notify();
