@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     actions, div, prelude::*, px, rgba, App, Context, ElementId, Entity, FontWeight, KeyBinding,
@@ -23,6 +24,7 @@ use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
 use crate::db;
+use crate::drafts::{Draft, Drafts};
 use crate::icons::IconKind;
 use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::sql::Catalog;
@@ -42,6 +44,9 @@ actions!(
 );
 
 const CONTEXT: &str = "Workspace";
+
+/// How long typing pauses before the query tabs' drafts are written.
+const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Room for the macOS traffic lights, which sit inside the toolbar.
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
@@ -98,6 +103,14 @@ pub struct Workspace {
     query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
     next_query: usize,
+    /// Query tabs' text, kept between launches per server and database.
+    drafts: Drafts,
+    /// The `(server, database)` the open query tabs' drafts belong to; set
+    /// while connected. Kept apart from the form, whose target is already
+    /// gone by the time a disconnect is seen.
+    draft_scope: Option<(String, String)>,
+    /// A pending write, pushed back by each edit.
+    draft_save: Option<Task<()>>,
     /// Tables and columns for completion, loaded once per connection. Empty
     /// until it arrives (completion then offers keywords and functions).
     catalog: Rc<Catalog>,
@@ -141,7 +154,18 @@ impl Workspace {
                 let scope = history_scope(connections.read(cx));
                 workspace
                     .query_history
-                    .update(cx, |history, cx| history.set_scope(scope, cx));
+                    .update(cx, |history, cx| history.set_scope(scope.clone(), cx));
+                match (&workspace.draft_scope, scope) {
+                    // Just connected: bring this database's query tabs back.
+                    (None, Some(scope)) => workspace.restore_drafts(scope, cx),
+                    // Just disconnected: keep the tabs' text before they close.
+                    (Some(_), None) => {
+                        workspace.save_drafts(cx);
+                        workspace.draft_scope = None;
+                        workspace.draft_save = None;
+                    }
+                    _ => {}
+                }
                 if connections.read(cx).target().is_none() {
                     workspace.tabs.clear();
                     workspace.history.clear();
@@ -153,6 +177,11 @@ impl Workspace {
                     workspace.load_catalog(cx);
                 }
                 cx.notify();
+            }),
+            // The last keystrokes may still be waiting for the save delay.
+            cx.on_app_quit(|workspace, cx| {
+                workspace.save_drafts(cx);
+                async {}
             }),
         ];
 
@@ -170,6 +199,9 @@ impl Workspace {
             grids: HashMap::new(),
             queries: HashMap::new(),
             next_query: 1,
+            drafts: Drafts::open_default(),
+            draft_scope: None,
+            draft_save: None,
             catalog: Rc::new(Catalog::new()),
             catalog_load: None,
             query_history,
@@ -239,11 +271,23 @@ impl Workspace {
     /// ⌘T: opens a new SQL query tab, with `sql` from the history if given,
     /// and puts the caret in its editor.
     fn open_query(&mut self, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.connections.read(cx).connection().cloned() else {
-            return;
-        };
         let number = self.next_query;
-        self.next_query += 1;
+        if let Some(query) = self.add_query(number, sql, cx) {
+            query.read(cx).focus_editor(window, cx);
+            self.tabs_changed(cx);
+        }
+    }
+
+    /// Opens query tab `number` with `sql` in its editor, in front. The caller
+    /// calls `tabs_changed` once it has opened all it means to.
+    fn add_query(
+        &mut self,
+        number: usize,
+        sql: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<QueryView>> {
+        let connection = self.connections.read(cx).connection().cloned()?;
+        self.next_query = self.next_query.max(number + 1);
         let query = cx.new(|cx| {
             let mut query = QueryView::new(connection, self.catalog.clone(), cx);
             if let Some(sql) = sql {
@@ -251,14 +295,58 @@ impl Workspace {
             }
             query
         });
-        let observing = cx.observe(&query, |_, _, cx| cx.notify());
+        // Every change redraws the footer and, after a pause, saves drafts.
+        let observing = cx.observe(&query, |workspace, _, cx| {
+            workspace.schedule_draft_save(cx);
+            cx.notify();
+        });
         let recording = cx.subscribe(&query, |workspace, _, ran: &QueryRan, cx| {
             workspace.record_run(ran, cx);
         });
-        query.read(cx).focus_editor(window, cx);
-        self.queries.insert(number, (query, [observing, recording]));
+        self.queries
+            .insert(number, (query.clone(), [observing, recording]));
         self.tabs.open(Tab::Query(number));
+        Some(query)
+    }
+
+    /// Reopens `scope`'s saved query tabs, with their text, without running
+    /// anything.
+    fn restore_drafts(&mut self, scope: (String, String), cx: &mut Context<Self>) {
+        let drafts = self.drafts.get(&scope.0, &scope.1).to_vec();
+        self.draft_scope = Some(scope);
+        for Draft { number, sql } in drafts {
+            self.add_query(number, Some(sql), cx);
+        }
         self.tabs_changed(cx);
+    }
+
+    /// Saves the drafts once typing has paused for [`DRAFT_SAVE_DELAY`].
+    fn schedule_draft_save(&mut self, cx: &mut Context<Self>) {
+        if self.draft_scope.is_none() {
+            return;
+        }
+        // Replacing the task cancels the one before, so only the pause saves.
+        self.draft_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
+            let _ = this.update(cx, |workspace, cx| workspace.save_drafts(cx));
+        }));
+    }
+
+    /// Writes the open query tabs' text as this connection's drafts.
+    fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some((server, database)) = &self.draft_scope else {
+            return;
+        };
+        let mut drafts: Vec<Draft> = self
+            .queries
+            .iter()
+            .map(|(number, (query, _))| Draft {
+                number: *number,
+                sql: query.read(cx).text(cx).to_string(),
+            })
+            .collect();
+        drafts.sort_by_key(|draft| draft.number);
+        self.drafts.set(server, database, drafts);
     }
 
     /// Adds a finished run to the history, with the connection it ran on.
@@ -287,6 +375,8 @@ impl Workspace {
             .retain(|table, _| tabs.contains(&Tab::Table(table.clone())));
         self.queries
             .retain(|number, _| tabs.contains(&Tab::Query(*number)));
+        // A closed query tab takes its draft with it.
+        self.save_drafts(cx);
         let selected = self.tabs.active().and_then(Tab::as_table).cloned();
         self.explorer
             .update(cx, |explorer, cx| explorer.set_selected(selected, cx));

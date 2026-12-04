@@ -446,6 +446,15 @@ Enter re-opens one in a new SQL tab, and nothing re-runs without `⌘↵`.
 | Keys | ↑ ↓ move, Enter opens; a double click opens; a click selects and focuses |
 | Storage | one JSON line per run in the app's data folder, newest 500 kept |
 
+**Query drafts.** A query tab's text outlives the window. It is saved after a
+half-second pause in typing, when tabs open or close, on disconnect, and on quit.
+Connecting to the same server and database reopens those tabs with their numbers
+and text. They don't run, and the editor isn't focused, so a keystroke can't land in
+a restored tab by surprise. Drafts are per server and database; a blank tab isn't
+one; closing a tab discards its draft, the same as closing an unsaved editor
+buffer without a file. Saved queries (the Queries tab) are the place for SQL meant to
+be kept.
+
 **EXPLAIN.** A result from `EXPLAIN (FORMAT JSON)` renders as a plan tree instead of
 text: one row per node with its type, relation, estimated rows, and a bar for its
 share of total cost (actual time too with `ANALYZE`). The slowest node is marked with

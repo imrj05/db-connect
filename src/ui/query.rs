@@ -166,6 +166,11 @@ impl QueryView {
         });
     }
 
+    /// The editor's text, for the drafts.
+    pub fn text<'a>(&self, cx: &'a App) -> &'a str {
+        self.editor.read(cx).text()
+    }
+
     pub fn results(&self) -> &Entity<ResultGrid> {
         &self.results
     }

@@ -17,6 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::storage::{data_dir, write_atomically};
+
 /// How many runs the history keeps.
 pub const LIMIT: usize = 500;
 
@@ -71,24 +73,6 @@ pub fn ago(ran_at: u64, now: u64) -> String {
         60..3_600 => format!("{} min ago", seconds / 60),
         3_600..86_400 => format!("{} h ago", seconds / 3_600),
         _ => format!("{} d ago", seconds / 86_400),
-    }
-}
-
-/// The folder the app keeps its data in. `DB_CONNECT_DATA_DIR` overrides it.
-pub fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("DB_CONNECT_DATA_DIR") {
-        return Some(dir.into());
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        home.map(|home| home.join("Library/Application Support/DB Connect"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("DB Connect"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|home| home.join(".local/share")))
-            .map(|dir| dir.join("db-connect"))
     }
 }
 
@@ -171,11 +155,7 @@ impl QueryLog {
                 text.push('\n');
             }
         }
-        // Write beside it and rename, so a crash mid-write keeps the old file.
-        let temporary = path.with_extension("jsonl.tmp");
-        if fs::write(&temporary, text).is_ok() {
-            let _ = fs::rename(&temporary, path);
-        }
+        let _ = write_atomically(path, &text);
     }
 }
 

@@ -2,8 +2,10 @@
 
 pub mod app;
 pub mod db;
+pub mod drafts;
 pub mod icons;
 pub mod query_log;
 pub mod sql;
+pub mod storage;
 pub mod theme;
 pub mod ui;
