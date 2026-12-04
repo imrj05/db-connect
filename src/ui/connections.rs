@@ -12,6 +12,15 @@ use super::components::{Button, Panel, Submitted, TextField};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError};
 use crate::theme::Theme;
 
+/// The disposable test database's settings, the same ones the integration
+/// tests fall back to (`tests/postgres.rs`). Pre-filled in debug builds only.
+#[cfg(debug_assertions)]
+const DEV_DATABASE: &str = "db_connect_test";
+#[cfg(debug_assertions)]
+const DEV_USER: &str = "db_connect";
+#[cfg(debug_assertions)]
+const DEV_PASSWORD: &str = "db_connect";
+
 /// How long a connection attempt may take before it is reported as timed out.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -104,38 +113,32 @@ impl ConnectionForm {
         self.target.as_ref()
     }
 
-    /// Fills the form from `DB_CONNECT_*` and connects, so the connected UI can
-    /// be reached without typing.
+    /// Fills the form with the local test database's settings, so a debug
+    /// build is one Enter away from connected. `DB_CONNECT_*` variables
+    /// override any field, and `DB_CONNECT_AUTOCONNECT` also connects.
     ///
-    /// Debug builds only: release builds do not read these variables at all, so
-    /// credentials cannot arrive this way in a shipped binary.
+    /// Debug builds only: release builds start with an empty form and never
+    /// read these variables, so no credentials ship or arrive this way.
     #[cfg(debug_assertions)]
-    pub(crate) fn autoconnect_from_env(&mut self, cx: &mut Context<Self>) {
-        if std::env::var_os("DB_CONNECT_AUTOCONNECT").is_none() {
-            return;
+    pub(crate) fn prepare_for_development(&mut self, cx: &mut Context<Self>) {
+        for (field, variable, fallback) in [
+            (&self.host, "DB_CONNECT_HOST", None),
+            (&self.port, "DB_CONNECT_PORT", None),
+            (&self.database, "DB_CONNECT_DATABASE", Some(DEV_DATABASE)),
+            (&self.user, "DB_CONNECT_USER", Some(DEV_USER)),
+            (&self.password, "DB_CONNECT_PASSWORD", Some(DEV_PASSWORD)),
+        ] {
+            let value = std::env::var(variable)
+                .ok()
+                .or_else(|| fallback.map(str::to_string));
+            if let Some(value) = value {
+                field.update(cx, |field, cx| field.set_text(value, cx));
+            }
         }
 
-        let value = |name: &str| std::env::var(name).ok();
-
-        if let Some(host) = value("DB_CONNECT_HOST") {
-            self.host.update(cx, |field, cx| field.set_text(host, cx));
+        if std::env::var_os("DB_CONNECT_AUTOCONNECT").is_some() {
+            self.connect(cx);
         }
-        if let Some(port) = value("DB_CONNECT_PORT") {
-            self.port.update(cx, |field, cx| field.set_text(port, cx));
-        }
-        if let Some(database) = value("DB_CONNECT_DATABASE") {
-            self.database
-                .update(cx, |field, cx| field.set_text(database, cx));
-        }
-        if let Some(user) = value("DB_CONNECT_USER") {
-            self.user.update(cx, |field, cx| field.set_text(user, cx));
-        }
-        if let Some(password) = value("DB_CONNECT_PASSWORD") {
-            self.password
-                .update(cx, |field, cx| field.set_text(password, cx));
-        }
-
-        self.connect(cx);
     }
 
     /// Reads the fields into settings, validating before any network work.
@@ -339,7 +342,18 @@ impl Render for ConnectionForm {
 #[cfg(test)]
 mod tests {
     use super::{config_from_fields, describe};
+    #[cfg(debug_assertions)]
+    use super::{DEV_DATABASE, DEV_PASSWORD, DEV_USER};
     use crate::db::{ConfigError, DbError};
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn development_defaults_are_a_complete_config() {
+        let config = config_from_fields("localhost", "5432", DEV_DATABASE, DEV_USER, DEV_PASSWORD)
+            .expect("the development defaults should validate");
+        assert_eq!(config.database, "db_connect_test");
+        assert_eq!(config.user, "db_connect");
+    }
 
     #[test]
     fn builds_settings_from_form_text() {

@@ -55,18 +55,20 @@ element still sets `text_color` so it is drawn.
 
 ## Development
 
-Debug builds can fill the connection form from the environment and connect on
-launch, which makes connected screens reachable without typing:
+Debug builds pre-fill the connection form with the local test database
+(`localhost:5432`, database `db_connect_test`, user and password `db_connect`), so
+pressing Enter connects. Any field can be overridden from the environment, and
+`DB_CONNECT_AUTOCONNECT` also connects on launch:
 
 ```sh
 DB_CONNECT_AUTOCONNECT=1 DB_CONNECT_HOST=127.0.0.1 DB_CONNECT_PORT=55432 \
-DB_CONNECT_DATABASE=db_connect_test DB_CONNECT_USER=db_connect DB_CONNECT_PASSWORD=db_connect \
 cargo run
 ```
 
-`DB_CONNECT_AUTOCONNECT` is the switch; the other variables fall back to the form's
-defaults when absent. This code is compiled out of release builds, so a shipped
-binary never reads these variables.
+The variables are `DB_CONNECT_HOST`, `DB_CONNECT_PORT`, `DB_CONNECT_DATABASE`,
+`DB_CONNECT_USER`, and `DB_CONNECT_PASSWORD`. All of this is compiled out of release
+builds: a shipped binary starts with an empty form, never reads these variables, and
+does not contain the test values.
 
 ## Database tests
 

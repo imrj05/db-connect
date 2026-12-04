@@ -32,7 +32,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 97 passed (96 unit + 1 offline integration), 6 ignored integration tests
+`cargo test` 101 passed (100 unit + 1 offline integration), 6 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -191,7 +191,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 96 tests: grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 100 tests: inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation) — the rows test ran against Homebrew PostgreSQL 16 on 2026-12-04 |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -210,6 +210,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Build the shell from design.md (toolbar, environment pill, navigation bar,
   sidebar and grid footers, tab strip, inspector).
 - [ ] Welcome window and connection sheet (design.md §3); needs saved profiles.
+- [x] Inspector: the selected row's fields in full, with field search.
 - [ ] Resizable sidebar and inspector; back / forward history in the navigation bar.
 - [x] Build the read-only data grid to design.md §8 (no editing, filters, paging,
   sorting, or column resizing yet).
@@ -249,8 +250,8 @@ by keyword matching; query errors stay visible and do not crash the app.
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
 - **The grid reads the first 1,000 rows only.** No paging, sorting, or filters yet,
-  and no way to see a value longer than its column besides copying it (the inspector
-  is still empty). Arrow keys scroll rows into view but not columns.
+  Arrow keys scroll rows into view but not columns. The inspector shows one row; it
+  does not compare several selected rows (the grid selects one cell at a time).
 - **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
   (transparent title bar, traffic lights inside the toolbar). GPUI 0.2.2 has no
   window-drag call on macOS, so dragging relies on AppKit's own title bar strip.
@@ -275,6 +276,21 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Debug builds pre-fill the connection form with the local test
+  database (`db_connect_test`, user and password `db_connect`, the integration tests'
+  fallbacks), so connecting is one Enter. `DB_CONNECT_HOST`, `_PORT`, `_DATABASE`,
+  `_USER`, and `_PASSWORD` override a field; `DB_CONNECT_AUTOCONNECT` also connects.
+  Release builds start empty and never read those variables; the values are not in
+  the release binary.
+
+- **2026-12-04** — Inspector. With a cell selected, the Details panel (⌥⌘I) lists
+  that row's fields: name, type, a key icon on the primary key, and the whole value in
+  monospace with its line breaks, so long text and JSON can be read in full (cut at
+  20,000 characters, with a note). NULL is italic and muted. The field of the selected
+  cell is highlighted; clicking another field selects its cell and focuses the grid,
+  so ⌘C and the arrow keys carry on from there. A search box filters fields by name;
+  it keeps its text across rows and tabs. 4 unit tests.
 
 - **2026-12-04** — Read-only data grid. Opening a table reads its first 1,000 rows
   (`Connection::rows`) inside a `READ ONLY` transaction with a 30s statement timeout,

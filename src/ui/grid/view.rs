@@ -52,6 +52,21 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// One row as the inspector lists it.
+pub struct RowDetails {
+    pub row: usize,
+    pub selected_column: usize,
+    pub fields: Vec<Field>,
+}
+
+pub struct Field {
+    pub name: String,
+    pub type_name: String,
+    pub primary_key: bool,
+    /// `None` is SQL NULL.
+    pub value: Option<String>,
+}
+
 enum State {
     Loading,
     Ready(Grid),
@@ -153,6 +168,41 @@ impl TableView {
                 model::summary(grid.set.rows.len(), grid.set.truncated, self.selected).into()
             }
         }
+    }
+
+    /// The selected row, field by field, for the inspector.
+    pub fn details(&self) -> Option<RowDetails> {
+        let (State::Ready(grid), Some(cell)) = (&self.state, self.selected) else {
+            return None;
+        };
+        let values = &grid.set.rows[cell.row];
+        Some(RowDetails {
+            row: cell.row,
+            selected_column: cell.column,
+            fields: grid
+                .set
+                .columns
+                .iter()
+                .zip(values)
+                .map(|(column, value)| Field {
+                    name: column.name.clone(),
+                    type_name: column.type_name.clone(),
+                    primary_key: column.primary_key,
+                    value: value.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Moves the selection to `column` in the selected row.
+    pub fn select_column(&mut self, column: usize, cx: &mut Context<Self>) {
+        if let Some(cell) = self.selected {
+            self.select(Cell { column, ..cell }, cx);
+        }
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
     }
 
     fn select(&mut self, cell: Cell, cx: &mut Context<Self>) {

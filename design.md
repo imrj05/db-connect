@@ -220,7 +220,7 @@ the system stack explicitly; decide before the grid is built.
 | Env pill | dot + `ENV` + `PostgreSQL 18.4 : connection : db : schema.table` | local / staging / prod | Fills the toolbar's middle; text always present; mono |
 | Navigation bar | `‹ ›` + breadcrumb + split toggle | idle / can't go back / can't go forward | Back/forward through visited objects |
 | Sidebar tabs | `Items · Queries · History` | active / inactive | 32px, underline on active (TablePlus uses a filled pill; we keep the underline to match every other tab strip here) |
-| Inspector | tabs + field search + field/value list | empty / row / multiple rows | "No row selected" when empty; values mono |
+| Inspector | tabs + field search + field/value list | empty / row / no match / multiple rows | "No row selected" when empty; values mono, in full with line breaks (cut at 20,000 chars); search matches field names; clicking a field selects its cell. Built 2026-12-04 except multiple rows |
 | Search field | magnifier + input + filter icon | idle / focus / filled | `⌘F` focuses |
 | Tree row | chevron + type icon + name | idle / hover / selected / expanded | 28px; indent 16/level |
 | Filter row | checkbox + column + operator + value + `Applied` + `−` | enabled / disabled / applied / invalid | Invalid value: `danger` text + message |
@@ -388,7 +388,7 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 `CommandPalette`, the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
-virtualised) → inspector → filter bar → tabs and navigation bar → overlays (SQL,
+virtualised) → ~~inspector~~ → filter bar → tabs and navigation bar → overlays (SQL,
 confirm, palette, export).
 
 ## 15. SQL editor and completion

@@ -3,4 +3,5 @@
 mod model;
 mod view;
 
-pub use view::{bind_keys, TableView};
+pub use model::thousands;
+pub use view::{bind_keys, Field, RowDetails, TableView};

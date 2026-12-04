@@ -14,18 +14,16 @@ use gpui::{
 use super::components::{EmptyState, IconButton};
 use super::explorer::OpenTable;
 use super::grid::TableView;
+use super::inspector::Inspector;
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, TableRef};
-use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery};
+use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
 use crate::icons::IconKind;
 use crate::theme::Theme;
 
 actions!(workspace, [ToggleSidebar, ToggleInspector, CloseTab]);
 
 const CONTEXT: &str = "Workspace";
-
-/// design.md §3: the inspector's default width.
-const INSPECTOR_WIDTH: f32 = 250.0;
 
 /// Room for the macOS traffic lights, which sit inside the toolbar.
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
@@ -61,6 +59,8 @@ pub struct Workspace {
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
     grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
+    /// The inspector's field search; kept across rows and tabs.
+    field_search: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,13 +69,17 @@ impl Workspace {
         let connections = cx.new(|cx| ConnectionForm::new(cx));
 
         #[cfg(debug_assertions)]
-        let _ = connections.update(cx, |form, cx| form.autoconnect_from_env(cx));
+        connections.update(cx, |form, cx| form.prepare_for_development(cx));
 
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
         // Pick up a connection that already exists, before any notification.
         let _ = explorer.update(cx, |explorer, cx| explorer.refresh(cx));
 
+        let field_search = cx.new(|cx| TextField::new("Search fields", cx));
+
         let _subscriptions = vec![
+            // The field list filters as you type.
+            cx.observe(&field_search, |_, _, cx| cx.notify()),
             cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
                 workspace.open_table(table.clone(), cx);
             }),
@@ -100,6 +104,7 @@ impl Workspace {
             sidebar_tab: SidebarTab::default(),
             tabs: OpenTabs::default(),
             grids: HashMap::new(),
+            field_search,
             _subscriptions,
         }
     }
@@ -478,45 +483,29 @@ impl Workspace {
             )
     }
 
-    fn inspector(&self, theme: Theme) -> impl IntoElement {
-        div()
-            .w(px(INSPECTOR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .bg(theme.sidebar)
-            .border_l_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .h(px(32.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .px(px(8.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .h_full()
-                            .px(px(8.0))
-                            .flex()
-                            .items_center()
-                            .border_b_2()
-                            .border_color(theme.accent)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.sidebar_text)
-                            .child("Details"),
-                    ),
-            )
-            .child(
-                div().p(px(16.0)).child(
-                    EmptyState::new("No row selected")
-                        .description("Select a row to see its fields here.")
-                        .on_sidebar(),
-                ),
-            )
+    fn active_grid(&self) -> Option<&Entity<TableView>> {
+        self.tabs
+            .active()
+            .and_then(|table| self.grids.get(table))
+            .map(|(grid, _)| grid)
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let grid = self.active_grid().cloned();
+        let details = grid.as_ref().and_then(|grid| grid.read(cx).details());
+
+        Inspector::new(
+            details,
+            self.field_search.clone(),
+            move |column, window, cx| {
+                // Clicking a field selects its cell, and focuses the grid so ⌘C
+                // copies it and the arrow keys carry on from there.
+                if let Some(grid) = &grid {
+                    grid.update(cx, |grid, cx| grid.select_column(column, cx));
+                    window.focus(grid.read(cx).focus_handle());
+                }
+            },
+        )
     }
 
     fn sidebar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -613,7 +602,7 @@ impl Render for Workspace {
                     .flex()
                     .when(self.sidebar_open, |row| row.child(self.sidebar(theme, cx)))
                     .child(main)
-                    .when(self.inspector_open, |row| row.child(self.inspector(theme))),
+                    .when(self.inspector_open, |row| row.child(self.inspector(cx))),
             )
     }
 }
