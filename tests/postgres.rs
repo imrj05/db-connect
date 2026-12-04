@@ -202,3 +202,71 @@ async fn suggests_columns_from_live_metadata() {
         .expect("could not drop the test schema");
     connection.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn reads_rows_as_text_and_reports_truncation() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_rows";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            r#"create table {schema}."Odd ""Name""" (id int primary key, note text, tags int[], doc jsonb)"#
+        ),
+        format!(
+            r#"insert into {schema}."Odd ""Name""" values
+               (1, 'first', '{{1,2}}', '{{"a": 1}}'),
+               (2, '', null, null),
+               (3, null, '{{}}', '[]')"#
+        ),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    let set = connection
+        .rows(schema, r#"Odd "Name""#, 10)
+        .await
+        .expect("could not read rows");
+    let names: Vec<_> = set
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    assert_eq!(names, ["id", "note", "tags", "doc"]);
+    assert!(set.columns[0].primary_key);
+    assert!(!set.truncated);
+    assert_eq!(set.rows.len(), 3);
+
+    let row = |id: &str| {
+        set.rows
+            .iter()
+            .find(|row| row[0].as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no row {id}"))
+    };
+    assert_eq!(row("1")[2].as_deref(), Some("{1,2}"));
+    assert_eq!(row("1")[3].as_deref(), Some(r#"{"a": 1}"#));
+    // An empty string and NULL stay different.
+    assert_eq!(row("2")[1].as_deref(), Some(""));
+    assert_eq!(row("3")[1], None);
+
+    let capped = connection
+        .rows(schema, r#"Odd "Name""#, 2)
+        .await
+        .expect("could not read rows");
+    assert_eq!(capped.rows.len(), 2);
+    assert!(capped.truncated);
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}

@@ -5,8 +5,10 @@
 
 mod metadata;
 mod postgres;
+mod rows;
 mod runtime;
 
 pub use metadata::{Column, Table, TableKind};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError};
+pub use rows::{quote_ident, select_statement, RowSet, READ_TIMEOUT};
 pub use runtime::{run, spawn};

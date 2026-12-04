@@ -1,8 +1,10 @@
 //! The main window: toolbar, sidebar, the tabbed content area, and the
 //! inspector (design.md §3).
 //!
-//! This is the shell. Every region has its final size and an empty state; the
-//! grid, filters, and inspector contents arrive in later phases.
+//! Each open table tab owns a [`TableView`]; filters and the inspector's
+//! contents arrive in later phases.
+
+use std::collections::HashMap;
 
 use gpui::{
     actions, div, prelude::*, px, rgba, App, Context, ElementId, Entity, FontWeight, KeyBinding,
@@ -11,8 +13,9 @@ use gpui::{
 
 use super::components::{EmptyState, IconButton};
 use super::explorer::OpenTable;
+use super::grid::TableView;
 use super::sidebar::{Sidebar, SidebarTab};
-use super::tabs::OpenTabs;
+use super::tabs::{OpenTabs, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery};
 use crate::icons::IconKind;
 use crate::theme::Theme;
@@ -55,6 +58,9 @@ pub struct Workspace {
     inspector_open: bool,
     sidebar_tab: SidebarTab,
     tabs: OpenTabs,
+    /// One grid per open tab, kept while the tab is open so switching back
+    /// shows the same rows and selection without reading them again.
+    grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,8 +77,7 @@ impl Workspace {
 
         let _subscriptions = vec![
             cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
-                workspace.tabs.open(table.clone());
-                workspace.tabs_changed(cx);
+                workspace.open_table(table.clone(), cx);
             }),
             // Tabs belong to the connection: they close when it does.
             cx.observe(&connections, |workspace, connections, cx| {
@@ -94,12 +99,30 @@ impl Workspace {
             inspector_open: false,
             sidebar_tab: SidebarTab::default(),
             tabs: OpenTabs::default(),
+            grids: HashMap::new(),
             _subscriptions,
         }
     }
 
-    /// Keeps the tree's highlight on the tab in front.
+    fn open_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        let Some(connection) = self.connections.read(cx).connection().cloned() else {
+            return;
+        };
+        if !self.grids.contains_key(&table) {
+            let grid = cx.new(|cx| TableView::new(table.clone(), connection, cx));
+            // The footer shows the grid's count and selection.
+            let observing = cx.observe(&grid, |_, _, cx| cx.notify());
+            self.grids.insert(table.clone(), (grid, observing));
+        }
+        self.tabs.open(table);
+        self.tabs_changed(cx);
+    }
+
+    /// Keeps the tree's highlight on the tab in front, and drops the grids of
+    /// tabs that closed (which cancels any read still running for them).
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        let tabs = &self.tabs;
+        self.grids.retain(|table, _| tabs.contains(table));
         let selected = self.tabs.active().cloned();
         self.explorer
             .update(cx, |explorer, cx| explorer.set_selected(selected, cx));
@@ -377,12 +400,16 @@ impl Workspace {
                 .into_any_element();
         }
 
-        let empty = match self.tabs.active() {
-            None => EmptyState::new("No table open")
-                .description("Pick a table under Items to open it here."),
-            Some(table) => EmptyState::new(table.qualified())
-                .description("Rows will show here once the data grid is built."),
-        };
+        if let Some((grid, _)) = self.tabs.active().and_then(|table| self.grids.get(table)) {
+            return div()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(grid.clone())
+                .into_any_element();
+        }
+
+        let empty = EmptyState::new("No table open")
+            .description("Pick a table under Items to open it here.");
 
         div()
             .flex_1()
@@ -396,7 +423,14 @@ impl Workspace {
     }
 
     /// design.md §3: view switch on the left, counts on the right.
-    fn grid_footer(&self, theme: Theme) -> impl IntoElement {
+    fn grid_footer(&self, theme: Theme, cx: &App) -> impl IntoElement {
+        let summary = self
+            .tabs
+            .active()
+            .and_then(|table| self.grids.get(table))
+            .map(|(grid, _)| grid.read(cx).summary())
+            .unwrap_or_default();
+
         let segment = |label: &'static str, active: bool| {
             div()
                 .h_full()
@@ -440,7 +474,7 @@ impl Workspace {
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child("No rows loaded"),
+                    .child(summary),
             )
     }
 
@@ -555,7 +589,7 @@ impl Render for Workspace {
             .child(self.navigation_bar(theme, cx))
             .child(self.tab_strip(theme, cx))
             .child(self.content(cx))
-            .when(has_tab, |main| main.child(self.grid_footer(theme)));
+            .when(has_tab, |main| main.child(self.grid_footer(theme, cx)));
 
         root.flex()
             .flex_col()

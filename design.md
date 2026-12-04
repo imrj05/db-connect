@@ -265,6 +265,12 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 - **Empty / loading / error:** keep header and column widths; empty says what to do
   ("No rows match these filters — Clear filters"), loading keeps row rhythm with
   skeleton bars, error shows the message and a retry action.
+- **Built (2026-12-04), read-only:** the first 1,000 rows, values as the server's
+  text form (`::text`), column width from the header and the first 200 values
+  (72–320px), a key icon on primary-key columns, click to select a cell, `↑↓←→`,
+  `⌘↑` / `⌘↓` for the first / last row, `⌘C` copies the value (NULL copies as
+  nothing). Footer: `42 rows`, `First 1,000 rows`, `Row 3 of 42`. Not yet: paging,
+  sorting, column resize, full value on hover, horizontal scroll-into-view.
 - **Editing:** cell enters edit on double-click or Enter; `Esc` reverts, `Enter`/`Tab`
   commits locally; nothing reaches the server until `Commit`.
 - **Pending changes:** with any local edit, a 32px bar sits above the grid footer:
@@ -373,11 +379,15 @@ bar, navigation bar, tab strip (`src/ui/tabs.rs`), grid footer, and inspector;
 `src/ui/sidebar.rs` the sidebar tabs and footer; `IconButton` the icon-only controls,
 with a tooltip carrying its name. Sizes match §3; the panels are not resizable yet.
 
-**Component gaps** — `SearchField`, `FilterBar`, `DataGrid`, `Select`, `Checkbox`,
+**Data grid (built 2026-12-04)** — `src/ui/grid/`: `model.rs` holds the rules
+(widths, movement, display text, footer wording) and `view.rs` the virtualised view;
+rows come from `Connection::rows` in `src/db/rows.rs`.
+
+**Component gaps** — `SearchField`, `FilterBar`, `Select`, `Checkbox`,
 `SegmentedControl` (the grid footer's is static), `Badge`, `Modal`, `Sheet`,
 `CommandPalette`, the welcome window, and panel resizing.
 
-**Order of work** — ~~shell~~ → grid (read-only,
+**Order of work** — ~~shell~~ → ~~grid~~ (read-only,
 virtualised) → inspector → filter bar → tabs and navigation bar → overlays (SQL,
 confirm, palette, export).
 

@@ -19,6 +19,8 @@ pub enum IconKind {
     ChevronLeft,
     ChevronRight,
     CircleStack,
+    /// A primary-key column.
+    Key,
     TableCells,
     XMark,
     /// A window outline with its left column marked; toggles the sidebar.
@@ -38,11 +40,12 @@ pub enum IconTone {
     Subtle,
 }
 
-const ALL: [IconKind; 8] = [
+const ALL: [IconKind; 9] = [
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
     IconKind::ChevronRight,
     IconKind::CircleStack,
+    IconKind::Key,
     IconKind::TableCells,
     IconKind::XMark,
     IconKind::PanelLeft,
@@ -61,6 +64,7 @@ impl IconKind {
             Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
             Self::CircleStack => "circle-stack",
+            Self::Key => "key",
             Self::TableCells => "table-cells",
             Self::XMark => "x-mark",
             Self::PanelLeft => "panel-left",
@@ -78,6 +82,7 @@ impl IconKind {
             Self::ChevronLeft => outline(icon_name::ChevronLeft),
             Self::ChevronRight => outline(icon_name::ChevronRight),
             Self::CircleStack => outline(icon_name::CircleStack),
+            Self::Key => outline(icon_name::Key),
             Self::TableCells => outline(icon_name::TableCells),
             Self::XMark => outline(icon_name::XMark),
             // Heroicons has no panel toggle. These are drawn on its grid

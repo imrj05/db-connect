@@ -2,6 +2,7 @@ mod components;
 mod connections;
 mod explorer;
 mod gallery;
+mod grid;
 mod sidebar;
 mod tabs;
 mod workspace;
@@ -13,4 +14,5 @@ pub use components::{
 pub use connections::{ConnectionForm, Target};
 pub use explorer::Explorer;
 pub use gallery::Gallery;
+pub use grid::bind_keys as bind_grid_keys;
 pub use workspace::{bind_keys as bind_workspace_keys, Workspace};

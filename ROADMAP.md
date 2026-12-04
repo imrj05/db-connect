@@ -27,11 +27,12 @@ the tests, and — where they are user-visible — that inspection.
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
-| Queries and results | not started |
+| Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
+| SQL queries | not started |
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 80 passed (79 unit + 1 offline integration), 5 ignored integration tests
+`cargo test` 97 passed (96 unit + 1 offline integration), 6 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -147,11 +148,13 @@ behaviour.*
 - [ ] Load the catalog when a connection opens.
 - [ ] Add SQL input.
 - [ ] Run a query using a restricted database role.
-- [ ] Render column names and results.
-- [ ] Handle empty results and distinguish NULL from an empty string.
-- [ ] Limit results and display the limit.
-- [ ] Support timeout and cancellation.
-- [ ] Prevent stale results from appearing in the wrong tab.
+- [x] Render column names and results (table browsing; SQL results reuse the grid).
+- [x] Handle empty results and distinguish NULL from an empty string.
+- [x] Limit results and display the limit (1,000 rows; "First 1,000 rows" in the footer).
+- [ ] Support timeout and cancellation. *Timeout done for table reads (30s
+  `statement_timeout`); no cancel control yet.*
+- [x] Prevent stale results from appearing in the wrong tab (each tab owns its grid;
+  closing a tab drops its read).
 
 **Acceptance:** read queries work; a write attempt is rejected by the database, not
 by keyword matching; query errors stay visible and do not crash the app.
@@ -188,8 +191,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 79 tests: open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
-| Integration | 5 tests: offline validation, connect, wrong password, no password, schema metadata — all five have been run |
+| Unit | 96 tests: grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation) — the rows test ran against Homebrew PostgreSQL 16 on 2026-12-04 |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
 
@@ -208,7 +211,8 @@ by keyword matching; query errors stay visible and do not crash the app.
   sidebar and grid footers, tab strip, inspector).
 - [ ] Welcome window and connection sheet (design.md §3); needs saved profiles.
 - [ ] Resizable sidebar and inspector; back / forward history in the navigation bar.
-- [ ] Build the read-only data grid to design.md §8.
+- [x] Build the read-only data grid to design.md §8 (no editing, filters, paging,
+  sorting, or column resizing yet).
 
 ### Platform and packaging
 
@@ -244,6 +248,9 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
+- **The grid reads the first 1,000 rows only.** No paging, sorting, or filters yet,
+  and no way to see a value longer than its column besides copying it (the inspector
+  is still empty). Arrow keys scroll rows into view but not columns.
 - **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
   (transparent title bar, traffic lights inside the toolbar). GPUI 0.2.2 has no
   window-drag call on macOS, so dragging relies on AppKit's own title bar strip.
@@ -268,6 +275,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Read-only data grid. Opening a table reads its first 1,000 rows
+  (`Connection::rows`) inside a `READ ONLY` transaction with a 30s statement timeout,
+  always rolled back. Every value is cast to `::text` on the server, so any type
+  displays as `psql` shows it and NULL stays distinct from `''`. The grid is
+  virtualised (`uniform_list`), its header scrolls sideways with the rows, columns are
+  sized from their header and the first 200 values (72–320px), and the primary key
+  carries a key icon. Click selects a cell; arrows, ⌘↑ and ⌘↓ move; ⌘C copies the
+  value. NULL is italic and muted. Loading, empty-table, and error states (with Try
+  again) are in place; the footer says `42 rows`, `First 1,000 rows`, or `Row 3 of
+  42`. 17 unit tests and one live-database test. A `db_connect_demo` schema (5,000
+  orders, an empty table) was added to the local test database to look at it.
 
 - **2026-12-04** — The main-window shell from design.md §3. The toolbar replaces the
   title bar on macOS and holds the sidebar toggle, the environment bar

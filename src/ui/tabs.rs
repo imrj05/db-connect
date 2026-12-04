@@ -4,7 +4,7 @@
 //! takes over when one closes) are tested without a window.
 
 /// A table open in a tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TableRef {
     pub schema: String,
     pub name: String,
@@ -82,6 +82,10 @@ impl OpenTabs {
         if let Some(index) = self.active {
             self.close(index);
         }
+    }
+
+    pub fn contains(&self, table: &TableRef) -> bool {
+        self.tabs.contains(table)
     }
 
     pub fn clear(&mut self) {
