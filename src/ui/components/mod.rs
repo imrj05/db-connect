@@ -16,5 +16,6 @@ pub use icon_button::IconButton;
 pub use list_row::ListRow;
 pub use panel::Panel;
 pub use text_field::{
-    bind_keys as bind_text_field_keys, Cancelled, FocusNext, FocusPrevious, Submitted, TextField,
+    bind_keys as bind_text_field_keys, Cancelled, FocusNext, FocusPrevious, MenuDown, MenuUp,
+    Submitted, TextField,
 };

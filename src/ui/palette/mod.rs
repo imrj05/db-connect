@@ -1,0 +1,322 @@
+//! The command palette (design.md §9, §11): ⌘P, type, Enter. One list of the
+//! connected database's tables, its saved queries, and the actions that make
+//! sense right now, matched fuzzily and grouped.
+//!
+//! The workspace hands it a snapshot of what to offer when it opens and
+//! carries out the chosen [`Command`]; the palette itself only filters, moves
+//! the highlight, and reports the choice.
+
+mod model;
+
+pub use model::{Action, Command, Item};
+
+use gpui::{
+    div, prelude::*, px, svg, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, HighlightStyle, ScrollHandle, SharedString, StyledText, Subscription,
+    Window,
+};
+
+use model::{best, filter, Group, Hit};
+
+use super::components::{Cancelled, MenuDown, MenuUp, Submitted, TextField};
+use crate::icons::IconTone;
+use crate::theme::Theme;
+
+/// design.md §9: about 560px wide, rows about 34px.
+const WIDTH: f32 = 560.0;
+const ROW_HEIGHT: f32 = 34.0;
+/// Rows shown before the list scrolls.
+const VISIBLE_ROWS: f32 = 10.0;
+
+/// What the palette tells the workspace.
+pub enum PaletteEvent {
+    Chosen(Command),
+    Dismissed,
+}
+
+pub struct CommandPalette {
+    items: Vec<Item>,
+    hits: Vec<Hit>,
+    highlighted: usize,
+    query: Entity<TextField>,
+    /// Tables are still loading: say so instead of an empty Tables group.
+    tables_loading: bool,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<PaletteEvent> for CommandPalette {}
+
+impl Focusable for CommandPalette {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.query.focus_handle(cx)
+    }
+}
+
+impl CommandPalette {
+    pub fn new(items: Vec<Item>, tables_loading: bool, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| TextField::new("Search tables, queries, and actions", cx));
+        let _subscriptions = vec![
+            // Results follow every keystroke.
+            cx.observe(&query, |palette, _, cx| palette.refilter(cx)),
+            cx.subscribe(&query, |palette, _, _: &Submitted, cx| {
+                palette.choose(None, cx)
+            }),
+            cx.subscribe(&query, |_, _, _: &Cancelled, cx| {
+                cx.emit(PaletteEvent::Dismissed)
+            }),
+        ];
+        let hits = filter(&items, "");
+        Self {
+            items,
+            hits,
+            highlighted: 0,
+            query,
+            tables_loading,
+            scroll: ScrollHandle::new(),
+            _subscriptions,
+        }
+    }
+
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_string();
+        let hits = filter(&self.items, &query);
+        if hits != self.hits {
+            self.highlighted = best(&hits);
+            self.hits = hits;
+            self.scroll.scroll_to_item(self.row_of(self.highlighted));
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let last = self.hits.len() - 1;
+        // Wraps, as Spotlight and most palettes do.
+        self.highlighted = match self.highlighted.checked_add_signed(delta) {
+            Some(next) if next <= last => next,
+            Some(_) => 0,
+            None => last,
+        };
+        self.scroll.scroll_to_item(self.row_of(self.highlighted));
+        cx.notify();
+    }
+
+    /// The child index of hit `index` in the list, counting group headers
+    /// and the "Loading tables…" note.
+    fn row_of(&self, index: usize) -> usize {
+        let mut headers = if self.tables_loading { 2 } else { 0 };
+        let mut group = None;
+        for hit in &self.hits[..=index] {
+            let hit_group = self.items[hit.item].group;
+            if group != Some(hit_group) {
+                group = Some(hit_group);
+                headers += 1;
+            }
+        }
+        index + headers
+    }
+
+    /// Reports the highlighted row, or row `index` when clicked.
+    fn choose(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let index = index.unwrap_or(self.highlighted);
+        if let Some(hit) = self.hits.get(index) {
+            cx.emit(PaletteEvent::Chosen(self.items[hit.item].command.clone()));
+        }
+    }
+
+    fn group_header(theme: Theme, group: Group) -> gpui::AnyElement {
+        div()
+            .h(px(24.0))
+            .px(px(12.0))
+            .flex()
+            .items_end()
+            .pb(px(2.0))
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_subtle)
+            .child(group.label())
+            .into_any_element()
+    }
+
+    fn row(&self, theme: Theme, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let hit = &self.hits[index];
+        let item = &self.items[hit.item];
+        let highlighted = index == self.highlighted;
+        let (background, text, muted, tone) = if highlighted {
+            (
+                theme.accent,
+                theme.accent_text,
+                theme.accent_text,
+                IconTone::OnAccent,
+            )
+        } else {
+            (theme.surface, theme.text, theme.text_muted, IconTone::Muted)
+        };
+
+        // Matched characters in bold, so you see why a row is here.
+        let label = item.label.clone();
+        let highlights: Vec<_> = hit
+            .positions
+            .iter()
+            .filter_map(|&start| {
+                let end = start + label[start..].chars().next()?.len_utf8();
+                Some((
+                    start..end,
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect();
+        let label = StyledText::new(SharedString::from(label)).with_highlights(highlights);
+
+        div()
+            .id(ElementId::Name(format!("palette-row-{index}").into()))
+            .h(px(ROW_HEIGHT))
+            .mx(px(6.0))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(6.0))
+            .bg(background)
+            .when(!highlighted, |row| {
+                row.hover(move |style| style.bg(theme.hover))
+            })
+            .on_click(cx.listener(move |palette, _, _, cx| palette.choose(Some(index), cx)))
+            .child(
+                svg()
+                    .path(item.icon.path(tone))
+                    .size(px(16.0))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(260.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(text)
+                    .when(item.group == Group::Tables, |label| {
+                        label.font_family("Menlo")
+                    })
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(muted)
+                    .when(item.group != Group::Actions, |context| {
+                        context.font_family("Menlo")
+                    })
+                    .child(item.context.clone()),
+            )
+            .when(!item.shortcut.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.0))
+                        .text_color(muted)
+                        .child(item.shortcut),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for CommandPalette {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::default();
+
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut group = None;
+        if self.tables_loading {
+            rows.push(Self::group_header(theme, Group::Tables));
+            rows.push(
+                div()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.0))
+                    .text_color(theme.text_muted)
+                    .child("Loading tables…")
+                    .into_any_element(),
+            );
+            group = Some(Group::Tables);
+        }
+        for index in 0..self.hits.len() {
+            let hit_group = self.items[self.hits[index].item].group;
+            if group != Some(hit_group) {
+                group = Some(hit_group);
+                rows.push(Self::group_header(theme, hit_group));
+            }
+            rows.push(self.row(theme, index, cx));
+        }
+
+        let body = if rows.is_empty() {
+            div()
+                .h(px(ROW_HEIGHT * 2.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child("Nothing matches. Try fewer letters.")
+                .into_any_element()
+        } else {
+            div()
+                .id("palette-results")
+                .max_h(px(ROW_HEIGHT * VISIBLE_ROWS + 48.0))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .py(px(4.0))
+                .children(rows)
+                .into_any_element()
+        };
+
+        let footer = div()
+            .h(px(28.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .text_size(px(11.0))
+            .text_color(theme.text_muted)
+            .child("↑↓ to move")
+            .child("↵ to open")
+            .child("esc to close");
+
+        div()
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .shadow_lg()
+            .overflow_hidden()
+            // The field doesn't use ↑↓ without its menu, so they come here.
+            .on_action(cx.listener(|palette, _: &MenuUp, _, cx| palette.step(-1, cx)))
+            .on_action(cx.listener(|palette, _: &MenuDown, _, cx| palette.step(1, cx)))
+            .child(
+                div()
+                    .p(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .child(self.query.clone()),
+            )
+            .child(body)
+            .child(footer)
+    }
+}

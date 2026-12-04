@@ -18,6 +18,7 @@ use super::explorer::OpenTable;
 use super::grid::TableView;
 use super::history::History;
 use super::inspector::Inspector;
+use super::palette::{Action, Command, CommandPalette, Item, PaletteEvent};
 use super::query::{QueryRan, QueryView, SaveRequest, Saved};
 use super::query_history::{OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
@@ -42,7 +43,8 @@ actions!(
         ShowFilters,
         GoBack,
         GoForward,
-        NewQuery
+        NewQuery,
+        OpenPalette
     ]
 );
 
@@ -63,6 +65,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
+        // design.md §11: ⌘P opens anything; ⌘K stays for "open database".
+        KeyBinding::new("secondary-p", OpenPalette, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
@@ -144,8 +148,18 @@ pub struct Workspace {
     /// until it arrives (completion then offers keywords and functions).
     catalog: Rc<Catalog>,
     catalog_load: Option<Task<()>>,
+    /// The catalog's read finished (or failed); until then the palette says
+    /// tables are loading.
+    catalog_loaded: bool,
+    /// The command palette while it is open, and where focus goes back to.
+    palette: Option<(Entity<CommandPalette>, Subscription)>,
+    palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
+    /// The workspace's own focus, held when no control has it. Shortcuts are
+    /// found along the path from the focused element up, so without a focused
+    /// element inside the workspace, ⌘P, ⌘T and the rest would do nothing.
+    focus: gpui::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,6 +175,8 @@ impl Workspace {
         let _ = explorer.update(cx, |explorer, cx| explorer.refresh(cx));
 
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus);
         let query_history = cx.new(|cx| QueryHistory::new(QueryLog::open_default(), cx));
         let scope = history_scope(connections.read(cx));
         query_history.update(cx, |history, cx| history.set_scope(scope.clone(), cx));
@@ -216,6 +232,7 @@ impl Workspace {
                     workspace.catalog = Rc::new(Catalog::new());
                     // Dropping the task cancels a load for the old connection.
                     workspace.catalog_load = None;
+                    workspace.catalog_loaded = false;
                     workspace.tabs_changed(cx);
                 } else if workspace.catalog_load.is_none() {
                     workspace.load_catalog(cx);
@@ -260,9 +277,13 @@ impl Workspace {
             draft_save: None,
             catalog: Rc::new(Catalog::new()),
             catalog_load: None,
+            catalog_loaded: false,
+            palette: None,
+            palette_return: None,
             query_history,
             saved_list,
             field_search,
+            focus,
             _subscriptions,
         }
     }
@@ -324,6 +345,7 @@ impl Workspace {
             })
             .await;
             let Ok((tables, search_path)) = loaded else {
+                let _ = this.update(cx, |workspace, _| workspace.catalog_loaded = true);
                 return;
             };
             let mut catalog = Catalog::new();
@@ -333,6 +355,7 @@ impl Workspace {
             }
             let catalog = Rc::new(catalog);
             let _ = this.update(cx, |workspace, cx| {
+                workspace.catalog_loaded = true;
                 workspace.catalog = catalog.clone();
                 for (query, _) in workspace.queries.values() {
                     query.update(cx, |query, cx| query.set_catalog(catalog.clone(), cx));
@@ -696,6 +719,142 @@ impl Workspace {
         cx.notify();
     }
 
+    /// ⌘P: opens the palette with what makes sense right now, or closes it.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let connected = self.connections.read(cx).target().is_some();
+
+        let mut items: Vec<Item> = Vec::new();
+        if connected {
+            items.extend(
+                self.catalog
+                    .tables()
+                    .iter()
+                    .map(|entry| Item::table(TableRef::new(&entry.schema, &entry.name))),
+            );
+            items.extend(
+                self.saved_list
+                    .read(cx)
+                    .in_scope()
+                    .into_iter()
+                    .map(|query| Item::saved(query.id, &query.name, &query.sql)),
+            );
+        }
+        items.extend(
+            self.available_actions(connected)
+                .into_iter()
+                .map(Item::action),
+        );
+
+        let tables_loading = connected && !self.catalog_loaded;
+        let palette = cx.new(|cx| CommandPalette::new(items, tables_loading, cx));
+        let subscription = cx.subscribe_in(
+            &palette,
+            window,
+            |workspace, _, event: &PaletteEvent, window, cx| match event {
+                PaletteEvent::Dismissed => workspace.close_palette(window, cx),
+                PaletteEvent::Chosen(command) => {
+                    let command = command.clone();
+                    workspace.close_palette(window, cx);
+                    workspace.run_command(command, window, cx);
+                }
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&palette, cx));
+        self.palette = Some((palette, subscription));
+        cx.notify();
+    }
+
+    /// Actions that would do something now; the rest aren't offered.
+    fn available_actions(&self, connected: bool) -> Vec<Action> {
+        let query_tab = self.active_query().is_some();
+        let table_tab = self.active_grid().is_some();
+        let mut actions = Vec::new();
+        if connected {
+            actions.push(Action::NewQuery);
+        }
+        if query_tab {
+            actions.extend([Action::RunCurrent, Action::RunAll, Action::SaveQuery]);
+        }
+        if table_tab {
+            actions.push(Action::ShowFilters);
+        }
+        if self.tabs.active().is_some() {
+            actions.push(Action::CloseTab);
+        }
+        if self.history.can_go_back() {
+            actions.push(Action::GoBack);
+        }
+        if self.history.can_go_forward() {
+            actions.push(Action::GoForward);
+        }
+        actions.extend([
+            Action::ToggleSidebar,
+            Action::ToggleInspector,
+            Action::ShowItems,
+            Action::ShowQueries,
+            Action::ShowHistory,
+        ]);
+        if connected {
+            actions.push(Action::Disconnect);
+        }
+        actions
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        if let Some(focus) = self.palette_return.take() {
+            window.focus(&focus);
+        }
+        cx.notify();
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::OpenTable(table) => self.visit(table, cx),
+            Command::OpenSaved(id) => self.open_saved(id, window, cx),
+            Command::Run(action) => self.run_action(action, window, cx),
+        }
+    }
+
+    fn run_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::NewQuery => self.open_query(None, window, cx),
+            Action::CloseTab => {
+                self.tabs.close_active();
+                self.tabs_changed(cx);
+            }
+            Action::ToggleSidebar => self.toggle_sidebar(cx),
+            Action::ToggleInspector => self.toggle_inspector(cx),
+            Action::ShowFilters => self.show_filters(window, cx),
+            Action::GoBack => self.go_back(cx),
+            Action::GoForward => self.go_forward(cx),
+            Action::RunCurrent | Action::RunAll | Action::SaveQuery => {
+                if let Some(query) = self.active_query().cloned() {
+                    query.update(cx, |query, cx| match action {
+                        Action::SaveQuery => query.save(window, cx),
+                        _ => query.run(action == Action::RunAll, cx),
+                    });
+                }
+            }
+            Action::ShowItems => self.show_sidebar_tab(SidebarTab::Items, cx),
+            Action::ShowQueries => self.show_sidebar_tab(SidebarTab::Queries, cx),
+            Action::ShowHistory => self.show_sidebar_tab(SidebarTab::History, cx),
+            Action::Disconnect => self.connections.update(cx, |form, cx| form.disconnect(cx)),
+        }
+    }
+
+    fn show_sidebar_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        self.sidebar_open = true;
+        self.sidebar_tab = tab;
+        self.save_layout(cx);
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         self.save_layout(cx);
@@ -759,6 +918,16 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.0))
                     .child(self.environment_bar(theme, cx)),
+            )
+            .child(
+                IconButton::new("open-palette", IconKind::MagnifyingGlass, "Open anything")
+                    .shortcut(shortcut("⌘P", "Ctrl+P"))
+                    .active(self.palette.is_some())
+                    .on_click(
+                        cx.listener(|workspace, _, window, cx| {
+                            workspace.toggle_palette(window, cx)
+                        }),
+                    ),
             )
             .when(connected, |toolbar| {
                 toolbar.child(
@@ -1223,12 +1392,46 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The palette over the window, near the top; a click outside closes it.
+    fn palette_overlay(
+        &self,
+        palette: Entity<CommandPalette>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .pt(px(72.0))
+            .occlude()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|workspace, _, window, cx| workspace.close_palette(window, cx)),
+            )
+            .child(
+                div()
+                    .h_auto()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(palette),
+            )
+    }
+}
+
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Focus that went nowhere (a click on a tab, a closed overlay, a
+        // removed view) comes back here, so the shortcuts keep working.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
+        }
         // Tab moves focus even when nothing is focused yet.
         let root = div()
             .size_full()
+            .relative()
             .key_context(CONTEXT)
+            .track_focus(&self.focus)
             .on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev());
 
@@ -1265,6 +1468,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
                 workspace.show_filters(window, cx)
             }))
+            .on_action(cx.listener(|workspace, _: &OpenPalette, window, cx| {
+                workspace.toggle_palette(window, cx)
+            }))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)
             }))
@@ -1282,5 +1488,8 @@ impl Render for Workspace {
                     .child(main)
                     .when(self.inspector_open, |row| row.child(self.inspector(cx))),
             )
+            .when_some(self.palette.as_ref(), |root, (palette, _)| {
+                root.child(self.palette_overlay(palette.clone(), cx))
+            })
     }
 }

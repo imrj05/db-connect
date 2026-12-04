@@ -294,6 +294,11 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   icon + name + context and, for actions, its shortcut right-aligned in `text_muted`
   (TablePlus prints it in uppercase orange; ours stays neutral so orange keeps meaning
   staging); `↑↓` moves, `Enter` opens, `Esc` closes. About 560px wide, rows about 34px.
+  Built 2026-12-04 (`src/ui/palette/`): 72px from the top, 10 rows before it
+  scrolls, group headers 11px `text_subtle`, table names and context in mono,
+  matched letters bold, a footer of key hints; ↑↓ wrap; a click outside or `⌘P`
+  closes it and focus returns where it was. Only actions that apply now are listed.
+  A magnifying glass in the toolbar opens it, so it isn't keyboard-only.
 
 ## 10. States and feedback
 
@@ -387,11 +392,11 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 
 **Component gaps** — `SearchField`, `Select`, `Checkbox`,
 `SegmentedControl` (the grid footer's is static), `Badge`, `Modal`, `Sheet`,
-`CommandPalette`, the welcome window, and panel resizing.
+the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
 virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → ~~completion~~ → overlays
-(confirm, palette, export).
+(confirm, ~~palette~~, export).
 
 ## 15. SQL editor and completion
 

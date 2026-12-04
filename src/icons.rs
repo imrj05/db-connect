@@ -26,6 +26,12 @@ pub enum IconKind {
     Plus,
     TableCells,
     XMark,
+    /// The command palette.
+    MagnifyingGlass,
+    /// A saved query.
+    CodeBracket,
+    /// An action, in the command palette.
+    Bolt,
     /// A window outline with its left column marked; toggles the sidebar.
     PanelLeft,
     /// A window outline with its right column marked; toggles the inspector.
@@ -45,7 +51,7 @@ pub enum IconTone {
     OnAccent,
 }
 
-const ALL: [IconKind; 12] = [
+const ALL: [IconKind; 15] = [
     IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
@@ -56,6 +62,9 @@ const ALL: [IconKind; 12] = [
     IconKind::Plus,
     IconKind::TableCells,
     IconKind::XMark,
+    IconKind::MagnifyingGlass,
+    IconKind::CodeBracket,
+    IconKind::Bolt,
     IconKind::PanelLeft,
     IconKind::PanelRight,
 ];
@@ -78,6 +87,9 @@ impl IconKind {
             Self::Plus => "plus",
             Self::TableCells => "table-cells",
             Self::XMark => "x-mark",
+            Self::MagnifyingGlass => "magnifying-glass",
+            Self::CodeBracket => "code-bracket",
+            Self::Bolt => "bolt",
             Self::PanelLeft => "panel-left",
             Self::PanelRight => "panel-right",
         }
@@ -99,6 +111,9 @@ impl IconKind {
             Self::Plus => outline(icon_name::Plus),
             Self::TableCells => outline(icon_name::TableCells),
             Self::XMark => outline(icon_name::XMark),
+            Self::MagnifyingGlass => outline(icon_name::MagnifyingGlass),
+            Self::CodeBracket => outline(icon_name::CodeBracket),
+            Self::Bolt => outline(icon_name::Bolt),
             // Heroicons has no panel toggle. These are drawn on its grid
             // (24 viewBox, 1.5 stroke, round joins) so they sit with the rest.
             Self::PanelLeft => panel("M9 4.5v15"),

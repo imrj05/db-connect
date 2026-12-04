@@ -5,6 +5,7 @@ mod gallery;
 mod grid;
 mod history;
 mod inspector;
+mod palette;
 mod query;
 mod query_history;
 mod saved_list;

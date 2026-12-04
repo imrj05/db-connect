@@ -86,6 +86,14 @@ impl SavedList {
         self.store.get(id)
     }
 
+    /// The saved queries the list shows, in its order.
+    pub fn in_scope(&self) -> Vec<&SavedQuery> {
+        self.visible
+            .iter()
+            .filter_map(|&id| self.store.get(id))
+            .collect()
+    }
+
     /// Shows the queries saved for `server` / `database`.
     pub fn set_scope(&mut self, scope: Option<(String, String)>, cx: &mut Context<Self>) {
         if self.scope != scope {

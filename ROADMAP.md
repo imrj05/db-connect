@@ -32,7 +32,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 189 passed (188 unit + 1 offline integration), 9 ignored integration tests
+`cargo test` 198 passed (197 unit + 1 offline integration), 9 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -163,9 +163,9 @@ by keyword matching; query errors stay visible and do not crash the app.
 ## Phase 4 — Daily-use features
 
 - [ ] Save connection profiles securely (OS credential store).
-- [ ] Add multiple tabs.
-- [ ] Add a command palette and keyboard shortcuts.
-- [ ] Add SQL highlighting and autocomplete.
+- [x] Add multiple tabs.
+- [x] Add a command palette and keyboard shortcuts.
+- [x] Add SQL highlighting and autocomplete.
 - [x] Save query history and drafts.
 - [x] Restore the workspace safely.
 
@@ -192,7 +192,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 188 tests: window placement (back where it was, unplugged display, the display holding most of it, too big, hanging off an edge), workspace state (reopen, removal, unreadable file, defaults), sidebar tab keys, saved queries (reopen, unique ids after removal, per-database lists by name, update / rename / remove, suggested names), saved-list rows, schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 197 tests: palette fuzzy matching (order, case, word starts, byte offsets, whole names first) and grouping (empty query, schema-qualified tables, per-group caps, best match highlighted), window placement (back where it was, unplugged display, the display holding most of it, too big, hanging off an edge), workspace state (reopen, removal, unreadable file, defaults), sidebar tab keys, saved queries (reopen, unique ids after removal, per-database lists by name, update / rename / remove, suggested names), saved-list rows, schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -286,6 +286,26 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Command palette. ⌘P, or the magnifying glass in the toolbar,
+  opens "Open anything": one field over the connected database's tables, its saved
+  queries, and the actions that make sense right now (run and save only in a query
+  tab, filters only on a table, back / forward only with history, Disconnect only
+  when connected). Typing matches fuzzily — letters in order, word starts and runs
+  first, a whole name first of all; `sales ord` finds `sales.orders` — with matched
+  letters in bold. Results are grouped tables, saved queries, actions, each capped;
+  actions show their shortcut. ↑↓ move (wrapping), Enter or a click chooses, Esc, ⌘P
+  or a click outside closes and gives focus back. While the catalog is still
+  loading, the Tables group says so. Also ticked off multiple tabs and SQL
+  highlighting / autocomplete, built earlier. The highlight starts on the best
+  match anywhere, so `run` then Enter runs the statement rather than opening a
+  table that happens to contain r, u, n.
+  Fixed on the way: with nothing focused (just launched, after clicking a tab, after
+  closing the palette) no workspace shortcut worked — ⌘P, ⌘T, ⌘W, ⌥⌘S… — because
+  GPUI finds bindings along the path from the focused element. The workspace now
+  has its own focus, taken whenever nothing else holds it. 9 unit tests; driven in
+  the app (⌘P with nothing focused and from the editor, matching, Enter on a table
+  and on Run, Esc returning focus, ⌘T).
 
 - **2026-12-04** — Workspace restore. The window opens where and at the size it was
   left (or maximized), but only if most of it still lands on a connected display;

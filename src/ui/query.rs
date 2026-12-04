@@ -228,7 +228,7 @@ impl QueryView {
     }
 
     /// ⌘S: updates the saved query, or asks for a name the first time.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.name_field.is_some() {
             self.confirm_name(window, cx);
             return;
@@ -387,7 +387,7 @@ impl QueryView {
         }
     }
 
-    fn run(&mut self, all: bool, cx: &mut Context<Self>) {
+    pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let pieces = pieces_to_run(editor.text(), editor.selected_range(), editor.cursor(), all);
         if pieces.is_empty() {
