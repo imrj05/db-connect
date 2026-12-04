@@ -17,12 +17,14 @@ use super::explorer::OpenTable;
 use super::grid::TableView;
 use super::history::History;
 use super::inspector::Inspector;
-use super::query::QueryView;
+use super::query::{QueryRan, QueryView};
+use super::query_history::{OpenQuery, QueryHistory};
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
 use crate::db;
 use crate::icons::IconKind;
+use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::sql::Catalog;
 use crate::theme::Theme;
 
@@ -60,6 +62,13 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Which runs the History tab lists: the connected server and database's.
+fn history_scope(connections: &ConnectionForm) -> Option<(String, String)> {
+    connections
+        .target()
+        .map(|target| (target.server(), target.database.clone()))
+}
+
 /// Picks this platform's keystroke, or how a shortcut is written in a tooltip.
 fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
@@ -82,8 +91,11 @@ pub struct Workspace {
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
     grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
-    /// One view per open query tab, by query number.
-    queries: HashMap<usize, (Entity<QueryView>, Subscription)>,
+    /// One view per open query tab, by query number, with the subscriptions
+    /// that redraw the footer and record its runs.
+    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 2])>,
+    /// The sidebar's History tab, which owns the history on disk.
+    query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
     next_query: usize,
     /// Tables and columns for completion, loaded once per connection. Empty
@@ -96,7 +108,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = cx.new(|cx| ConnectionForm::new(cx));
 
         #[cfg(debug_assertions)]
@@ -107,6 +119,9 @@ impl Workspace {
         let _ = explorer.update(cx, |explorer, cx| explorer.refresh(cx));
 
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
+        let query_history = cx.new(|cx| QueryHistory::new(QueryLog::open_default(), cx));
+        let scope = history_scope(connections.read(cx));
+        query_history.update(cx, |history, cx| history.set_scope(scope, cx));
 
         let _subscriptions = vec![
             // The field list filters as you type.
@@ -114,8 +129,19 @@ impl Workspace {
             cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
                 workspace.visit(table.clone(), cx);
             }),
+            cx.subscribe_in(
+                &query_history,
+                window,
+                |workspace, _, OpenQuery(sql), window, cx| {
+                    workspace.open_query(Some(sql.clone()), window, cx)
+                },
+            ),
             // Tabs belong to the connection: they close when it does.
             cx.observe(&connections, |workspace, connections, cx| {
+                let scope = history_scope(connections.read(cx));
+                workspace
+                    .query_history
+                    .update(cx, |history, cx| history.set_scope(scope, cx));
                 if connections.read(cx).target().is_none() {
                     workspace.tabs.clear();
                     workspace.history.clear();
@@ -146,6 +172,7 @@ impl Workspace {
             next_query: 1,
             catalog: Rc::new(Catalog::new()),
             catalog_load: None,
+            query_history,
             field_search,
             _subscriptions,
         }
@@ -209,19 +236,47 @@ impl Workspace {
         }));
     }
 
-    /// ⌘T: opens a new SQL query tab and puts the caret in its editor.
-    fn new_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘T: opens a new SQL query tab, with `sql` from the history if given,
+    /// and puts the caret in its editor.
+    fn open_query(&mut self, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.connections.read(cx).connection().cloned() else {
             return;
         };
         let number = self.next_query;
         self.next_query += 1;
-        let query = cx.new(|cx| QueryView::new(connection, self.catalog.clone(), cx));
+        let query = cx.new(|cx| {
+            let mut query = QueryView::new(connection, self.catalog.clone(), cx);
+            if let Some(sql) = sql {
+                query.set_text(sql, cx);
+            }
+            query
+        });
         let observing = cx.observe(&query, |_, _, cx| cx.notify());
+        let recording = cx.subscribe(&query, |workspace, _, ran: &QueryRan, cx| {
+            workspace.record_run(ran, cx);
+        });
         query.read(cx).focus_editor(window, cx);
-        self.queries.insert(number, (query, observing));
+        self.queries.insert(number, (query, [observing, recording]));
         self.tabs.open(Tab::Query(number));
         self.tabs_changed(cx);
+    }
+
+    /// Adds a finished run to the history, with the connection it ran on.
+    fn record_run(&mut self, ran: &QueryRan, cx: &mut Context<Self>) {
+        let Some(target) = self.connections.read(cx).target() else {
+            return;
+        };
+        let record = QueryRecord {
+            sql: ran.sql.clone(),
+            server: target.server(),
+            database: target.database.clone(),
+            ran_at: now(),
+            elapsed_ms: ran.elapsed_ms,
+            rows: ran.rows,
+            error: ran.error.clone(),
+        };
+        self.query_history
+            .update(cx, |history, cx| history.record(record, cx));
     }
 
     /// Keeps the tree's highlight on the table in front, and drops the views
@@ -525,7 +580,7 @@ impl Workspace {
                         IconButton::new("new-query", IconKind::Plus, "New SQL query")
                             .shortcut(shortcut("⌘T", "Ctrl+T"))
                             .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.new_query(window, cx)
+                                workspace.open_query(None, window, cx)
                             })),
                     ),
                 )
@@ -713,10 +768,7 @@ impl Workspace {
                 .description("Saving queries comes with Phase 4.")
                 .on_sidebar()
                 .into_any_element(),
-            SidebarTab::History => EmptyState::new("No history yet")
-                .description("Queries you run will be listed here.")
-                .on_sidebar()
-                .into_any_element(),
+            SidebarTab::History => self.query_history.clone().into_any_element(),
         };
 
         let target = self.connections.read(cx).target();
@@ -793,9 +845,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
                 workspace.show_filters(window, cx)
             }))
-            .on_action(
-                cx.listener(|workspace, _: &NewQuery, window, cx| workspace.new_query(window, cx)),
-            )
+            .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
+                workspace.open_query(None, window, cx)
+            }))
             .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
                 workspace.tabs.close_active();
                 workspace.tabs_changed(cx);

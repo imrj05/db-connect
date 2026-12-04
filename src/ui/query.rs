@@ -6,8 +6,8 @@
 //! `db/query.rs`), so the database refuses writes.
 
 use gpui::{
-    actions, div, prelude::*, px, relative, App, Context, Entity, Focusable, FontWeight,
-    KeyBinding, SharedString, Subscription, Task, Window,
+    actions, div, prelude::*, px, relative, App, Context, Entity, EventEmitter, Focusable,
+    FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
 };
 
 use std::rc::Rc;
@@ -84,6 +84,25 @@ pub fn outcome_text(rows: Option<(usize, bool)>, statements: usize, elapsed_ms: 
     format!("{what} · {elapsed_ms} ms")
 }
 
+/// A run finished, for the query history. The workspace adds where it ran.
+#[derive(Clone, Debug)]
+pub struct QueryRan {
+    /// The statements that were sent, each ending in `;`.
+    pub sql: String,
+    pub elapsed_ms: u64,
+    pub rows: Option<usize>,
+    pub error: Option<String>,
+}
+
+/// The text a run records: what was sent, one statement after another.
+pub fn sent_text(pieces: &[String]) -> String {
+    pieces
+        .iter()
+        .map(|piece| format!("{};", piece.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 enum Status {
     Idle,
     Running,
@@ -133,6 +152,13 @@ impl QueryView {
         }
     }
 
+    /// Puts `sql` in the editor, for a query re-opened from the history. It
+    /// doesn't run: that still takes ⌘↵.
+    pub fn set_text(&mut self, sql: impl Into<String>, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(sql, cx));
+    }
+
     /// Completes from `catalog` from now on (it loads after the tab opens).
     pub fn set_catalog(&mut self, catalog: Rc<Catalog>, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
@@ -176,10 +202,23 @@ impl QueryView {
         cx.notify();
 
         let connection = self.connection.clone();
+        let sql = sent_text(&pieces);
         self._run = Some(cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
             let result =
                 db::run(async move { connection.run_statements(&pieces, ROW_LIMIT).await }).await;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
             let _ = this.update(cx, |view, cx| {
+                cx.emit(QueryRan {
+                    sql,
+                    elapsed_ms,
+                    rows: result
+                        .as_ref()
+                        .ok()
+                        .and_then(|outcome| outcome.result.as_ref())
+                        .map(|set| set.rows.len()),
+                    error: result.as_ref().err().map(ToString::to_string),
+                });
                 match result {
                     Ok(outcome) => {
                         let rows = outcome
@@ -203,6 +242,8 @@ impl QueryView {
         }));
     }
 }
+
+impl EventEmitter<QueryRan> for QueryView {}
 
 impl Render for QueryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -344,6 +385,12 @@ mod tests {
     #[test]
     fn nothing_to_run_in_blank_text() {
         assert!(pieces_to_run("  -- x\n", 0..0, 2, false).is_empty());
+    }
+
+    #[test]
+    fn the_history_records_what_was_sent() {
+        let pieces = ["select 1".to_string(), "select 2\n".to_string()];
+        assert_eq!(sent_text(&pieces), "select 1;\nselect 2;");
     }
 
     #[test]

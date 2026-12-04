@@ -304,6 +304,11 @@ impl CodeEditor {
         self.edit.text()
     }
 
+    /// Replaces the text, caret at the end, with a fresh undo history.
+    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.edit(cx, |edit| edit.set_text(text));
+    }
+
     /// The caret's byte offset.
     pub fn cursor(&self) -> usize {
         self.edit.cursor()

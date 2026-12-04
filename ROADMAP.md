@@ -28,11 +28,11 @@ the tests, and — where they are user-visible — that inspection.
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
-| SQL queries | editor with completion, run current / all, read-only per statement |
+| SQL queries | editor with completion, run current / all, read-only per statement, history kept on disk |
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 153 passed (152 unit + 1 offline integration), 9 ignored integration tests
+`cargo test` 162 passed (161 unit + 1 offline integration), 9 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -166,7 +166,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [ ] Add multiple tabs.
 - [ ] Add a command palette and keyboard shortcuts.
 - [ ] Add SQL highlighting and autocomplete.
-- [ ] Save query history and drafts.
+- [ ] Save query history and drafts. *History done (2026-12-04); drafts not yet.*
 - [ ] Restore the workspace safely.
 
 ## Phase 5 — Additional engines and advanced features
@@ -192,7 +192,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 152 tests: completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 161 tests: query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -261,6 +261,11 @@ by keyword matching; query errors stay visible and do not crash the app.
   profiles exist, so the bar is neutral and never says local, staging, or production.
 - **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
+- **Query history is plain text on disk.** Every run's SQL is kept in
+  `history.jsonl` in the app's data folder (`~/Library/Application Support/DB
+  Connect` on macOS), unencrypted, like TablePlus. Literals typed into a query
+  (an email, a token in a `where`) are kept with it. Passwords never are. There is
+  a Clear button but no setting to turn recording off yet.
 - **Credential model unproven.** The old app's storage and SSH code must not be
   copied without review.
 
@@ -278,6 +283,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Query history. Every run from a query tab is recorded: the SQL
+  that was sent, the server and database, when, how long, the row count, and the
+  error if it failed. The sidebar's History tab lists the runs on the connected
+  database, newest first, two lines each (`select * from orders;` /
+  `1,000 rows · 12 ms · 5 min ago`, or `Failed · …` in red). Click selects, ↑ ↓
+  move, a double click or Enter opens the SQL in a new query tab without running
+  it, and Clear forgets the lot. Runs are appended as JSON lines to
+  `history.jsonl` in the app's data folder (`DB_CONNECT_DATA_DIR` overrides it);
+  the newest 500 are kept, and a damaged line costs only itself. 9 unit tests.
 
 - **2026-12-04** — Completion popup. Typing a letter, digit, `_`, or `.` in the SQL
   editor opens a list under the word: columns of the tables in the statement, `*`

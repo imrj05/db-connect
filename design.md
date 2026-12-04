@@ -436,6 +436,16 @@ in scope, and `*` only for a qualified table.
 duration, row count, and outcome. The sidebar's History tab lists them newest first;
 Enter re-opens one in a new SQL tab, and nothing re-runs without `⌘↵`.
 
+| Part | Spec |
+|---|---|
+| Scope | runs on the connected server and database only; "Not connected" otherwise |
+| Header | count (`12 queries`, 11px muted) on the left, `Clear` on the right |
+| Row | 44px, 8px side padding, 4px radius; SQL's first non-blank line in mono 12px, then `1,000 rows · 12 ms · 5 min ago` at 11px |
+| Failed run | the second line starts `Failed`, in `danger`: the word carries it, not the colour |
+| Selected | `accent` with `accent_text` while the list has focus, `selection_muted` when it doesn't |
+| Keys | ↑ ↓ move, Enter opens; a double click opens; a click selects and focuses |
+| Storage | one JSON line per run in the app's data folder, newest 500 kept |
+
 **EXPLAIN.** A result from `EXPLAIN (FORMAT JSON)` renders as a plan tree instead of
 text: one row per node with its type, relation, estimated rows, and a bar for its
 share of total cost (actual time too with `ANALYZE`). The slowest node is marked with

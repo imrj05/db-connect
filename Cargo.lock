@@ -1296,7 +1296,10 @@ dependencies = [
  "futures-util",
  "gpui",
  "heroicons",
+ "serde",
+ "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
  "unicode-segmentation",
 ]

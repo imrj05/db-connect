@@ -15,6 +15,7 @@ pub fn run() {
             crate::ui::bind_grid_keys(cx);
             crate::ui::bind_code_editor_keys(cx);
             crate::ui::bind_query_keys(cx);
+            crate::ui::bind_query_history_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -39,7 +40,7 @@ pub fn run() {
                     }),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|cx| Workspace::new(cx)),
+                |window, cx| cx.new(|cx| Workspace::new(window, cx)),
             );
             match result {
                 Ok(_) => cx.activate(true),
