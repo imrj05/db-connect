@@ -739,7 +739,13 @@ impl EntityInputHandler for CodeEditor {
 }
 
 impl Render for CodeEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The popup belongs to typing here: once focus moves on (to a name
+        // field, the grid, another tab), it goes, rather than float over text
+        // that isn't being edited.
+        if self.completion.is_some() && !self.focus.is_focused(window) {
+            self.completion = None;
+        }
         let theme = Theme::default();
 
         macro_rules! on {

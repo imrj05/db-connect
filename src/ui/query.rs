@@ -4,6 +4,10 @@
 //! ⌘↵ runs the selection if there is one, otherwise the statement under the
 //! caret; ⇧⌘↵ runs every statement. Each statement runs read-only (see
 //! `db/query.rs`), so the database refuses writes.
+//!
+//! ⌘S saves the query: the first time it asks for a name in the run bar, after
+//! that it updates the saved SQL. The workspace owns the saved queries; this
+//! view asks with [`SaveRequest`] and is told the result with `set_saved`.
 
 use gpui::{
     actions, div, prelude::*, px, relative, App, Context, Entity, EventEmitter, Focusable,
@@ -12,13 +16,14 @@ use gpui::{
 
 use std::rc::Rc;
 
-use super::components::{Button, CodeEditor};
+use super::components::{Button, Cancelled, CodeEditor, Submitted, TextField};
 use super::grid::{ResultGrid, ROW_LIMIT};
 use crate::db::{self, Connection};
+use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
 use crate::theme::Theme;
 
-actions!(query, [RunCurrent, RunAll]);
+actions!(query, [RunCurrent, RunAll, Save]);
 
 const CONTEXT: &str = "QueryView";
 
@@ -26,6 +31,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-enter", RunCurrent, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-enter", RunAll, Some(CONTEXT)),
+        KeyBinding::new("secondary-s", Save, Some(CONTEXT)),
     ]);
 }
 
@@ -103,6 +109,38 @@ pub fn sent_text(pieces: &[String]) -> String {
         .join("\n")
 }
 
+/// Asks the workspace to change the saved queries for this tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveRequest {
+    /// Save this tab's SQL as a new query called `name`.
+    New { name: String, sql: String },
+    /// Save this tab's SQL over saved query `id`.
+    Update { id: u64, sql: String },
+    /// Rename saved query `id`.
+    Rename { id: u64, name: String },
+}
+
+/// The saved query a tab is linked to, as last saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub id: u64,
+    pub name: String,
+    pub sql: String,
+}
+
+/// What the run bar's name field is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    New,
+    Rename(u64),
+}
+
+struct NameField {
+    field: Entity<TextField>,
+    naming: Naming,
+    _subscriptions: [Subscription; 2],
+}
+
 enum Status {
     Idle,
     Running,
@@ -115,6 +153,9 @@ pub struct QueryView {
     editor: Entity<CodeEditor>,
     results: Entity<ResultGrid>,
     status: Status,
+    saved: Option<Saved>,
+    /// Shown in the run bar while asking for a name.
+    name_field: Option<NameField>,
     /// Starting another run drops this one, so an older result can't land
     /// after a newer one.
     _run: Option<Task<()>>,
@@ -147,6 +188,8 @@ impl QueryView {
             editor,
             results,
             status: Status::Idle,
+            saved: None,
+            name_field: None,
             _run: None,
             _subscriptions,
         }
@@ -164,6 +207,156 @@ impl QueryView {
         self.editor.update(cx, |editor, cx| {
             editor.set_completion_source(completion_source(catalog), cx)
         });
+    }
+
+    /// Links this tab to a saved query, or unlinks it.
+    pub fn set_saved(&mut self, saved: Option<Saved>, cx: &mut Context<Self>) {
+        self.saved = saved;
+        cx.notify();
+    }
+
+    pub fn saved(&self) -> Option<&Saved> {
+        self.saved.as_ref()
+    }
+
+    /// The text differs from what was last saved. Never true for a tab that
+    /// isn't saved: that one is a draft.
+    pub fn is_modified(&self, cx: &App) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| saved.sql != self.text(cx))
+    }
+
+    /// ⌘S: updates the saved query, or asks for a name the first time.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.name_field.is_some() {
+            self.confirm_name(window, cx);
+            return;
+        }
+        let sql = self.text(cx).to_string();
+        match &self.saved {
+            Some(saved) => cx.emit(SaveRequest::Update { id: saved.id, sql }),
+            None => self.ask_name(Naming::New, suggested_name(&sql), window, cx),
+        }
+    }
+
+    fn ask_name(
+        &mut self,
+        naming: Naming,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = cx.new(|cx| TextField::new("Query name", cx).with_text(name));
+        let _subscriptions = [
+            cx.subscribe_in(&field, window, |view, _, _: &Submitted, window, cx| {
+                view.confirm_name(window, cx)
+            }),
+            cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
+                view.close_name_field(window, cx)
+            }),
+        ];
+        window.focus(&field.focus_handle(cx));
+        self.name_field = Some(NameField {
+            field,
+            naming,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    /// Saves or renames with the typed name. A blank name keeps the field open.
+    fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name_field) = &self.name_field else {
+            return;
+        };
+        let name = name_field.field.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let request = match name_field.naming {
+            Naming::New => SaveRequest::New {
+                name,
+                sql: self.text(cx).to_string(),
+            },
+            Naming::Rename(id) => SaveRequest::Rename { id, name },
+        };
+        self.close_name_field(window, cx);
+        cx.emit(request);
+    }
+
+    fn close_name_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name_field = None;
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    /// The save controls at the end of the run bar.
+    fn save_controls(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(name_field) = &self.name_field {
+            let label = match name_field.naming {
+                Naming::New => "Save",
+                Naming::Rename(_) => "Rename",
+            };
+            return div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(240.0)).child(name_field.field.clone()))
+                .child(
+                    Button::new("confirm-name", label)
+                        .primary()
+                        .on_click(cx.listener(|view, _, window, cx| view.confirm_name(window, cx))),
+                )
+                .child(
+                    Button::new("cancel-name", "Cancel").on_click(
+                        cx.listener(|view, _, window, cx| view.close_name_field(window, cx)),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        let save = Button::new("save-query", format!("Save  {}", shortcut("⌘S", "Ctrl+S")))
+            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
+        let Some(saved) = &self.saved else {
+            return save.into_any_element();
+        };
+
+        // The saved name; clicking it renames. "Edited" says what the tab's
+        // dot says, in words.
+        let id = saved.id;
+        let name = saved.name.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(save)
+            .child(
+                div()
+                    .id("rename-query")
+                    .max_w(px(200.0))
+                    .truncate()
+                    .px(px(4.0))
+                    .rounded(px(4.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .hover(move |style| style.bg(theme.hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.ask_name(Naming::Rename(id), name.clone(), window, cx)
+                    }))
+                    .child(saved.name.clone()),
+            )
+            .when(self.is_modified(cx), |controls| {
+                controls.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child("Edited"),
+                )
+            })
+            .into_any_element()
     }
 
     /// The editor's text, for the drafts.
@@ -249,6 +442,7 @@ impl QueryView {
 }
 
 impl EventEmitter<QueryRan> for QueryView {}
+impl EventEmitter<SaveRequest> for QueryView {}
 
 impl Render for QueryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -290,6 +484,8 @@ impl Render for QueryView {
                 .disabled(running)
                 .on_click(cx.listener(|view, _, _, cx| view.run(true, cx))),
             )
+            .child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
+            .child(self.save_controls(theme, cx))
             .child(div().flex_1())
             .children(
                 status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)),
@@ -347,6 +543,7 @@ impl Render for QueryView {
             .key_context(CONTEXT)
             .on_action(cx.listener(|view, _: &RunCurrent, _, cx| view.run(false, cx)))
             .on_action(cx.listener(|view, _: &RunAll, _, cx| view.run(true, cx)))
+            .on_action(cx.listener(|view, _: &Save, window, cx| view.save(window, cx)))
             .child(
                 div()
                     .h(relative(0.4))

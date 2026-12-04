@@ -132,6 +132,11 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Submitted;
 
+/// Emitted when Escape is pressed with no menu open, for a view that shows the
+/// field only while asking for something (a name) to put it away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cancelled;
+
 /// Selected text being dragged, from the field it came from.
 #[derive(Clone)]
 struct DraggedText {
@@ -393,6 +398,7 @@ impl TextField {
         if self.menu.is_some() {
             self.close_menu(cx);
         } else {
+            cx.emit(Cancelled);
             cx.propagate();
         }
     }
@@ -800,6 +806,7 @@ impl TextField {
 }
 
 impl EventEmitter<Submitted> for TextField {}
+impl EventEmitter<Cancelled> for TextField {}
 
 impl Focusable for TextField {
     fn focus_handle(&self, _: &App) -> FocusHandle {

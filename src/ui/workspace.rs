@@ -18,8 +18,9 @@ use super::explorer::OpenTable;
 use super::grid::TableView;
 use super::history::History;
 use super::inspector::Inspector;
-use super::query::{QueryRan, QueryView};
+use super::query::{QueryRan, QueryView, SaveRequest, Saved};
 use super::query_history::{OpenQuery, QueryHistory};
+use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
@@ -27,6 +28,7 @@ use crate::db;
 use crate::drafts::{Draft, Drafts};
 use crate::icons::IconKind;
 use crate::query_log::{now, QueryLog, QueryRecord};
+use crate::saved_queries::SavedQueries;
 use crate::sql::Catalog;
 use crate::theme::Theme;
 
@@ -97,8 +99,10 @@ pub struct Workspace {
     /// shows the same rows and selection without reading them again.
     grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
     /// One view per open query tab, by query number, with the subscriptions
-    /// that redraw the footer and record its runs.
-    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 2])>,
+    /// that redraw the footer, record its runs, and save it.
+    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 3])>,
+    /// The sidebar's Queries tab, which owns the saved queries on disk.
+    saved_list: Entity<SavedList>,
     /// The sidebar's History tab, which owns the history on disk.
     query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
@@ -134,7 +138,9 @@ impl Workspace {
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
         let query_history = cx.new(|cx| QueryHistory::new(QueryLog::open_default(), cx));
         let scope = history_scope(connections.read(cx));
-        query_history.update(cx, |history, cx| history.set_scope(scope, cx));
+        query_history.update(cx, |history, cx| history.set_scope(scope.clone(), cx));
+        let saved_list = cx.new(|cx| SavedList::new(SavedQueries::open_default(), cx));
+        saved_list.update(cx, |list, cx| list.set_scope(scope, cx));
 
         let _subscriptions = vec![
             // The field list filters as you type.
@@ -149,12 +155,23 @@ impl Workspace {
                     workspace.open_query(Some(sql.clone()), window, cx)
                 },
             ),
+            cx.subscribe_in(
+                &saved_list,
+                window,
+                |workspace, _, event: &SavedListEvent, window, cx| match event {
+                    SavedListEvent::Open(id) => workspace.open_saved(*id, window, cx),
+                    SavedListEvent::Deleted(id) => workspace.unlink_saved(*id, cx),
+                },
+            ),
             // Tabs belong to the connection: they close when it does.
             cx.observe(&connections, |workspace, connections, cx| {
                 let scope = history_scope(connections.read(cx));
                 workspace
                     .query_history
                     .update(cx, |history, cx| history.set_scope(scope.clone(), cx));
+                workspace
+                    .saved_list
+                    .update(cx, |list, cx| list.set_scope(scope.clone(), cx));
                 match (&workspace.draft_scope, scope) {
                     // Just connected: bring this database's query tabs back.
                     (None, Some(scope)) => workspace.restore_drafts(scope, cx),
@@ -205,6 +222,7 @@ impl Workspace {
             catalog: Rc::new(Catalog::new()),
             catalog_load: None,
             query_history,
+            saved_list,
             field_search,
             _subscriptions,
         }
@@ -311,8 +329,11 @@ impl Workspace {
         let recording = cx.subscribe(&query, |workspace, _, ran: &QueryRan, cx| {
             workspace.record_run(ran, cx);
         });
+        let saving = cx.subscribe(&query, |workspace, query, request: &SaveRequest, cx| {
+            workspace.save_query(query, request, cx);
+        });
         self.queries
-            .insert(number, (query.clone(), [observing, recording]));
+            .insert(number, (query.clone(), [observing, recording, saving]));
         self.tabs.open(Tab::Query(number));
         Some(query)
     }
@@ -322,8 +343,20 @@ impl Workspace {
     fn restore_drafts(&mut self, scope: (String, String), cx: &mut Context<Self>) {
         let drafts = self.drafts.get(&scope.0, &scope.1).to_vec();
         self.draft_scope = Some(scope);
-        for Draft { number, sql } in drafts {
-            self.add_query(number, Some(sql), cx);
+        for Draft { number, sql, saved } in drafts {
+            let Some(query) = self.add_query(number, Some(sql), cx) else {
+                continue;
+            };
+            // Linked again only if the saved query still exists; its saved
+            // text is the baseline, so edits made before quitting show as such.
+            let saved = saved.and_then(|id| {
+                self.saved_list.read(cx).get(id).map(|saved| Saved {
+                    id,
+                    name: saved.name.clone(),
+                    sql: saved.sql.clone(),
+                })
+            });
+            query.update(cx, |query, cx| query.set_saved(saved, cx));
         }
         self.tabs_changed(cx);
     }
@@ -348,13 +381,134 @@ impl Workspace {
         let mut drafts: Vec<Draft> = self
             .queries
             .iter()
-            .map(|(number, (query, _))| Draft {
-                number: *number,
-                sql: query.read(cx).text(cx).to_string(),
+            .map(|(number, (query, _))| {
+                let query = query.read(cx);
+                Draft {
+                    number: *number,
+                    sql: query.text(cx).to_string(),
+                    saved: query.saved().map(|saved| saved.id),
+                }
             })
             .collect();
         drafts.sort_by_key(|draft| draft.number);
         self.drafts.set(server, database, drafts);
+    }
+
+    /// Carries out a query tab's ⌘S or rename against the saved queries.
+    fn save_query(
+        &mut self,
+        query: Entity<QueryView>,
+        request: &SaveRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let current = query.read(cx).saved().cloned();
+        let saved = match request {
+            SaveRequest::New { name, sql } => self
+                .saved_list
+                .update(cx, |list, cx| list.add(name, sql, cx))
+                .map(|id| Saved {
+                    id,
+                    name: name.clone(),
+                    sql: sql.clone(),
+                }),
+            SaveRequest::Update { id, sql } => {
+                let updated = self
+                    .saved_list
+                    .update(cx, |list, cx| list.update_sql(*id, sql, cx));
+                let name = current.map_or_else(String::new, |saved| saved.name);
+                if updated {
+                    Some(Saved {
+                        id: *id,
+                        name,
+                        sql: sql.clone(),
+                    })
+                } else {
+                    // Deleted from the sidebar meanwhile: save it again.
+                    self.saved_list
+                        .update(cx, |list, cx| list.add(&name, sql, cx))
+                        .map(|id| Saved {
+                            id,
+                            name,
+                            sql: sql.clone(),
+                        })
+                }
+            }
+            SaveRequest::Rename { id, name } => {
+                let renamed = self
+                    .saved_list
+                    .update(cx, |list, cx| list.rename(*id, name, cx));
+                current.map(|saved| Saved {
+                    name: if renamed { name.clone() } else { saved.name },
+                    ..saved
+                })
+            }
+        };
+        if saved.is_some() {
+            query.update(cx, |query, cx| query.set_saved(saved, cx));
+        }
+        self.save_drafts(cx);
+    }
+
+    /// Brings saved query `id` to the front: its tab if one is open,
+    /// otherwise a new tab with its text, not run.
+    fn open_saved(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.queries.iter().find_map(|(number, (query, _))| {
+            (query.read(cx).saved().map(|saved| saved.id) == Some(id))
+                .then_some((*number, query.clone()))
+        });
+        if let Some((number, query)) = open {
+            self.tabs.open(Tab::Query(number));
+            query.read(cx).focus_editor(window, cx);
+            self.tabs_changed(cx);
+            return;
+        }
+
+        let Some(saved) = self.saved_list.read(cx).get(id).map(|saved| Saved {
+            id,
+            name: saved.name.clone(),
+            sql: saved.sql.clone(),
+        }) else {
+            return;
+        };
+        let number = self.next_query;
+        if let Some(query) = self.add_query(number, Some(saved.sql.clone()), cx) {
+            query.update(cx, |query, cx| query.set_saved(Some(saved), cx));
+            query.read(cx).focus_editor(window, cx);
+            self.tabs_changed(cx);
+        }
+    }
+
+    /// A saved query was deleted: tabs showing it keep their text, unsaved.
+    fn unlink_saved(&mut self, id: u64, cx: &mut Context<Self>) {
+        for (query, _) in self.queries.values() {
+            if query.read(cx).saved().map(|saved| saved.id) == Some(id) {
+                query.update(cx, |query, cx| query.set_saved(None, cx));
+            }
+        }
+        self.save_drafts(cx);
+    }
+
+    /// A tab's title: a saved query's name, otherwise its own label.
+    fn tab_label(&self, tab: &Tab, cx: &App) -> String {
+        match tab {
+            Tab::Query(number) => self
+                .queries
+                .get(number)
+                .and_then(|(query, _)| query.read(cx).saved().map(|saved| saved.name.clone()))
+                .unwrap_or_else(|| tab.label()),
+            Tab::Table(_) => tab.label(),
+        }
+    }
+
+    /// The query in `tab` has edits it hasn't saved.
+    fn tab_modified(&self, tab: &Tab, cx: &App) -> bool {
+        match tab {
+            Tab::Query(number) => self
+                .queries
+                .get(number)
+                .is_some_and(|(query, _)| query.read(cx).is_modified(cx)),
+            Tab::Table(_) => false,
+        }
     }
 
     /// Adds a finished run to the history, with the connection it ran on.
@@ -484,7 +638,7 @@ impl Workspace {
                 ];
                 match self.tabs.active() {
                     Some(Tab::Table(table)) => parts.push(table.qualified()),
-                    Some(tab @ Tab::Query(_)) => parts.push(tab.label()),
+                    Some(tab @ Tab::Query(_)) => parts.push(self.tab_label(tab, cx)),
                     None => {}
                 }
                 (theme.env_local, parts.join(" : ").into(), theme.text)
@@ -527,9 +681,9 @@ impl Workspace {
             ],
             (Some(target), Some(tab @ Tab::Query(_))) => vec![
                 (target.database.clone().into(), false),
-                (tab.label().into(), true),
+                (self.tab_label(tab, cx).into(), true),
             ],
-            (None, Some(tab)) => vec![(tab.label().into(), true)],
+            (None, Some(tab)) => vec![(self.tab_label(tab, cx).into(), true)],
             (Some(target), None) => vec![(target.database.clone().into(), true)],
             (None, None) => vec![("Not connected".into(), false)],
         };
@@ -589,6 +743,8 @@ impl Workspace {
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let is_active = active == Some(index);
             let key = tab.key();
+            let label = self.tab_label(tab, cx);
+            let modified = self.tab_modified(tab, cx);
 
             div()
                 .id(ElementId::Name(format!("tab-{key}").into()))
@@ -629,6 +785,17 @@ impl Workspace {
                         }
                     })
                 })
+                // design.md §9: the unsaved dot, amber. The run bar also says
+                // "Edited", so the state isn't colour alone.
+                .when(modified, |tab| {
+                    tab.child(
+                        div()
+                            .size(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(theme.env_staging),
+                    )
+                })
                 .child(
                     div()
                         .max_w(px(180.0))
@@ -640,13 +807,17 @@ impl Workspace {
                         } else {
                             theme.text_muted
                         })
-                        .child(tab.label()),
+                        .child(label.clone()),
                 )
                 .child(
                     IconButton::new(
                         ElementId::Name(format!("close-tab-{key}").into()),
                         IconKind::XMark,
-                        format!("Close {}", tab.label()),
+                        if modified {
+                            format!("Close {label} (edited, not saved)")
+                        } else {
+                            format!("Close {label}")
+                        },
                     )
                     .shortcut(if is_active {
                         shortcut("⌘W", "Ctrl+W")
@@ -862,10 +1033,7 @@ impl Workspace {
     fn sidebar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.sidebar_tab {
             SidebarTab::Items => self.explorer.clone().into_any_element(),
-            SidebarTab::Queries => EmptyState::new("No saved queries")
-                .description("Saving queries comes with Phase 4.")
-                .on_sidebar()
-                .into_any_element(),
+            SidebarTab::Queries => self.saved_list.clone().into_any_element(),
             SidebarTab::History => self.query_history.clone().into_any_element(),
         };
 

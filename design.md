@@ -341,7 +341,7 @@ Proposed map; every action below must also exist as a visible control.
 | `⌘↵` / `⇧⌘↵` | Run the selection or the statement under the caret / run every statement |
 | `⌘[` / `⌘]` | Back / forward through visited tables |
 | `⌥⌘S` / `⌥⌘I` | Show or hide the sidebar / inspector |
-| `⌘S` | Commit pending changes |
+| `⌘S` | Commit pending changes (grid); save the query (query tab) |
 | `⌘Y` | Open the cell viewer |
 
 ## 12. Accessibility requirements
@@ -458,6 +458,18 @@ a restored tab by surprise. Drafts are per server and database; a blank tab isn'
 one; closing a tab discards its draft, the same as closing an unsaved editor
 buffer without a file. Saved queries (the Queries tab) are the place for SQL meant to
 be kept.
+
+**Saved queries.** `⌘S` in a query tab saves it; the first save asks for a name.
+
+| Part | Spec |
+|---|---|
+| Name field | in the run bar after the run buttons, 240px, pre-filled from the SQL's first line (≤40 characters); `Save` and `Cancel` beside it; Enter saves, Esc cancels |
+| Saved tab | titled by the saved name; amber dot when the text differs from what was saved, with `Edited` (11px muted) after the name in the run bar, so the state isn't colour alone |
+| Rename | click the name in the run bar |
+| Queries tab | this server and database's saved queries by name: name (12px medium) over the SQL's first line (11px mono), 44px rows; header with the count, `Open`, `Delete` |
+| Open | double-click, Enter, or `Open`; reuses the tab the query is already open in |
+| Delete | two presses: `Delete`, then `Confirm delete`; an open tab keeps its text, unsaved |
+| Storage | `saved_queries.json` in the app's data folder; drafts remember a tab's saved query |
 
 **EXPLAIN.** A result from `EXPLAIN (FORMAT JSON)` renders as a plan tree instead of
 text: one row per node with its type, relation, estimated rows, and a bar for its

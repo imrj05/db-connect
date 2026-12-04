@@ -24,6 +24,9 @@ pub struct Draft {
     /// The tab's number, so "Query 3" comes back as "Query 3".
     pub number: usize,
     pub sql: String,
+    /// The saved query the tab is linked to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<u64>,
 }
 
 /// Every connection's drafts, and the file they live in.
@@ -107,6 +110,7 @@ mod tests {
         Draft {
             number,
             sql: sql.to_string(),
+            saved: None,
         }
     }
 

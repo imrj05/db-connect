@@ -28,11 +28,11 @@ the tests, and — where they are user-visible — that inspection.
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
-| SQL queries | editor with completion, run current / all, read-only per statement, history and drafts kept on disk |
+| SQL queries | editor with completion, run current / all, read-only per statement, history, drafts and saved queries kept on disk |
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 173 passed (172 unit + 1 offline integration), 9 ignored integration tests
+`cargo test` 179 passed (178 unit + 1 offline integration), 9 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -192,10 +192,10 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 172 tests: schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 178 tests: saved queries (reopen, unique ids after removal, per-database lists by name, update / rename / remove, suggested names), saved-list rows, schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
-| Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
+| Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04) |
 
 - [x] Run the ignored integration tests against a disposable database (2026-12-03),
   including a `trust` server for the passwordless case.
@@ -261,8 +261,9 @@ by keyword matching; query errors stay visible and do not crash the app.
   profiles exist, so the bar is neutral and never says local, staging, or production.
 - **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
-- **Query history and drafts are plain text on disk.** Open query tabs' text is kept
-  in `drafts.json` and every run's SQL in
+- **Query history, drafts and saved queries are plain text on disk.** Open query
+  tabs' text is kept in `drafts.json`, saved queries in `saved_queries.json`, and
+  every run's SQL in
   `history.jsonl` in the app's data folder (`~/Library/Application Support/DB
   Connect` on macOS), unencrypted, like TablePlus. Literals typed into a query
   (an email, a token in a `where`) are kept with it. Passwords never are. There is
@@ -284,6 +285,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Saved queries. ⌘S in a query tab saves it: the first time, a name
+  field opens in the run bar with a name suggested from the first line (Enter saves,
+  Esc cancels); after that ⌘S updates it. A saved tab is titled by its name and, when
+  its text differs from what was saved, shows the amber dot and "Edited" in the run
+  bar. Clicking the name renames it. The sidebar's Queries tab lists the connected
+  database's saved queries by name; double-click, Enter, or Open brings one up (in
+  the tab it's already open in, if any), and Delete asks once more. Deleting leaves
+  an open tab's text as an unsaved query. Drafts remember which saved query a tab
+  was, so a relaunch restores the name and the dot. Saved queries are one
+  `saved_queries.json` in the app's data folder. Also fixed: the completion popup
+  stayed open after focus left the editor. 6 unit tests; driven end to end in the
+  app.
 
 - **2026-12-04** — Fix: completion wrote table names PostgreSQL couldn't find.
   Accepting `orders` inserted the bare name, so on a database whose tables live in
