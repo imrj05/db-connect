@@ -8,10 +8,11 @@
 
 use gpui::{
     actions, div, prelude::*, px, svg, uniform_list, App, ClipboardItem, Context, ElementId,
-    FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window,
+    Entity, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollStrategy, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window,
 };
 
+use super::filters::{ApplyFilters, FilterBar};
 use super::model::{self, Cell};
 use crate::db::{self, Connection, RowSet};
 use crate::icons::{IconKind, IconTone};
@@ -119,12 +120,19 @@ pub struct TableView {
     selected: Option<Cell>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    filters: Entity<FilterBar>,
+    /// Re-reading with new filters: the old rows stay up until the new ones
+    /// arrive, so the grid doesn't flash empty on every Apply.
+    refreshing: bool,
     /// Dropping the view cancels a read still in flight.
     _load: Option<Task<()>>,
+    _apply: Subscription,
 }
 
 impl TableView {
     pub fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
+        let filters = cx.new(|_| FilterBar::new());
+        let _apply = cx.subscribe(&filters, |view, _, _: &ApplyFilters, cx| view.load(cx));
         let mut view = Self {
             table,
             connection,
@@ -132,37 +140,82 @@ impl TableView {
             selected: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            filters,
+            refreshing: false,
             _load: None,
+            _apply,
         };
         view.load(cx);
         view
     }
 
+    /// Reads the rows with the filters last applied. Starting another read
+    /// drops this one's task, so a slow, older answer can never replace a
+    /// newer one.
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.state = State::Loading;
-        self.selected = None;
+        let conditions = self.filters.read(cx).applied().to_vec();
+        let filtered = !conditions.is_empty();
+        if matches!(self.state, State::Ready(_)) {
+            self.refreshing = true;
+        } else {
+            self.state = State::Loading;
+        }
         cx.notify();
 
         let connection = self.connection.clone();
         let schema = self.table.schema.clone();
         let name = self.table.name.clone();
         self._load = Some(cx.spawn(async move |this, cx| {
-            let result =
-                db::run(async move { connection.rows(&schema, &name, ROW_LIMIT).await }).await;
+            let result = db::run(async move {
+                connection
+                    .rows(&schema, &name, &conditions, ROW_LIMIT)
+                    .await
+            })
+            .await;
             let _ = this.update(cx, |view, cx| {
-                view.state = match result {
-                    Ok(set) => State::Ready(Grid::new(set)),
-                    Err(error) => State::Failed(error.to_string()),
-                };
+                view.refreshing = false;
+                match result {
+                    Ok(set) => {
+                        let columns = set.columns.clone();
+                        view.filters.update(cx, |bar, cx| {
+                            bar.set_columns(columns, cx);
+                            bar.set_error(None, cx);
+                        });
+                        view.state = State::Ready(Grid::new(set));
+                        view.selected = None;
+                        view.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                    // A filter the server refused (say, letters for a number)
+                    // is reported on the filter bar; the rows stay as they were.
+                    Err(error) if filtered && matches!(view.state, State::Ready(_)) => {
+                        let message = error.to_string();
+                        view.filters
+                            .update(cx, |bar, cx| bar.set_error(Some(message), cx));
+                    }
+                    Err(error) => view.state = State::Failed(error.to_string()),
+                }
                 cx.notify();
             });
         }));
+    }
+
+    /// ⌘F: opens the filter bar on the selected cell's column, or focuses it.
+    pub fn show_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let column = self.selected.map(|cell| cell.column);
+        self.filters
+            .update(cx, |bar, cx| bar.open(column, window, cx));
+    }
+
+    /// How many filters the shown rows were read with.
+    pub fn filter_count(&self, cx: &App) -> usize {
+        self.filters.read(cx).applied_count()
     }
 
     /// The grid footer's text: row count, limit, and selection.
     pub fn summary(&self) -> SharedString {
         match &self.state {
             State::Loading => "Loading rows…".into(),
+            State::Ready(_) if self.refreshing => "Loading rows…".into(),
             State::Failed(_) => "Could not load rows".into(),
             State::Ready(grid) => {
                 model::summary(grid.set.rows.len(), grid.set.truncated, self.selected).into()
@@ -438,6 +491,8 @@ impl Render for TableView {
 
         let root = div()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(theme.surface)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -478,7 +533,11 @@ impl Render for TableView {
                 .p_4()
                 .text_size(px(13.0))
                 .text_color(theme.text_muted)
-                .child("This table has no rows.")
+                .child(if self.filters.read(cx).applied_count() > 0 {
+                    "No rows match these filters."
+                } else {
+                    "This table has no rows."
+                })
                 .into_any_element()
         } else {
             let mut list = uniform_list(
@@ -509,6 +568,7 @@ impl Render for TableView {
             );
         sideways.style().restrict_scroll_to_axis = Some(true);
 
-        root.child(sideways)
+        root.child(self.filters.clone())
+            .child(div().flex_1().min_h(px(0.0)).child(sideways))
     }
 }

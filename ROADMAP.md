@@ -32,7 +32,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 101 passed (100 unit + 1 offline integration), 6 ignored integration tests
+`cargo test` 112 passed (111 unit + 1 offline integration), 7 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -191,8 +191,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 100 tests: inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
-| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation) — the rows test ran against Homebrew PostgreSQL 16 on 2026-12-04 |
+| Unit | 111 tests: filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input) — the rows and filter tests ran against Homebrew PostgreSQL 16 on 2026-12-04 |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
 
@@ -249,7 +249,7 @@ by keyword matching; query errors stay visible and do not crash the app.
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
 - **No TLS.** Remote servers that require TLS cannot be used.
-- **The grid reads the first 1,000 rows only.** No paging, sorting, or filters yet,
+- **The grid reads the first 1,000 rows only.** No paging or sorting yet,
   Arrow keys scroll rows into view but not columns. The inspector shows one row; it
   does not compare several selected rows (the grid selects one cell at a time).
 - **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
@@ -276,6 +276,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Filter bar. ⌘F or the footer's **Filters** button opens a row
+  above the grid: enable checkbox, column, operator, value, `−`, `+`. Operators are
+  `= ≠ < ≤ > ≥`, contains / doesn't contain / starts with / ends with
+  (case-insensitive), and is / is not NULL; text columns default to contains, others
+  to `=`. Nothing reloads until Apply or Enter, and "Applied" shows once the grid
+  matches the rows. Values are always bound parameters; comparisons cast them to the
+  column's type (`format_type`), so numbers and dates compare by value, and `%`,
+  `_`, `\` match literally. A value the type refuses shows the server's message
+  under the filters and keeps the rows. Removing the last filter clears them. The
+  footer shows `Filters (2)`. 11 unit tests and one live-database test.
 
 - **2026-12-04** — Debug builds pre-fill the connection form with the local test
   database (`db_connect_test`, user and password `db_connect`, the integration tests'

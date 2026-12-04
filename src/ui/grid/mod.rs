@@ -1,5 +1,6 @@
 //! The read-only data grid (design.md §8): one per open table tab.
 
+mod filters;
 mod model;
 mod view;
 

@@ -15,12 +15,15 @@ use crate::theme::Theme;
 /// An icon the app draws.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {
+    Check,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
     CircleStack,
     /// A primary-key column.
     Key,
+    Minus,
+    Plus,
     TableCells,
     XMark,
     /// A window outline with its left column marked; toggles the sidebar.
@@ -38,14 +41,19 @@ pub enum IconTone {
     Muted,
     /// Disabled controls.
     Subtle,
+    /// On the accent colour, such as a checked checkbox.
+    OnAccent,
 }
 
-const ALL: [IconKind; 9] = [
+const ALL: [IconKind; 12] = [
+    IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
     IconKind::ChevronRight,
     IconKind::CircleStack,
     IconKind::Key,
+    IconKind::Minus,
+    IconKind::Plus,
     IconKind::TableCells,
     IconKind::XMark,
     IconKind::PanelLeft,
@@ -60,11 +68,14 @@ impl IconKind {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Check => "check",
             Self::ChevronDown => "chevron-down",
             Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
             Self::CircleStack => "circle-stack",
             Self::Key => "key",
+            Self::Minus => "minus",
+            Self::Plus => "plus",
             Self::TableCells => "table-cells",
             Self::XMark => "x-mark",
             Self::PanelLeft => "panel-left",
@@ -78,11 +89,14 @@ impl IconKind {
 
     fn svg(self) -> String {
         match self {
+            Self::Check => outline(icon_name::Check),
             Self::ChevronDown => outline(icon_name::ChevronDown),
             Self::ChevronLeft => outline(icon_name::ChevronLeft),
             Self::ChevronRight => outline(icon_name::ChevronRight),
             Self::CircleStack => outline(icon_name::CircleStack),
             Self::Key => outline(icon_name::Key),
+            Self::Minus => outline(icon_name::Minus),
+            Self::Plus => outline(icon_name::Plus),
             Self::TableCells => outline(icon_name::TableCells),
             Self::XMark => outline(icon_name::XMark),
             // Heroicons has no panel toggle. These are drawn on its grid
@@ -120,11 +134,12 @@ impl IconTone {
             Self::Primary => "primary",
             Self::Muted => "muted",
             Self::Subtle => "subtle",
+            Self::OnAccent => "on-accent",
         }
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        [Self::Primary, Self::Muted, Self::Subtle]
+        [Self::Primary, Self::Muted, Self::Subtle, Self::OnAccent]
             .into_iter()
             .find(|tone| tone.name() == name)
     }
@@ -134,6 +149,7 @@ impl IconTone {
             Self::Primary => theme.text,
             Self::Muted => theme.text_muted,
             Self::Subtle => theme.text_subtle,
+            Self::OnAccent => theme.accent_text,
         }
     }
 }

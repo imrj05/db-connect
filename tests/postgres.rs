@@ -11,7 +11,9 @@
 
 use std::time::Duration;
 
-use db_connect_gpui::db::{ConfigError, Connection, ConnectionConfig, DbError, TableKind};
+use db_connect_gpui::db::{
+    Condition, ConfigError, Connection, ConnectionConfig, DbError, Operator, TableKind,
+};
 use db_connect_gpui::sql::{complete, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -232,7 +234,7 @@ async fn reads_rows_as_text_and_reports_truncation() {
     }
 
     let set = connection
-        .rows(schema, r#"Odd "Name""#, 10)
+        .rows(schema, r#"Odd "Name""#, &[], 10)
         .await
         .expect("could not read rows");
     let names: Vec<_> = set
@@ -258,11 +260,116 @@ async fn reads_rows_as_text_and_reports_truncation() {
     assert_eq!(row("3")[1], None);
 
     let capped = connection
-        .rows(schema, r#"Odd "Name""#, 2)
+        .rows(schema, r#"Odd "Name""#, &[], 2)
         .await
         .expect("could not read rows");
     assert_eq!(capped.rows.len(), 2);
     assert!(capped.truncated);
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn filters_rows_with_typed_parameters() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_filters";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.items (id int, label text, added date)"),
+        format!(
+            "insert into {schema}.items values
+               (1, 'Apple', '2026-01-05'),
+               (2, '50% off', '2026-02-10'),
+               (10, 'apple pie', null),
+               (11, 'x_y', '2026-03-01')"
+        ),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    let ids = |conditions: Vec<Condition>| {
+        let connection = connection.clone();
+        async move {
+            let set = connection
+                .rows(schema, "items", &conditions, 100)
+                .await
+                .unwrap_or_else(|error| panic!("{conditions:?}: {error}"));
+            let mut ids: Vec<String> = set
+                .rows
+                .into_iter()
+                .map(|row| row[0].clone().unwrap())
+                .collect();
+            ids.sort_by_key(|id| id.parse::<i32>().unwrap());
+            ids
+        }
+    };
+    let condition = |column: &str, operator, value: &str| Condition {
+        column: column.to_string(),
+        operator,
+        value: value.to_string(),
+    };
+
+    // Compared as numbers, not text: "10" > "9" only numerically.
+    assert_eq!(
+        ids(vec![condition("id", Operator::Greater, "9")]).await,
+        ["10", "11"]
+    );
+    // Dates compare as dates.
+    assert_eq!(
+        ids(vec![condition("added", Operator::Less, "2026-02-01")]).await,
+        ["1"]
+    );
+    // Case-insensitive, and % and _ are literal.
+    assert_eq!(
+        ids(vec![condition("label", Operator::Contains, "APPLE")]).await,
+        ["1", "10"]
+    );
+    assert_eq!(
+        ids(vec![condition("label", Operator::Contains, "%")]).await,
+        ["2"]
+    );
+    assert_eq!(
+        ids(vec![condition("label", Operator::Contains, "_")]).await,
+        ["11"]
+    );
+    assert_eq!(
+        ids(vec![condition("added", Operator::IsNull, "")]).await,
+        ["10"]
+    );
+    // Conditions combine with `and`.
+    assert_eq!(
+        ids(vec![
+            condition("label", Operator::StartsWith, "apple"),
+            condition("added", Operator::IsNotNull, ""),
+        ])
+        .await,
+        ["1"]
+    );
+
+    // A value the column's type can't take is the server's error, not a crash.
+    let error = connection
+        .rows(
+            schema,
+            "items",
+            &[condition("id", Operator::Equals, "abc")],
+            100,
+        )
+        .await
+        .expect_err("letters are not an integer");
+    assert!(error.to_string().contains("integer"), "{error}");
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

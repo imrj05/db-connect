@@ -21,7 +21,10 @@ use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery,
 use crate::icons::IconKind;
 use crate::theme::Theme;
 
-actions!(workspace, [ToggleSidebar, ToggleInspector, CloseTab]);
+actions!(
+    workspace,
+    [ToggleSidebar, ToggleInspector, CloseTab, ShowFilters]
+);
 
 const CONTEXT: &str = "Workspace";
 
@@ -36,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-s", ToggleSidebar, Some(CONTEXT)),
         KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
+        KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
     ]);
 }
 
@@ -428,13 +432,14 @@ impl Workspace {
     }
 
     /// design.md §3: view switch on the left, counts on the right.
-    fn grid_footer(&self, theme: Theme, cx: &App) -> impl IntoElement {
-        let summary = self
-            .tabs
-            .active()
-            .and_then(|table| self.grids.get(table))
-            .map(|(grid, _)| grid.read(cx).summary())
-            .unwrap_or_default();
+    fn grid_footer(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let grid = self.active_grid();
+        let summary = grid.map(|grid| grid.read(cx).summary()).unwrap_or_default();
+        let filters = grid.map_or(0, |grid| grid.read(cx).filter_count(cx));
+        let filters_label = match filters {
+            0 => "Filters".to_string(),
+            count => format!("Filters ({count})"),
+        };
 
         let segment = |label: &'static str, active: bool| {
             div()
@@ -477,9 +482,18 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(summary),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(summary),
+                    )
+                    .child(Button::new("grid-filters", filters_label).on_click(
+                        cx.listener(|workspace, _, window, cx| workspace.show_filters(window, cx)),
+                    )),
             )
     }
 
@@ -488,6 +502,12 @@ impl Workspace {
             .active()
             .and_then(|table| self.grids.get(table))
             .map(|(grid, _)| grid)
+    }
+
+    fn show_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(grid) = self.active_grid().cloned() {
+            grid.update(cx, |grid, cx| grid.show_filters(window, cx));
+        }
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -590,6 +610,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|workspace, _: &ToggleInspector, _, cx| workspace.toggle_inspector(cx)),
             )
+            .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
+                workspace.show_filters(window, cx)
+            }))
             .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
                 workspace.tabs.close_active();
                 workspace.tabs_changed(cx);

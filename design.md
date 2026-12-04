@@ -223,7 +223,7 @@ the system stack explicitly; decide before the grid is built.
 | Inspector | tabs + field search + field/value list | empty / row / no match / multiple rows | "No row selected" when empty; values mono, in full with line breaks (cut at 20,000 chars); search matches field names; clicking a field selects its cell. Built 2026-12-04 except multiple rows |
 | Search field | magnifier + input + filter icon | idle / focus / filled | `⌘F` focuses |
 | Tree row | chevron + type icon + name | idle / hover / selected / expanded | 28px; indent 16/level |
-| Filter row | checkbox + column + operator + value + `Applied` + `−` | enabled / disabled / applied / invalid | Invalid value: `danger` text + message |
+| Filter row | checkbox + column + operator + value + `−` `+` + `Applied` / `Apply` | enabled / disabled / applied / invalid | Invalid value: the server's message in `danger` under the rows, rows kept. Built 2026-12-04: every row has `+` (adds below it); one Apply for all rows instead of Apply / Apply All; dropdowns close on a click outside (no Esc yet) |
 | Grid cell | text or NULL | idle / hover / selected / active / dirty / match | See §8 |
 | Sidebar footer | `+ ▾` + schema picker | idle / open | Lives under the sidebar only |
 | Grid footer | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected`; lives under the grid only |
@@ -383,12 +383,12 @@ with a tooltip carrying its name. Sizes match §3; the panels are not resizable 
 (widths, movement, display text, footer wording) and `view.rs` the virtualised view;
 rows come from `Connection::rows` in `src/db/rows.rs`.
 
-**Component gaps** — `SearchField`, `FilterBar`, `Select`, `Checkbox`,
+**Component gaps** — `SearchField`, `Select`, `Checkbox`,
 `SegmentedControl` (the grid footer's is static), `Badge`, `Modal`, `Sheet`,
 `CommandPalette`, the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
-virtualised) → ~~inspector~~ → filter bar → tabs and navigation bar → overlays (SQL,
+virtualised) → ~~inspector~~ → ~~filter bar~~ → tabs and navigation bar → overlays (SQL,
 confirm, palette, export).
 
 ## 15. SQL editor and completion

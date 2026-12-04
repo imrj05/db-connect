@@ -24,6 +24,11 @@ pub struct Column {
     pub name: String,
     /// The internal PostgreSQL type name, such as `int4` or `timestamptz`.
     pub type_name: String,
+    /// The type as SQL would write it, without a length or precision, such as
+    /// `integer`, `character varying`, or `public.mood`. Made by PostgreSQL's
+    /// `format_type`, which quotes and qualifies names as needed, so it can be
+    /// used in a cast.
+    pub sql_type: String,
     pub primary_key: bool,
 }
 
@@ -84,6 +89,7 @@ impl Connection {
         let rows = sqlx::query(
             "select a.attname as name,
                     t.typname as type_name,
+                    format_type(a.atttypid, null) as sql_type,
                     exists (
                         select 1
                         from pg_index i
@@ -112,6 +118,7 @@ impl Connection {
                 Ok(Column {
                     name: row.try_get("name").map_err(DbError::from_sqlx)?,
                     type_name: row.try_get("type_name").map_err(DbError::from_sqlx)?,
+                    sql_type: row.try_get("sql_type").map_err(DbError::from_sqlx)?,
                     primary_key: row.try_get("primary_key").map_err(DbError::from_sqlx)?,
                 })
             })

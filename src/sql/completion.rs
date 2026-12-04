@@ -614,6 +614,7 @@ mod tests {
         Column {
             name: name.to_string(),
             type_name: type_name.to_string(),
+            sql_type: type_name.to_string(),
             primary_key,
         }
     }
