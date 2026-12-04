@@ -545,12 +545,22 @@ async fn loads_the_completion_catalog_in_one_query() {
     for table in tables {
         catalog.insert(table.schema, table.table, table.columns);
     }
+    let search_path = connection
+        .search_path()
+        .await
+        .expect("could not read the search path");
+    assert!(!search_path.contains(&schema.to_string()));
+    catalog.set_search_path(search_path);
     let suggestions = complete(&catalog, "select * from Ord", "select * from Ord".len());
     let table = suggestions
         .iter()
         .find(|s| s.label == "Order Items")
         .expect("the table is suggested");
-    assert_eq!(db_connect_gpui::sql::insert_text(table), "\"Order Items\"");
+    // The test schema isn't on the search path, so the name goes in qualified.
+    assert_eq!(
+        db_connect_gpui::sql::insert_text(table),
+        format!("{schema}.\"Order Items\"")
+    );
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

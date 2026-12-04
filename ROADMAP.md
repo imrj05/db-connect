@@ -32,7 +32,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 169 passed (168 unit + 1 offline integration), 9 ignored integration tests
+`cargo test` 173 passed (172 unit + 1 offline integration), 9 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -192,7 +192,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 168 tests: query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 172 tests: schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -284,6 +284,14 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Fix: completion wrote table names PostgreSQL couldn't find.
+  Accepting `orders` inserted the bare name, so on a database whose tables live in
+  `sales`, `hr`, … rather than `public`, the query failed with `relation "orders"
+  does not exist`. The catalog now loads the connection's search path
+  (`current_schemas(false)`) and a table outside it goes in as `sales.orders`
+  (quoted where needed: `"Big Shop"."Order Items"`). Typing `from sales.` now lists
+  that schema's tables. 4 unit tests; the live catalog test checks the search path.
 
 - **2026-12-04** — Query drafts. Open query tabs keep their text between launches.
   The text is saved half a second after typing stops, when a tab opens or closes, on

@@ -428,6 +428,10 @@ the whole statement, so `select p.` finds `products p` written further down. Wit
 loaded metadata the popup offers only functions and keywords — a partial state, not an
 error.
 
+A table outside the connection's search path is inserted with its schema
+(`sales.orders`), so accepting a suggestion always writes a name PostgreSQL finds;
+`from sales.` lists that schema's tables by name.
+
 Rules the engine already enforces (`src/sql/completion.rs`): 50-suggestion cap,
 case-insensitive prefix ranking, one suggestion per column name when several tables are
 in scope, and `*` only for a qualified table.

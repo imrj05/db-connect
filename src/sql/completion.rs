@@ -31,6 +31,9 @@ pub struct Suggestion {
     /// Type name for columns, schema for tables.
     pub detail: Option<String>,
     pub primary_key: bool,
+    /// The schema to write before a table's name: set when the schema isn't on
+    /// the connection's search path, where the bare name wouldn't be found.
+    pub schema: Option<String>,
 }
 
 /// A table and its columns, as loaded from the database.
@@ -44,6 +47,7 @@ pub struct CatalogEntry {
 #[derive(Default)]
 pub struct Catalog {
     tables: Vec<CatalogEntry>,
+    search_path: Vec<String>,
 }
 
 impl Catalog {
@@ -62,6 +66,14 @@ impl Catalog {
             name: table.into(),
             columns,
         });
+    }
+
+    /// The schemas the connection finds unqualified names in
+    /// (`current_schemas(false)`). Tables elsewhere are inserted as
+    /// `schema.table`. Until it is set, every table is qualified, which is
+    /// always correct, if longer.
+    pub fn set_search_path(&mut self, schemas: Vec<String>) {
+        self.search_path = schemas;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -92,22 +104,35 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Suggestion>
     let mut suggestions = Vec::new();
 
     if let Some(qualifier) = qualifier {
+        let schema_tables: Vec<&CatalogEntry> = catalog
+            .tables
+            .iter()
+            .filter(|entry| entry.schema.eq_ignore_ascii_case(&qualifier))
+            .collect();
         if let Some(entry) = resolve(catalog, &statement, &qualifier) {
             suggestions.push(Suggestion {
                 label: "*".to_string(),
                 kind: SuggestionKind::Wildcard,
                 detail: Some(entry.name.clone()),
                 primary_key: false,
+                schema: None,
             });
             suggestions.extend(entry.columns.iter().map(column_suggestion));
+        } else if in_table_position(&tokens_before, before.len()) {
+            // `from sales.`: the schema is already written, so only the name.
+            suggestions.extend(
+                schema_tables
+                    .into_iter()
+                    .map(|entry| table_suggestion(catalog, entry, false)),
+            );
         }
     } else if in_table_position(&tokens_before, before.len()) {
-        suggestions.extend(catalog.tables.iter().map(|entry| Suggestion {
-            label: entry.name.clone(),
-            kind: SuggestionKind::Table,
-            detail: Some(entry.schema.clone()),
-            primary_key: false,
-        }));
+        suggestions.extend(
+            catalog
+                .tables
+                .iter()
+                .map(|entry| table_suggestion(catalog, entry, true)),
+        );
     } else {
         for entry in tables_in_scope(catalog, &statement) {
             suggestions.extend(entry.columns.iter().map(column_suggestion));
@@ -117,12 +142,14 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Suggestion>
             kind: SuggestionKind::Function,
             detail: None,
             primary_key: false,
+            schema: None,
         }));
         suggestions.extend(KEYWORDS.iter().map(|label| Suggestion {
             label: (*label).to_string(),
             kind: SuggestionKind::Keyword,
             detail: None,
             primary_key: false,
+            schema: None,
         }));
     }
 
@@ -147,16 +174,43 @@ pub fn word_start(text: &str, cursor: usize) -> usize {
 /// lowercase identifier is quoted, so `Order Items` goes in as
 /// `"Order Items"` and still names the right table.
 pub fn insert_text(suggestion: &Suggestion) -> String {
-    let plain = suggestion
-        .label
+    match suggestion.kind {
+        SuggestionKind::Column => identifier(&suggestion.label),
+        SuggestionKind::Table => match &suggestion.schema {
+            Some(schema) => format!("{}.{}", identifier(schema), identifier(&suggestion.label)),
+            None => identifier(&suggestion.label),
+        },
+        _ => suggestion.label.clone(),
+    }
+}
+
+/// A name as written in SQL: bare when it is a plain lowercase identifier,
+/// quoted otherwise.
+fn identifier(name: &str) -> String {
+    let plain = name
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && !suggestion.label.starts_with(|c: char| c.is_ascii_digit());
-    match suggestion.kind {
-        SuggestionKind::Column | SuggestionKind::Table if !plain => {
-            crate::db::quote_ident(&suggestion.label)
-        }
-        _ => suggestion.label.clone(),
+        && !name.starts_with(|c: char| c.is_ascii_digit());
+    if plain {
+        name.to_string()
+    } else {
+        crate::db::quote_ident(name)
+    }
+}
+
+/// A table to suggest. With `qualify`, one outside the search path carries
+/// its schema, so accepting it writes a name PostgreSQL will find.
+fn table_suggestion(catalog: &Catalog, entry: &CatalogEntry, qualify: bool) -> Suggestion {
+    let on_path = catalog
+        .search_path
+        .iter()
+        .any(|schema| schema == &entry.schema);
+    Suggestion {
+        label: entry.name.clone(),
+        kind: SuggestionKind::Table,
+        detail: Some(entry.schema.clone()),
+        primary_key: false,
+        schema: (qualify && !on_path).then(|| entry.schema.clone()),
     }
 }
 
@@ -166,6 +220,7 @@ fn column_suggestion(column: &Column) -> Suggestion {
         kind: SuggestionKind::Column,
         detail: Some(column.type_name.clone()),
         primary_key: column.primary_key,
+        schema: None,
     }
 }
 
@@ -663,6 +718,7 @@ mod tests {
             kind,
             detail: None,
             primary_key: false,
+            schema: None,
         };
         assert_eq!(
             insert_text(&suggestion("created_at", SuggestionKind::Column)),
@@ -754,6 +810,42 @@ mod tests {
         assert_eq!(suggestions[0].label, "products");
         assert_eq!(suggestions[0].kind, SuggestionKind::Table);
         assert_eq!(suggestions[0].detail.as_deref(), Some("sales"));
+    }
+
+    #[test]
+    fn tables_off_the_search_path_go_in_with_their_schema() {
+        let mut catalog = catalog();
+        catalog.set_search_path(vec!["sales".to_string()]);
+        let text = "select * from ";
+        let suggestions = complete(&catalog, text, text.len());
+        assert_eq!(insert_text(find(&suggestions, "products")), "products");
+        assert_eq!(insert_text(find(&suggestions, "employees")), "hr.employees");
+    }
+
+    #[test]
+    fn without_a_search_path_every_table_is_qualified() {
+        assert_eq!(
+            insert_text(find(&at("select * from pro"), "products")),
+            "sales.products"
+        );
+    }
+
+    #[test]
+    fn a_written_schema_lists_its_tables_by_name() {
+        let suggestions = at("select * from hr.");
+        assert_eq!(labels(&suggestions), ["employees"]);
+        assert_eq!(insert_text(&suggestions[0]), "employees");
+        // A word after the dot filters them.
+        assert_eq!(labels(&at("select * from sales.rev")), ["reviews"]);
+    }
+
+    #[test]
+    fn odd_schema_names_are_quoted_too() {
+        let mut catalog = Catalog::new();
+        catalog.insert("Big Shop", "Order Items", Vec::new());
+        let text = "select * from Ord";
+        let suggestions = complete(&catalog, text, text.len());
+        assert_eq!(insert_text(&suggestions[0]), "\"Big Shop\".\"Order Items\"");
     }
 
     #[test]

@@ -251,10 +251,18 @@ impl Workspace {
             return;
         };
         self.catalog_load = Some(cx.spawn(async move |this, cx| {
-            let Ok(tables) = db::run(async move { connection.catalog().await }).await else {
+            let loaded = db::run(async move {
+                let tables = connection.catalog().await?;
+                // Without it every table is inserted qualified, which still works.
+                let search_path = connection.search_path().await.unwrap_or_default();
+                Ok::<_, db::DbError>((tables, search_path))
+            })
+            .await;
+            let Ok((tables, search_path)) = loaded else {
                 return;
             };
             let mut catalog = Catalog::new();
+            catalog.set_search_path(search_path);
             for table in tables {
                 catalog.insert(table.schema, table.table, table.columns);
             }

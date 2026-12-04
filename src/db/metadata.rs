@@ -139,6 +139,16 @@ pub struct TableColumns {
 pub const CATALOG_COLUMN_LIMIT: i64 = 100_000;
 
 impl Connection {
+    /// The schemas an unqualified name is looked up in, in order
+    /// (`current_schemas(false)`: the search path's schemas that exist,
+    /// without the implicit `pg_catalog`).
+    pub async fn search_path(&self) -> Result<Vec<String>, DbError> {
+        sqlx::query_scalar("select unnest(current_schemas(false))::text")
+            .fetch_all(self.pool())
+            .await
+            .map_err(DbError::from_sqlx)
+    }
+
     /// Every user table's and view's columns, in one query, ordered by
     /// schema, table, and column position. System schemas are left out, as in
     /// [`Self::schemas`].
