@@ -5,6 +5,7 @@ edition = "2021"
 description = "A native GPUI shell for DB Connect"
 
 [dependencies]
+futures-util = "0.3"
 gpui = "0.2.2"
 heroicons = { version = "0.4.0", default-features = false }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres"] }

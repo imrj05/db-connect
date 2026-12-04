@@ -1,0 +1,339 @@
+//! A SQL query tab (design.md §3 "Views inside a tab", §15): the editor above,
+//! a run bar, and the last result below.
+//!
+//! ⌘↵ runs the selection if there is one, otherwise the statement under the
+//! caret; ⇧⌘↵ runs every statement. Each statement runs read-only (see
+//! `db/query.rs`), so the database refuses writes.
+
+use gpui::{
+    actions, div, prelude::*, px, relative, App, Context, Entity, Focusable, FontWeight,
+    KeyBinding, SharedString, Subscription, Task, Window,
+};
+
+use super::components::{Button, CodeEditor};
+use super::grid::{ResultGrid, ROW_LIMIT};
+use crate::db::{self, Connection};
+use crate::sql::{statement_at, statements};
+use crate::theme::Theme;
+
+actions!(query, [RunCurrent, RunAll]);
+
+const CONTEXT: &str = "QueryView";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-enter", RunCurrent, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-enter", RunAll, Some(CONTEXT)),
+    ]);
+}
+
+fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+/// The statements a run sends: with `all`, every statement; otherwise the
+/// ones inside a non-empty selection, or the one under the caret.
+pub fn pieces_to_run(
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    all: bool,
+) -> Vec<String> {
+    if all {
+        return statements(text)
+            .into_iter()
+            .map(|range| text[range].to_string())
+            .collect();
+    }
+    if !selection.is_empty() {
+        let selected = &text[selection];
+        return statements(selected)
+            .into_iter()
+            .map(|range| selected[range].to_string())
+            .collect();
+    }
+    statement_at(text, cursor)
+        .map(|range| vec![text[range].to_string()])
+        .unwrap_or_default()
+}
+
+/// The run bar's account of a finished run.
+pub fn outcome_text(rows: Option<(usize, bool)>, statements: usize, elapsed_ms: u128) -> String {
+    let what = match rows {
+        Some((count, true)) => format!("First {} rows", super::grid::thousands(count)),
+        Some((1, false)) => "1 row".to_string(),
+        Some((count, false)) => format!("{} rows", super::grid::thousands(count)),
+        None if statements == 1 => "Statement ran".to_string(),
+        None => format!("{statements} statements ran"),
+    };
+    format!("{what} · {elapsed_ms} ms")
+}
+
+enum Status {
+    Idle,
+    Running,
+    Done(String),
+    Failed(String),
+}
+
+pub struct QueryView {
+    connection: Connection,
+    editor: Entity<CodeEditor>,
+    results: Entity<ResultGrid>,
+    status: Status,
+    /// Starting another run drops this one, so an older result can't land
+    /// after a newer one.
+    _run: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl QueryView {
+    pub fn new(connection: Connection, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            CodeEditor::new(
+                "Write SQL here. ⌘↵ runs the statement under the caret, ⇧⌘↵ runs them all.",
+                cx,
+            )
+        });
+        let results = cx.new(ResultGrid::new);
+        results.update(cx, |grid, cx| {
+            grid.set_empty_text("The statement returned no rows.", cx)
+        });
+        let _subscriptions = vec![
+            // The caret readout and the footer follow these.
+            cx.observe(&editor, |_, _, cx| cx.notify()),
+            cx.observe(&results, |_, _, cx| cx.notify()),
+        ];
+
+        Self {
+            connection,
+            editor,
+            results,
+            status: Status::Idle,
+            _run: None,
+            _subscriptions,
+        }
+    }
+
+    pub fn results(&self) -> &Entity<ResultGrid> {
+        &self.results
+    }
+
+    pub fn focus_editor(&self, window: &mut Window, cx: &App) {
+        window.focus(&self.editor.focus_handle(cx));
+    }
+
+    /// The footer's text.
+    pub fn summary(&self, cx: &App) -> SharedString {
+        match &self.status {
+            Status::Idle => "".into(),
+            Status::Running => "Running…".into(),
+            Status::Failed(_) => "The query failed".into(),
+            Status::Done(text) => self
+                .results
+                .read(cx)
+                .summary()
+                .unwrap_or_else(|| text.clone())
+                .into(),
+        }
+    }
+
+    fn run(&mut self, all: bool, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let pieces = pieces_to_run(editor.text(), editor.selected_range(), editor.cursor(), all);
+        if pieces.is_empty() {
+            self.status = Status::Done("Nothing to run".to_string());
+            cx.notify();
+            return;
+        }
+
+        self.status = Status::Running;
+        cx.notify();
+
+        let connection = self.connection.clone();
+        self._run = Some(cx.spawn(async move |this, cx| {
+            let result =
+                db::run(async move { connection.run_statements(&pieces, ROW_LIMIT).await }).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(outcome) => {
+                        let rows = outcome
+                            .result
+                            .as_ref()
+                            .map(|set| (set.rows.len(), set.truncated));
+                        view.status = Status::Done(outcome_text(
+                            rows,
+                            outcome.statements,
+                            outcome.elapsed.as_millis(),
+                        ));
+                        view.results.update(cx, |grid, cx| match outcome.result {
+                            Some(set) => grid.set_rows(set, cx),
+                            None => grid.clear(cx),
+                        });
+                    }
+                    Err(error) => view.status = Status::Failed(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+}
+
+impl Render for QueryView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::default();
+        let (line, column) = self.editor.read(cx).position();
+        let running = matches!(self.status, Status::Running);
+
+        let status = match &self.status {
+            Status::Idle => None,
+            Status::Running => Some(("Running…".to_string(), theme.text_muted)),
+            Status::Done(text) => Some((text.clone(), theme.text_muted)),
+            Status::Failed(_) => Some(("Failed".to_string(), theme.danger)),
+        };
+
+        let bar = div()
+            .h(px(40.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(8.0))
+            .bg(theme.surface_muted)
+            .border_y_1()
+            .border_color(theme.border)
+            .child(
+                Button::new(
+                    "run-current",
+                    format!("Run current  {}", shortcut("⌘↵", "Ctrl+Enter")),
+                )
+                .primary()
+                .disabled(running)
+                .on_click(cx.listener(|view, _, _, cx| view.run(false, cx))),
+            )
+            .child(
+                Button::new(
+                    "run-all",
+                    format!("Run all  {}", shortcut("⇧⌘↵", "Ctrl+Shift+Enter")),
+                )
+                .disabled(running)
+                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx))),
+            )
+            .child(div().flex_1())
+            .children(
+                status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)),
+            )
+            // design.md §15: the caret readout, 11px muted.
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(format!("line {line}, column {column}")),
+            );
+
+        let results = match &self.status {
+            Status::Failed(error) => div()
+                .size_full()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.danger)
+                        .child("The query failed"),
+                )
+                .child(
+                    div()
+                        .font_family("Menlo")
+                        .text_size(px(12.0))
+                        .text_color(theme.text)
+                        .child(error.clone()),
+                )
+                .into_any_element(),
+            _ if self.results.read(cx).has_rows() => self.results.clone().into_any_element(),
+            _ => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child(match &self.status {
+                    Status::Running => "Running…",
+                    Status::Done(_) => "The statement returned no rows.",
+                    _ => "Run a statement to see its rows here.",
+                })
+                .into_any_element(),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|view, _: &RunCurrent, _, cx| view.run(false, cx)))
+            .on_action(cx.listener(|view, _: &RunAll, _, cx| view.run(true, cx)))
+            .child(
+                div()
+                    .h(relative(0.4))
+                    .min_h(px(120.0))
+                    .flex_shrink_0()
+                    .child(self.editor.clone()),
+            )
+            .child(bar)
+            .child(div().flex_1().min_h(px(0.0)).child(results))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "select 1;\nselect 2;\nselect 3";
+
+    #[test]
+    fn run_current_takes_the_statement_under_the_caret() {
+        assert_eq!(pieces_to_run(TEXT, 12..12, 12, false), ["select 2"]);
+    }
+
+    #[test]
+    fn run_current_with_a_selection_runs_what_is_selected() {
+        let start = TEXT.find("select 2").unwrap();
+        assert_eq!(
+            pieces_to_run(TEXT, start..TEXT.len(), 0, false),
+            ["select 2", "select 3"]
+        );
+    }
+
+    #[test]
+    fn run_all_takes_every_statement() {
+        assert_eq!(
+            pieces_to_run(TEXT, 0..0, 0, true),
+            ["select 1", "select 2", "select 3"]
+        );
+    }
+
+    #[test]
+    fn nothing_to_run_in_blank_text() {
+        assert!(pieces_to_run("  -- x\n", 0..0, 2, false).is_empty());
+    }
+
+    #[test]
+    fn outcome_text_says_what_happened() {
+        assert_eq!(outcome_text(Some((42, false)), 1, 12), "42 rows · 12 ms");
+        assert_eq!(outcome_text(Some((1, false)), 1, 3), "1 row · 3 ms");
+        assert_eq!(
+            outcome_text(Some((1000, true)), 1, 9),
+            "First 1,000 rows · 9 ms"
+        );
+        assert_eq!(outcome_text(None, 1, 2), "Statement ran · 2 ms");
+        assert_eq!(outcome_text(None, 3, 2), "3 statements ran · 2 ms");
+    }
+}

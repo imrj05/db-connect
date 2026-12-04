@@ -28,11 +28,11 @@ the tests, and — where they are user-visible — that inspection.
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
-| SQL queries | not started |
+| SQL queries | editor, run current / all, read-only per statement; completion popup not wired |
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 119 passed (118 unit + 1 offline integration), 7 ignored integration tests
+`cargo test` 150 passed (149 unit + 1 offline integration), 8 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -143,11 +143,12 @@ behaviour.*
 - [x] SQL completion engine (`src/sql/completion.rs`): scope from the statement, alias
   resolution, `*` for qualified tables, keywords, functions, ranking, string/comment
   suppression.
-- [ ] SQL editor view: multiline input, gutter, syntax colours, caret readout.
+- [x] SQL editor view: multiline input, gutter, syntax colours, caret readout.
 - [ ] Completion popup wired to the engine, keyboard driven.
 - [ ] Load the catalog when a connection opens.
-- [ ] Add SQL input.
-- [ ] Run a query using a restricted database role.
+- [x] Add SQL input (⌘T opens a query tab).
+- [x] Run a query read-only: each statement alone in a `READ ONLY` transaction,
+  rolled back. *A restricted role is still the stronger guarantee for production.*
 - [x] Render column names and results (table browsing; SQL results reuse the grid).
 - [x] Handle empty results and distinguish NULL from an empty string.
 - [x] Limit results and display the limit (1,000 rows; "First 1,000 rows" in the footer).
@@ -191,8 +192,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 118 tests: navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
-| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input) — the rows and filter tests ran against Homebrew PostgreSQL 16 on 2026-12-04 |
+| Unit | 149 tests: SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors) — rows, filter, and query tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
 
@@ -277,6 +278,21 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — SQL editor. ⌘T or the tab strip's `+` opens a query tab: a
+  multi-line editor (line numbers, keyword / string / number / comment colours,
+  `line, column` readout, Tab indents, Enter keeps indentation, word and line
+  movement, undo, input methods) over a run bar and a result grid. ⌘↵ runs the
+  selection or the statement under the caret; ⇧⌘↵ runs them all. Statements are
+  split by a PostgreSQL-aware lexer (strings, quoted names, dollar quotes, nested
+  comments). Each statement runs alone in its own `READ ONLY` transaction with the
+  30s timeout, after the server describes it as one command, so `commit; insert …`
+  can't escape and writes are refused by PostgreSQL, not by keyword matching.
+  Results come back as text through the simple query protocol; the last statement
+  with rows is shown, columns are kept for empty results, and an error names its
+  statement (`Statement 2 of 3: …`). The data grid became `ResultGrid`, shared by
+  table and query tabs, and the inspector works on both. 31 unit tests and one
+  live-database test.
 
 - **2026-12-04** — Navigation history. The navigation bar's back and forward buttons
   (⌘[ and ⌘] on macOS, Alt+Left and Alt+Right elsewhere) move through the tables you

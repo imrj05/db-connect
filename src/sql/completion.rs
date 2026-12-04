@@ -600,7 +600,7 @@ const KEYWORDS: &[&str] = &[
     "with",
 ];
 
-fn is_keyword(text: &str) -> bool {
+pub(crate) fn is_keyword(text: &str) -> bool {
     KEYWORDS
         .iter()
         .any(|keyword| keyword.eq_ignore_ascii_case(text))

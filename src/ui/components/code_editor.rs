@@ -1,0 +1,930 @@
+//! A multi-line SQL editor: line numbers, syntax colours, and the platform's
+//! text input (typing, input methods, the emoji picker), like [`TextField`].
+//!
+//! Editing rules come from [`EditState`], which works on byte offsets and does
+//! not care about lines; line movement lives in `code_lines.rs`. Only the
+//! lines in view are shaped each frame, and those shaped lines place the
+//! caret, the selection, and map clicks back to offsets.
+//!
+//! [`TextField`]: super::TextField
+
+use std::ops::Range;
+
+use gpui::{
+    actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ContentMask, Context,
+    CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
+    Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, Window,
+};
+
+use super::code_lines::{
+    indentation, line_end, line_of, line_range, line_start, line_starts, move_vertically,
+    offset_at_column, position,
+};
+use super::text_edit::EditState;
+use crate::sql::{lex, Token, TokenKind};
+use crate::theme::Theme;
+
+actions!(
+    code_editor,
+    [
+        Backspace,
+        Delete,
+        Left,
+        Right,
+        Up,
+        Down,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        LineStart,
+        LineEnd,
+        SelectToLineStart,
+        SelectToLineEnd,
+        DocumentStart,
+        DocumentEnd,
+        SelectToDocumentStart,
+        SelectToDocumentEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToLineStart,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Undo,
+        Redo,
+        Newline,
+        Indent,
+        ShowCharacterPalette,
+    ]
+);
+
+const CONTEXT: &str = "CodeEditor";
+const MONO: &str = "Menlo";
+const FONT_SIZE: f32 = 13.0;
+const LINE_HEIGHT: f32 = 20.0;
+/// Space between the gutter and the text.
+const TEXT_INSET: f32 = 8.0;
+/// Tab inserts this; SQL is conventionally indented with spaces.
+const INDENT: &str = "  ";
+
+/// Registers the editor's keys. `secondary` is ⌘ on macOS and Ctrl elsewhere.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("left", Left, context),
+        KeyBinding::new("right", Right, context),
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("home", LineStart, context),
+        KeyBinding::new("end", LineEnd, context),
+        KeyBinding::new("shift-home", SelectToLineStart, context),
+        KeyBinding::new("shift-end", SelectToLineEnd, context),
+        KeyBinding::new("secondary-a", SelectAll, context),
+        KeyBinding::new("secondary-c", Copy, context),
+        KeyBinding::new("secondary-x", Cut, context),
+        KeyBinding::new("secondary-v", Paste, context),
+        KeyBinding::new("secondary-z", Undo, context),
+        KeyBinding::new("secondary-shift-z", Redo, context),
+        KeyBinding::new("enter", Newline, context),
+        // Tab indents here. Shift-Tab still moves focus out of the editor.
+        KeyBinding::new("tab", Indent, context),
+    ]);
+
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-left", LineStart, context),
+        KeyBinding::new("cmd-right", LineEnd, context),
+        KeyBinding::new("cmd-shift-left", SelectToLineStart, context),
+        KeyBinding::new("cmd-shift-right", SelectToLineEnd, context),
+        KeyBinding::new("cmd-up", DocumentStart, context),
+        KeyBinding::new("cmd-down", DocumentEnd, context),
+        KeyBinding::new("cmd-shift-up", SelectToDocumentStart, context),
+        KeyBinding::new("cmd-shift-down", SelectToDocumentEnd, context),
+        KeyBinding::new("alt-left", WordLeft, context),
+        KeyBinding::new("alt-right", WordRight, context),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+        KeyBinding::new("alt-shift-right", SelectWordRight, context),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+        KeyBinding::new("alt-delete", DeleteWordRight, context),
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, context),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
+    ]);
+
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-home", DocumentStart, context),
+        KeyBinding::new("ctrl-end", DocumentEnd, context),
+        KeyBinding::new("ctrl-shift-home", SelectToDocumentStart, context),
+        KeyBinding::new("ctrl-shift-end", SelectToDocumentEnd, context),
+        KeyBinding::new("ctrl-left", WordLeft, context),
+        KeyBinding::new("ctrl-right", WordRight, context),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        KeyBinding::new("ctrl-y", Redo, context),
+    ]);
+}
+
+/// The colour a token is drawn in (design.md §15).
+fn token_color(kind: TokenKind, theme: Theme) -> Option<Hsla> {
+    match kind {
+        TokenKind::Keyword | TokenKind::Parameter => Some(theme.accent.into()),
+        TokenKind::String => Some(theme.danger.into()),
+        TokenKind::Number => Some(theme.text_muted.into()),
+        TokenKind::Comment => Some(theme.text_subtle.into()),
+        _ => None,
+    }
+}
+
+/// What the last frame drew, for mapping the pointer back to text.
+struct Layout {
+    bounds: Bounds<Pixels>,
+    /// Window x where column 0 of the text is drawn, before scrolling.
+    text_left: Pixels,
+    char_width: Pixels,
+    /// The shaped lines in view, with their line numbers.
+    lines: Vec<(usize, ShapedLine)>,
+}
+
+pub struct CodeEditor {
+    edit: EditState,
+    focus: FocusHandle,
+    placeholder: SharedString,
+    /// Tokens of `lexed`, the text they were made from.
+    tokens: Vec<Token>,
+    lexed: String,
+    /// The column Up and Down aim for across a run of presses.
+    goal_column: Option<usize>,
+    /// The mouse button is held after pressing in the text.
+    selecting: bool,
+    /// How far the text is scrolled right and down.
+    scroll: Point<Pixels>,
+    /// Bring the caret into view on the next frame (after an edit or a move,
+    /// but not after the wheel scrolled the view away from it).
+    autoscroll: bool,
+    layout: Option<Layout>,
+}
+
+impl CodeEditor {
+    pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            edit: EditState::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            placeholder: placeholder.into(),
+            tokens: Vec::new(),
+            lexed: String::new(),
+            goal_column: None,
+            selecting: false,
+            scroll: Point::default(),
+            autoscroll: true,
+            layout: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        self.edit.text()
+    }
+
+    /// The caret's byte offset.
+    pub fn cursor(&self) -> usize {
+        self.edit.cursor()
+    }
+
+    /// The selected text's byte range; empty when nothing is selected.
+    pub fn selected_range(&self) -> Range<usize> {
+        self.edit.selected_range()
+    }
+
+    /// 1-based line and column of the caret, for the readout.
+    pub fn position(&self) -> (usize, usize) {
+        position(self.edit.text(), self.edit.cursor())
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.lexed != self.edit.text() {
+            self.lexed = self.edit.text().to_string();
+            self.tokens = lex(&self.lexed);
+        }
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    /// Applies a change that isn't an Up/Down move, which forgets the goal
+    /// column.
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditState)) {
+        change(&mut self.edit);
+        self.goal_column = None;
+        self.changed(cx);
+    }
+
+    fn vertical(&mut self, lines: isize, extend: bool, cx: &mut Context<Self>) {
+        let selected = self.edit.selected_range();
+        // Without Shift, a selection collapses towards the direction of travel.
+        let from = match (extend, selected.is_empty(), lines < 0) {
+            (false, false, true) => selected.start,
+            (false, false, false) => selected.end,
+            _ => self.edit.cursor(),
+        };
+        let (offset, goal) = move_vertically(self.edit.text(), from, lines, self.goal_column);
+        if extend {
+            self.edit.select_to(offset);
+        } else {
+            self.edit.move_to(offset);
+        }
+        self.goal_column = Some(goal);
+        self.changed(cx);
+    }
+
+    fn place_caret(&mut self, offset: usize, extend: bool, cx: &mut Context<Self>) {
+        self.edit(cx, |edit| {
+            if extend {
+                edit.select_to(offset)
+            } else {
+                edit.move_to(offset)
+            }
+        });
+    }
+
+    fn line_start_of_cursor(&self) -> usize {
+        line_start(self.edit.text(), self.edit.cursor())
+    }
+
+    fn line_end_of_cursor(&self) -> usize {
+        line_end(self.edit.text(), self.edit.cursor())
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.edit.selected_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_string()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, window, cx);
+        self.edit(cx, EditState::delete_selection);
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            // Windows line endings become plain line breaks.
+            let text = text.replace("\r\n", "\n");
+            self.edit(cx, |edit| edit.paste(&text));
+        }
+    }
+
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        // The new line starts at the current line's indentation.
+        let indent = indentation(self.edit.text(), self.edit.cursor()).to_string();
+        self.edit(cx, |edit| edit.replace(None, &format!("\n{indent}")));
+    }
+
+    fn delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.line_start_of_cursor();
+        self.edit(cx, |edit| {
+            if edit.selected_range().is_empty() {
+                edit.select_to(start);
+            }
+            edit.delete_selection();
+        });
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus);
+        let offset = self.offset_for_position(event.position);
+
+        match event.click_count {
+            2 => {
+                self.selecting = false;
+                self.edit(cx, |edit| edit.select_range(edit.word_range_at(offset)));
+            }
+            count if count >= 3 => {
+                // Triple-click selects the whole line, with its line break.
+                self.selecting = false;
+                let text = self.edit.text();
+                let start = line_start(text, offset);
+                let end = (line_end(text, offset) + 1).min(text.len());
+                self.edit(cx, |edit| edit.select_range(start..end));
+            }
+            _ => {
+                self.selecting = true;
+                self.place_caret(offset, event.modifiers.shift, cx);
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            let offset = self.offset_for_position(event.position);
+            self.place_caret(offset, true, cx);
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
+    }
+
+    fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+        self.scroll.x -= delta.x;
+        self.scroll.y -= delta.y;
+        // The frame clamps the offsets; the caret may now be out of view.
+        self.autoscroll = false;
+        cx.notify();
+    }
+
+    /// The text offset nearest a window position, from the last frame.
+    fn offset_for_position(&self, position: Point<Pixels>) -> usize {
+        let text = self.edit.text();
+        let Some(layout) = &self.layout else {
+            return text.len();
+        };
+        let starts = line_starts(text);
+        let line_height = px(LINE_HEIGHT);
+        let y = position.y - layout.bounds.top() + self.scroll.y;
+        let line = ((y / line_height).floor().max(0.0) as usize).min(starts.len() - 1);
+        let x = (position.x - layout.text_left + self.scroll.x).max(px(0.0));
+
+        let range = line_range(text, &starts, line);
+        match layout.lines.iter().find(|(number, _)| *number == line) {
+            Some((_, shaped)) => range.start + shaped.closest_index_for_x(x).min(range.len()),
+            None => {
+                let column = (x / layout.char_width).round() as usize;
+                offset_at_column(text, &starts, line, column)
+            }
+        }
+    }
+
+    /// Window bounds of `offset`'s caret position, if its line is in view.
+    fn caret_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let layout = self.layout.as_ref()?;
+        let text = self.edit.text();
+        let starts = line_starts(text);
+        let line = line_of(&starts, offset);
+        let (_, shaped) = layout.lines.iter().find(|(number, _)| *number == line)?;
+        let x = shaped.x_for_index(offset - starts[line]);
+        Some(Bounds::new(
+            point(
+                layout.text_left + x - self.scroll.x,
+                layout.bounds.top() + px(LINE_HEIGHT) * line as f32 - self.scroll.y,
+            ),
+            size(px(1.0), px(LINE_HEIGHT)),
+        ))
+    }
+}
+
+impl Focusable for CodeEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EntityInputHandler for CodeEditor {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.edit.range_from_utf16(&range_utf16);
+        actual_range.replace(self.edit.range_to_utf16(&range));
+        Some(self.edit.text()[range].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.edit.range_to_utf16(&self.edit.selected_range()),
+            reversed: self.edit.is_reversed(),
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.edit
+            .marked_range()
+            .map(|range| self.edit.range_to_utf16(&range))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.edit.unmark();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16.map(|range| self.edit.range_from_utf16(&range));
+        self.edit(cx, |edit| edit.replace(range, new_text));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16.map(|range| self.edit.range_from_utf16(&range));
+        let selected = new_selected_range_utf16.map(|range| {
+            let inserted = EditState::new(new_text);
+            inserted.range_from_utf16(&range)
+        });
+        self.edit(cx, |edit| edit.replace_and_mark(range, new_text, selected));
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let range = self.edit.range_from_utf16(&range_utf16);
+        let start = self.caret_bounds(range.start)?;
+        let end = self.caret_bounds(range.end).unwrap_or(start);
+        Some(Bounds::from_corners(
+            start.origin,
+            point(end.right(), start.bottom()),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.layout.as_ref()?;
+        let offset = self.offset_for_position(point);
+        Some(self.edit.offset_to_utf16(offset))
+    }
+}
+
+impl Render for CodeEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::default();
+
+        macro_rules! on {
+            ($div:expr, $action:ty, |$this:ident, $cx:ident| $body:expr) => {
+                $div.on_action(cx.listener(|$this, _: &$action, _, $cx| $body))
+            };
+        }
+
+        let mut root = div()
+            .id("code-editor")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .cursor(CursorStyle::IBeam)
+            .bg(theme.surface)
+            .font_family(MONO)
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
+            .text_color(theme.text)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(|_, _: &ShowCharacterPalette, window, _| {
+                window.show_character_palette()
+            }));
+
+        root = on!(root, Backspace, |this, cx| this
+            .edit(cx, EditState::backspace));
+        root = on!(root, Delete, |this, cx| this.edit(cx, EditState::delete));
+        root = on!(root, Left, |this, cx| this.edit(cx, EditState::move_left));
+        root = on!(root, Right, |this, cx| this.edit(cx, EditState::move_right));
+        root = on!(root, SelectLeft, |this, cx| this
+            .edit(cx, EditState::select_left));
+        root = on!(root, SelectRight, |this, cx| this
+            .edit(cx, EditState::select_right));
+        root = on!(root, Up, |this, cx| this.vertical(-1, false, cx));
+        root = on!(root, Down, |this, cx| this.vertical(1, false, cx));
+        root = on!(root, SelectUp, |this, cx| this.vertical(-1, true, cx));
+        root = on!(root, SelectDown, |this, cx| this.vertical(1, true, cx));
+        root = on!(root, LineStart, |this, cx| {
+            let offset = this.line_start_of_cursor();
+            this.place_caret(offset, false, cx)
+        });
+        root = on!(root, LineEnd, |this, cx| {
+            let offset = this.line_end_of_cursor();
+            this.place_caret(offset, false, cx)
+        });
+        root = on!(root, SelectToLineStart, |this, cx| {
+            let offset = this.line_start_of_cursor();
+            this.place_caret(offset, true, cx)
+        });
+        root = on!(root, SelectToLineEnd, |this, cx| {
+            let offset = this.line_end_of_cursor();
+            this.place_caret(offset, true, cx)
+        });
+        root = on!(root, DocumentStart, |this, cx| this
+            .place_caret(0, false, cx));
+        root = on!(root, SelectToDocumentStart, |this, cx| this
+            .place_caret(0, true, cx));
+        root = on!(root, DocumentEnd, |this, cx| {
+            let end = this.edit.text().len();
+            this.place_caret(end, false, cx)
+        });
+        root = on!(root, SelectToDocumentEnd, |this, cx| {
+            let end = this.edit.text().len();
+            this.place_caret(end, true, cx)
+        });
+        root = on!(root, WordLeft, |this, cx| this
+            .edit(cx, EditState::move_word_left));
+        root = on!(root, WordRight, |this, cx| this
+            .edit(cx, EditState::move_word_right));
+        root = on!(root, SelectWordLeft, |this, cx| this
+            .edit(cx, EditState::select_word_left));
+        root = on!(root, SelectWordRight, |this, cx| this
+            .edit(cx, EditState::select_word_right));
+        root = on!(root, DeleteWordLeft, |this, cx| this
+            .edit(cx, EditState::delete_word_left));
+        root = on!(root, DeleteWordRight, |this, cx| this
+            .edit(cx, EditState::delete_word_right));
+        root = on!(root, SelectAll, |this, cx| this
+            .edit(cx, EditState::select_all));
+        root = on!(root, Undo, |this, cx| this.edit(cx, |edit| {
+            edit.undo();
+        }));
+        root = on!(root, Redo, |this, cx| this.edit(cx, |edit| {
+            edit.redo();
+        }));
+        root = on!(root, Indent, |this, cx| this
+            .edit(cx, |edit| edit.replace(None, INDENT)));
+
+        root.child(EditorElement {
+            editor: cx.entity(),
+        })
+    }
+}
+
+/// Draws the gutter, the visible lines, the selection, and the caret.
+struct EditorElement {
+    editor: Entity<CodeEditor>,
+}
+
+struct Prepaint {
+    gutter_width: Pixels,
+    text_left: Pixels,
+    char_width: Pixels,
+    scroll: Point<Pixels>,
+    /// (line number, shaped text, shaped number, top y)
+    lines: Vec<(usize, ShapedLine, ShapedLine, Pixels)>,
+    selections: Vec<PaintQuad>,
+    caret: Option<PaintQuad>,
+    marked: Option<PaintQuad>,
+    placeholder: Option<ShapedLine>,
+}
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = Theme::default();
+        let editor = self.editor.read(cx);
+        let text = editor.edit.text();
+        let style = window.text_style();
+        let font = style.font();
+        let font_size = px(FONT_SIZE);
+        let line_height = px(LINE_HEIGHT);
+        let text_color = style.color;
+        let shape = |window: &mut Window, content: SharedString, runs: &[TextRun]| {
+            window
+                .text_system()
+                .shape_line(content, font_size, runs, None)
+        };
+        let run = |len: usize, color: Hsla| TextRun {
+            len,
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+
+        let char_width = shape(window, "0".into(), &[run(1, text_color)]).width;
+        let starts = line_starts(text);
+        let digits = starts.len().to_string().len().max(2);
+        let gutter_width = char_width * digits as f32 + px(24.0);
+        let text_left = bounds.left() + gutter_width + px(TEXT_INSET);
+        let view_width = (bounds.size.width - gutter_width - px(TEXT_INSET)).max(px(0.0));
+        let view_height = bounds.size.height;
+
+        // Keep the caret in view after an edit or a move.
+        let cursor = editor.edit.cursor();
+        let caret_line = line_of(&starts, cursor);
+        let caret_column = text[starts[caret_line]..cursor].chars().count();
+        let mut scroll = editor.scroll;
+        if editor.autoscroll {
+            let top = line_height * caret_line as f32;
+            if top < scroll.y {
+                scroll.y = top;
+            } else if top + line_height > scroll.y + view_height {
+                scroll.y = top + line_height - view_height;
+            }
+            let x = char_width * caret_column as f32;
+            if x < scroll.x {
+                scroll.x = x;
+            } else if x + char_width > scroll.x + view_width {
+                scroll.x = x + char_width - view_width;
+            }
+        }
+        let widest = (0..starts.len())
+            .map(|line| text[line_range(text, &starts, line)].chars().count())
+            .max()
+            .unwrap_or(0);
+        let max_x = (char_width * widest as f32 + char_width * 2.0 - view_width).max(px(0.0));
+        // Room for one blank line past the end, so the last line isn't stuck
+        // to the bottom edge.
+        let max_y = (line_height * (starts.len() + 1) as f32 - view_height).max(px(0.0));
+        scroll.x = scroll.x.clamp(px(0.0), max_x);
+        scroll.y = scroll.y.clamp(px(0.0), max_y);
+
+        let first = (scroll.y / line_height).floor() as usize;
+        let last = (((scroll.y + view_height) / line_height).ceil() as usize).min(starts.len() - 1);
+
+        let selected = editor.edit.selected_range();
+        let marked = editor.edit.marked_range();
+        let tokens = &editor.tokens;
+        let mut lines = Vec::new();
+        let mut selections = Vec::new();
+        let mut caret = None;
+        let mut marked_quad = None;
+
+        for line in first..=last {
+            let range = line_range(text, &starts, line);
+            let top = bounds.top() + line_height * line as f32 - scroll.y;
+
+            // Runs: token colours where tokens overlap the line, plain text
+            // between them.
+            let mut runs = Vec::new();
+            let mut at = range.start;
+            let from = tokens.partition_point(|token| token.range.end <= range.start);
+            for token in &tokens[from..] {
+                if token.range.start >= range.end {
+                    break;
+                }
+                let Some(color) = token_color(token.kind, theme) else {
+                    continue;
+                };
+                let start = token.range.start.max(range.start);
+                let end = token.range.end.min(range.end);
+                if start > at {
+                    runs.push(run(start - at, text_color));
+                }
+                runs.push(run(end - start, color));
+                at = end;
+            }
+            if range.end > at {
+                runs.push(run(range.end - at, text_color));
+            }
+            let shaped = shape(window, text[range.clone()].to_string().into(), &runs);
+
+            let x = |offset: usize| text_left - scroll.x + shaped.x_for_index(offset - range.start);
+
+            // The selection on this line; past the line's end it covers the
+            // line break with a little extra width.
+            let start = selected.start.max(range.start);
+            let end = selected.end.min(range.end);
+            let through_break = selected.end > range.end && selected.start <= range.end;
+            if start < end || (through_break && start <= range.end) {
+                let right = x(end)
+                    + if through_break {
+                        char_width / 2.0
+                    } else {
+                        px(0.0)
+                    };
+                selections.push(fill(
+                    Bounds::from_corners(point(x(start), top), point(right, top + line_height)),
+                    theme.text_selection,
+                ));
+            }
+
+            if line == caret_line {
+                caret = Some(fill(
+                    Bounds::new(point(x(cursor), top), size(px(1.5), line_height)),
+                    theme.accent,
+                ));
+            }
+
+            // Text an input method is still composing is underlined.
+            if let Some(marked) = &marked {
+                let start = marked.start.max(range.start);
+                let end = marked.end.min(range.end);
+                if start < end {
+                    marked_quad = Some(fill(
+                        Bounds::from_corners(
+                            point(x(start), top + line_height - px(2.0)),
+                            point(x(end), top + line_height - px(1.0)),
+                        ),
+                        text_color,
+                    ));
+                }
+            }
+
+            let number_color = if line == caret_line {
+                theme.text_muted
+            } else {
+                theme.text_subtle
+            };
+            let label = (line + 1).to_string();
+            let number = shape(
+                window,
+                label.clone().into(),
+                &[run(label.len(), number_color.into())],
+            );
+            lines.push((line, shaped, number, top));
+        }
+
+        let placeholder = text.is_empty().then(|| {
+            let content = editor.placeholder.clone();
+            let len = content.len();
+            shape(window, content, &[run(len, theme.text_subtle.into())])
+        });
+
+        Prepaint {
+            gutter_width,
+            text_left,
+            char_width,
+            scroll,
+            lines,
+            selections,
+            caret,
+            marked: marked_quad,
+            placeholder,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let theme = Theme::default();
+        let focus = self.editor.read(cx).focus.clone();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        let line_height = px(LINE_HEIGHT);
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // Gutter: a muted strip with right-aligned line numbers.
+            window.paint_quad(fill(
+                Bounds::new(
+                    bounds.origin,
+                    size(prepaint.gutter_width, bounds.size.height),
+                ),
+                theme.surface_muted,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(
+                        bounds.left() + prepaint.gutter_width - px(1.0),
+                        bounds.top(),
+                    ),
+                    size(px(1.0), bounds.size.height),
+                ),
+                theme.border_subtle,
+            ));
+            for (_, _, number, top) in &prepaint.lines {
+                let x = bounds.left() + prepaint.gutter_width - px(12.0) - number.width;
+                let _ = number.paint(point(x, *top), line_height, window, cx);
+            }
+
+            // Text, clipped to the area right of the gutter.
+            let text_area = Bounds::from_corners(
+                point(bounds.left() + prepaint.gutter_width, bounds.top()),
+                bounds.bottom_right(),
+            );
+            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                for selection in prepaint.selections.drain(..) {
+                    window.paint_quad(selection);
+                }
+                if let Some(placeholder) = &prepaint.placeholder {
+                    let _ = placeholder.paint(
+                        point(prepaint.text_left, bounds.top()),
+                        line_height,
+                        window,
+                        cx,
+                    );
+                }
+                for (_, shaped, _, top) in &prepaint.lines {
+                    let origin = point(prepaint.text_left - prepaint.scroll.x, *top);
+                    let _ = shaped.paint(origin, line_height, window, cx);
+                }
+                if let Some(marked) = prepaint.marked.take() {
+                    window.paint_quad(marked);
+                }
+                if focus.is_focused(window) {
+                    if let Some(caret) = prepaint.caret.take() {
+                        window.paint_quad(caret);
+                    }
+                }
+            });
+        });
+
+        let lines = prepaint
+            .lines
+            .iter()
+            .map(|(line, shaped, _, _)| (*line, shaped.clone()))
+            .collect();
+        let layout = Layout {
+            bounds,
+            text_left: prepaint.text_left,
+            char_width: prepaint.char_width,
+            lines,
+        };
+        let scroll = prepaint.scroll;
+        self.editor.update(cx, |editor, _| {
+            editor.layout = Some(layout);
+            editor.scroll = scroll;
+            editor.autoscroll = false;
+        });
+    }
+}

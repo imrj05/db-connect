@@ -1,8 +1,8 @@
 //! The main window: toolbar, sidebar, the tabbed content area, and the
 //! inspector (design.md §3).
 //!
-//! Each open table tab owns a [`TableView`]; filters and the inspector's
-//! contents arrive in later phases.
+//! Each open table tab owns a [`TableView`] and each SQL query tab a
+//! [`QueryView`]; both keep their state while another tab is in front.
 
 use std::collections::HashMap;
 
@@ -16,8 +16,9 @@ use super::explorer::OpenTable;
 use super::grid::TableView;
 use super::history::History;
 use super::inspector::Inspector;
+use super::query::QueryView;
 use super::sidebar::{Sidebar, SidebarTab};
-use super::tabs::{OpenTabs, TableRef};
+use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
 use crate::icons::IconKind;
 use crate::theme::Theme;
@@ -30,7 +31,8 @@ actions!(
         CloseTab,
         ShowFilters,
         GoBack,
-        GoForward
+        GoForward,
+        NewQuery
     ]
 );
 
@@ -47,6 +49,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-s", ToggleSidebar, Some(CONTEXT)),
         KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
+        KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
@@ -76,6 +79,10 @@ pub struct Workspace {
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
     grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
+    /// One view per open query tab, by query number.
+    queries: HashMap<usize, (Entity<QueryView>, Subscription)>,
+    /// The number the next new query gets.
+    next_query: usize,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
@@ -123,6 +130,8 @@ impl Workspace {
             tabs: OpenTabs::default(),
             history: History::default(),
             grids: HashMap::new(),
+            queries: HashMap::new(),
+            next_query: 1,
             field_search,
             _subscriptions,
         }
@@ -158,16 +167,34 @@ impl Workspace {
             let observing = cx.observe(&grid, |_, _, cx| cx.notify());
             self.grids.insert(table.clone(), (grid, observing));
         }
-        self.tabs.open(table);
+        self.tabs.open(Tab::Table(table));
         self.tabs_changed(cx);
     }
 
-    /// Keeps the tree's highlight on the tab in front, and drops the grids of
-    /// tabs that closed (which cancels any read still running for them).
+    /// ⌘T: opens a new SQL query tab and puts the caret in its editor.
+    fn new_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.connections.read(cx).connection().cloned() else {
+            return;
+        };
+        let number = self.next_query;
+        self.next_query += 1;
+        let query = cx.new(|cx| QueryView::new(connection, cx));
+        let observing = cx.observe(&query, |_, _, cx| cx.notify());
+        query.read(cx).focus_editor(window, cx);
+        self.queries.insert(number, (query, observing));
+        self.tabs.open(Tab::Query(number));
+        self.tabs_changed(cx);
+    }
+
+    /// Keeps the tree's highlight on the table in front, and drops the views
+    /// of tabs that closed (which cancels any read or run still going).
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
         let tabs = &self.tabs;
-        self.grids.retain(|table, _| tabs.contains(table));
-        let selected = self.tabs.active().cloned();
+        self.grids
+            .retain(|table, _| tabs.contains(&Tab::Table(table.clone())));
+        self.queries
+            .retain(|number, _| tabs.contains(&Tab::Query(*number)));
+        let selected = self.tabs.active().and_then(Tab::as_table).cloned();
         self.explorer
             .update(cx, |explorer, cx| explorer.set_selected(selected, cx));
         cx.notify();
@@ -264,8 +291,10 @@ impl Workspace {
                     target.server(),
                     target.database.clone(),
                 ];
-                if let Some(table) = self.tabs.active() {
-                    parts.push(table.qualified());
+                match self.tabs.active() {
+                    Some(Tab::Table(table)) => parts.push(table.qualified()),
+                    Some(tab @ Tab::Query(_)) => parts.push(tab.label()),
+                    None => {}
                 }
                 (theme.env_local, parts.join(" : ").into(), theme.text)
             }
@@ -301,10 +330,15 @@ impl Workspace {
         let target = self.connections.read(cx).target();
 
         let crumb: Vec<(SharedString, bool)> = match (target, self.tabs.active()) {
-            (_, Some(table)) => vec![
+            (_, Some(Tab::Table(table))) => vec![
                 (table.schema.clone().into(), false),
                 (table.name.clone().into(), true),
             ],
+            (Some(target), Some(tab @ Tab::Query(_))) => vec![
+                (target.database.clone().into(), false),
+                (tab.label().into(), true),
+            ],
+            (None, Some(tab)) => vec![(tab.label().into(), true)],
             (Some(target), None) => vec![(target.database.clone().into(), true)],
             (None, None) => vec![("Not connected".into(), false)],
         };
@@ -361,11 +395,12 @@ impl Workspace {
     fn tab_strip(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.tabs.active_index();
 
-        let tabs = self.tabs.iter().enumerate().map(|(index, table)| {
+        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let is_active = active == Some(index);
+            let key = tab.key();
 
             div()
-                .id(ElementId::Name(format!("tab-{}", table.qualified()).into()))
+                .id(ElementId::Name(format!("tab-{key}").into()))
                 .h_full()
                 .flex_shrink_0()
                 .flex()
@@ -393,8 +428,15 @@ impl Workspace {
                     tab.hover(move |style| style.bg(theme.hover))
                 })
                 .on_click({
-                    let table = table.clone();
-                    cx.listener(move |workspace, _, _, cx| workspace.visit(table.clone(), cx))
+                    let tab = tab.clone();
+                    // A table tab is a visit for back / forward; a query isn't.
+                    cx.listener(move |workspace, _, _, cx| match &tab {
+                        Tab::Table(table) => workspace.visit(table.clone(), cx),
+                        Tab::Query(_) => {
+                            workspace.tabs.open(tab.clone());
+                            workspace.tabs_changed(cx);
+                        }
+                    })
                 })
                 .child(
                     div()
@@ -407,13 +449,13 @@ impl Workspace {
                         } else {
                             theme.text_muted
                         })
-                        .child(table.name.clone()),
+                        .child(tab.label()),
                 )
                 .child(
                     IconButton::new(
-                        ElementId::Name(format!("close-tab-{}", table.qualified()).into()),
+                        ElementId::Name(format!("close-tab-{key}").into()),
                         IconKind::XMark,
-                        format!("Close {}", table.qualified()),
+                        format!("Close {}", tab.label()),
                     )
                     .shortcut(if is_active {
                         shortcut("⌘W", "Ctrl+W")
@@ -439,6 +481,17 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .children(tabs)
+            .when(self.connections.read(cx).target().is_some(), |strip| {
+                strip.child(
+                    div().h_full().flex().items_center().px(px(2.0)).child(
+                        IconButton::new("new-query", IconKind::Plus, "New SQL query")
+                            .shortcut(shortcut("⌘T", "Ctrl+T"))
+                            .on_click(cx.listener(|workspace, _, window, cx| {
+                                workspace.new_query(window, cx)
+                            })),
+                    ),
+                )
+            })
     }
 
     fn content(&self, cx: &App) -> impl IntoElement {
@@ -453,16 +506,25 @@ impl Workspace {
                 .into_any_element();
         }
 
-        if let Some((grid, _)) = self.tabs.active().and_then(|table| self.grids.get(table)) {
-            return div()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(grid.clone())
-                .into_any_element();
+        let view = match self.tabs.active() {
+            Some(Tab::Table(table)) => self
+                .grids
+                .get(table)
+                .map(|(grid, _)| grid.clone().into_any_element()),
+            Some(Tab::Query(number)) => self
+                .queries
+                .get(number)
+                .map(|(query, _)| query.clone().into_any_element()),
+            None => None,
+        };
+        if let Some(view) = view {
+            return div().flex_1().min_h(px(0.0)).child(view).into_any_element();
         }
 
-        let empty = EmptyState::new("No table open")
-            .description("Pick a table under Items to open it here.");
+        let empty = EmptyState::new("No table open").description(format!(
+            "Pick a table under Items, or press {} for a SQL query.",
+            shortcut("⌘T", "Ctrl+T")
+        ));
 
         div()
             .flex_1()
@@ -477,8 +539,28 @@ impl Workspace {
 
     /// design.md §3: view switch on the left, counts on the right.
     fn grid_footer(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(query) = self.active_query() {
+            let summary = query.read(cx).summary(cx);
+            return div()
+                .h(px(32.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .px(px(12.0))
+                .bg(theme.surface_muted)
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(summary)
+                .into_any_element();
+        }
+
         let grid = self.active_grid();
-        let summary = grid.map(|grid| grid.read(cx).summary()).unwrap_or_default();
+        let summary = grid
+            .map(|grid| grid.read(cx).summary(cx))
+            .unwrap_or_default();
         let filters = grid.map_or(0, |grid| grid.read(cx).filter_count(cx));
         let filters_label = match filters {
             0 => "Filters".to_string(),
@@ -539,13 +621,22 @@ impl Workspace {
                         cx.listener(|workspace, _, window, cx| workspace.show_filters(window, cx)),
                     )),
             )
+            .into_any_element()
     }
 
     fn active_grid(&self) -> Option<&Entity<TableView>> {
         self.tabs
             .active()
+            .and_then(Tab::as_table)
             .and_then(|table| self.grids.get(table))
             .map(|(grid, _)| grid)
+    }
+
+    fn active_query(&self) -> Option<&Entity<QueryView>> {
+        match self.tabs.active() {
+            Some(Tab::Query(number)) => self.queries.get(number).map(|(query, _)| query),
+            _ => None,
+        }
     }
 
     fn show_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -555,7 +646,12 @@ impl Workspace {
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let grid = self.active_grid().cloned();
+        // The rows in front: a table's, or a query's results.
+        let grid = match (self.active_grid(), self.active_query()) {
+            (Some(table), _) => Some(table.read(cx).results().clone()),
+            (_, Some(query)) => Some(query.read(cx).results().clone()),
+            _ => None,
+        };
         let details = grid.as_ref().and_then(|grid| grid.read(cx).details());
 
         Inspector::new(
@@ -566,7 +662,7 @@ impl Workspace {
                 // copies it and the arrow keys carry on from there.
                 if let Some(grid) = &grid {
                     grid.update(cx, |grid, cx| grid.select_column(column, cx));
-                    window.focus(grid.read(cx).focus_handle());
+                    window.focus(&grid.read(cx).focus_handle().clone());
                 }
             },
         )
@@ -659,6 +755,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
                 workspace.show_filters(window, cx)
             }))
+            .on_action(
+                cx.listener(|workspace, _: &NewQuery, window, cx| workspace.new_query(window, cx)),
+            )
             .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
                 workspace.tabs.close_active();
                 workspace.tabs_changed(cx);

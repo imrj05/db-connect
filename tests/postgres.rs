@@ -14,7 +14,7 @@ use std::time::Duration;
 use db_connect_gpui::db::{
     Condition, ConfigError, Connection, ConnectionConfig, DbError, Operator, TableKind,
 };
-use db_connect_gpui::sql::{complete, Catalog};
+use db_connect_gpui::sql::{complete, statements, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -370,6 +370,116 @@ async fn filters_rows_with_typed_parameters() {
         .await
         .expect_err("letters are not an integer");
     assert!(error.to_string().contains("integer"), "{error}");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn runs_typed_sql_read_only() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_query";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.notes (id int, body text)"),
+        format!("insert into {schema}.notes values (1, 'a'), (2, null), (3, 'c')"),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    let run = |script: &str| {
+        let pieces: Vec<String> = statements(script)
+            .into_iter()
+            .map(|range| script[range].to_string())
+            .collect();
+        let connection = connection.clone();
+        async move { connection.run_statements(&pieces, 2).await }
+    };
+    let count = || async {
+        let outcome = run(&format!("select count(*) from {schema}.notes"))
+            .await
+            .expect("count");
+        outcome.result.unwrap().rows[0][0].clone().unwrap()
+    };
+
+    // Values come back as text; NULL stays NULL; the limit truncates.
+    let outcome = run(&format!(
+        "select id, body, now()::date as day from {schema}.notes order by id"
+    ))
+    .await
+    .expect("select");
+    let set = outcome.result.expect("rows");
+    let names: Vec<_> = set.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "body", "day"]);
+    assert_eq!(set.columns[0].type_name, "int4");
+    assert_eq!(
+        set.rows,
+        [
+            vec![Some("1".into()), Some("a".into()), set.rows[0][2].clone()],
+            vec![Some("2".into()), None, set.rows[1][2].clone()]
+        ]
+    );
+    assert!(set.truncated);
+
+    // A result with no rows still has its columns.
+    let empty = run(&format!("select id from {schema}.notes where false"))
+        .await
+        .expect("empty select")
+        .result
+        .expect("columns");
+    assert_eq!(empty.columns.len(), 1);
+    assert!(empty.rows.is_empty());
+
+    // Several statements: the last one with rows is shown.
+    let outcome = run("select 1 as a; set search_path = public; select 2 as b")
+        .await
+        .expect("script");
+    assert_eq!(outcome.statements, 3);
+    assert_eq!(outcome.result.unwrap().columns[0].name, "b");
+
+    // Writes are refused by the server.
+    let error = run(&format!("insert into {schema}.notes values (9, 'x')"))
+        .await
+        .expect_err("a write must fail");
+    assert!(error.message.contains("read-only"), "{error}");
+
+    // Ending the transaction first doesn't help: each statement runs alone.
+    let error = run(&format!(
+        "commit; insert into {schema}.notes values (9, 'x')"
+    ))
+    .await
+    .expect_err("a write after commit must fail");
+    assert_eq!(error.statement, 2);
+    assert!(error.message.contains("read-only"), "{error}");
+
+    // Nor does switching read-only off inside the statement's transaction.
+    let error = run(&format!(
+        "set transaction read write; insert into {schema}.notes values (9, 'x')"
+    ))
+    .await
+    .expect_err("still read-only");
+    assert!(error.message.contains("read-only"), "{error}");
+    assert_eq!(count().await, "3");
+
+    // A server error names the statement.
+    let error = run("select 1; selec 2").await.expect_err("syntax error");
+    assert_eq!((error.statement, error.total), (2, 2));
+    assert!(
+        error.to_string().starts_with("Statement 2 of 2:"),
+        "{error}"
+    );
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

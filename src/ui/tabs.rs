@@ -1,4 +1,5 @@
-//! Which tables are open in the tab strip, and which one is in front.
+//! What is open in the tab strip (tables and SQL queries), and which tab is
+//! in front.
 //!
 //! Plain data with no GPUI types, so the rules (one tab per table, which tab
 //! takes over when one closes) are tested without a window.
@@ -24,14 +25,55 @@ impl TableRef {
     }
 }
 
-#[derive(Default)]
-pub struct OpenTabs {
-    tabs: Vec<TableRef>,
+/// What a tab shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Table(TableRef),
+    /// A SQL query, by its number ("Query 2").
+    Query(usize),
+}
+
+impl Tab {
+    pub fn as_table(&self) -> Option<&TableRef> {
+        match self {
+            Self::Table(table) => Some(table),
+            Self::Query(_) => None,
+        }
+    }
+
+    /// The tab's label.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Table(table) => table.name.clone(),
+            Self::Query(number) => format!("Query {number}"),
+        }
+    }
+
+    /// A name unique among tabs, for element ids and tooltips.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Table(table) => table.qualified(),
+            Self::Query(number) => format!("query-{number}"),
+        }
+    }
+}
+
+pub struct OpenTabs<T = Tab> {
+    tabs: Vec<T>,
     active: Option<usize>,
 }
 
-impl OpenTabs {
-    pub fn iter(&self) -> impl Iterator<Item = &TableRef> {
+impl<T> Default for OpenTabs<T> {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: None,
+        }
+    }
+}
+
+impl<T: PartialEq> OpenTabs<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.tabs.iter()
     }
 
@@ -39,12 +81,12 @@ impl OpenTabs {
         self.active
     }
 
-    pub fn active(&self) -> Option<&TableRef> {
+    pub fn active(&self) -> Option<&T> {
         self.active.map(|index| &self.tabs[index])
     }
 
     /// Brings `table` to the front, opening a tab at the end only if it has none.
-    pub fn open(&mut self, table: TableRef) {
+    pub fn open(&mut self, table: T) {
         let index = match self.tabs.iter().position(|tab| *tab == table) {
             Some(index) => index,
             None => {
@@ -86,7 +128,7 @@ impl OpenTabs {
         }
     }
 
-    pub fn contains(&self, table: &TableRef) -> bool {
+    pub fn contains(&self, table: &T) -> bool {
         self.tabs.contains(table)
     }
 
@@ -100,15 +142,15 @@ impl OpenTabs {
 mod tests {
     use super::*;
 
-    fn tabs(names: &[&str]) -> OpenTabs {
-        let mut tabs = OpenTabs::default();
+    fn tabs(names: &[&str]) -> OpenTabs<TableRef> {
+        let mut tabs = OpenTabs::<TableRef>::default();
         for name in names {
             tabs.open(TableRef::new("public", *name));
         }
         tabs
     }
 
-    fn names(tabs: &OpenTabs) -> Vec<&str> {
+    fn names(tabs: &OpenTabs<TableRef>) -> Vec<&str> {
         tabs.iter().map(|tab| tab.name.as_str()).collect()
     }
 
@@ -182,6 +224,33 @@ mod tests {
         tabs.close(5);
 
         assert_eq!(names(&tabs), ["a"]);
+        assert_eq!(tabs.active_index(), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn tables_and_queries_have_distinct_keys_and_labels() {
+        let table = Tab::Table(TableRef::new("public", "users"));
+        let query = Tab::Query(2);
+        assert_eq!(table.label(), "users");
+        assert_eq!(table.key(), "public.users");
+        assert_eq!(query.label(), "Query 2");
+        assert_eq!(query.key(), "query-2");
+        assert!(query.as_table().is_none());
+    }
+
+    #[test]
+    fn a_query_tab_sits_beside_table_tabs() {
+        let mut tabs = OpenTabs::default();
+        tabs.open(Tab::Table(TableRef::new("public", "users")));
+        tabs.open(Tab::Query(1));
+        tabs.open(Tab::Table(TableRef::new("public", "users")));
+
+        assert_eq!(tabs.iter().count(), 2);
         assert_eq!(tabs.active_index(), Some(0));
     }
 }

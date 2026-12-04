@@ -5,11 +5,13 @@
 
 mod metadata;
 mod postgres;
+mod query;
 mod rows;
 mod runtime;
 
 pub use metadata::{Column, Table, TableKind};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError};
+pub use query::{QueryError, QueryOutcome};
 pub use rows::{
     escape_like, quote_ident, select_statement, where_clause, Condition, Operator, RowSet,
     WhereClause, READ_TIMEOUT,

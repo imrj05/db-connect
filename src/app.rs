@@ -13,6 +13,8 @@ pub fn run() {
             crate::ui::bind_text_field_keys(cx);
             crate::ui::bind_workspace_keys(cx);
             crate::ui::bind_grid_keys(cx);
+            crate::ui::bind_code_editor_keys(cx);
+            crate::ui::bind_query_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

@@ -337,7 +337,8 @@ Proposed map; every action below must also exist as a visible control.
 | `⌘C` | Copy cell, or the selection |
 | `Space` | Toggle row selection |
 | `⌘⇧C` | Copy selection as CSV |
-| `⌘T` / `⌘W` | New / close table tab |
+| `⌘T` / `⌘W` | New SQL query tab / close the tab in front |
+| `⌘↵` / `⇧⌘↵` | Run the selection or the statement under the caret / run every statement |
 | `⌘[` / `⌘]` | Back / forward through visited tables |
 | `⌥⌘S` / `⌥⌘I` | Show or hide the sidebar / inspector |
 | `⌘S` | Commit pending changes |
@@ -389,10 +390,17 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 `CommandPalette`, the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
-virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → overlays (SQL,
+virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → overlays (completion,
 confirm, palette, export).
 
 ## 15. SQL editor and completion
+
+**Built 2026-12-04:** query tabs (⌘T or `+`), the editor with gutter, colours, and
+caret readout, Run current / Run all, read-only execution per statement, results in
+the shared grid, errors with the statement number. **Not yet:** the completion
+popup, the draggable divider (the editor takes 40% of the tab), result tabs for
+several result sets (the last one with rows is shown), cancelling a running query
+(the 30s timeout ends it), and a right-click menu in the editor.
 
 **Editor** (reference: the `SQL Query` tab): one tab per query, closable; line-number
 gutter; mono 13px on `surface`; keywords and functions in `accent`, strings in the

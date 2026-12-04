@@ -5,16 +5,18 @@ mod gallery;
 mod grid;
 mod history;
 mod inspector;
+mod query;
 mod sidebar;
 mod tabs;
 mod workspace;
 
 pub use components::{
-    bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious, IconButton, ListRow, Panel,
-    TextField,
+    bind_code_editor_keys, bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious,
+    IconButton, ListRow, Panel, TextField,
 };
 pub use connections::{ConnectionForm, Target};
 pub use explorer::Explorer;
 pub use gallery::Gallery;
 pub use grid::bind_keys as bind_grid_keys;
+pub use query::bind_keys as bind_query_keys;
 pub use workspace::{bind_keys as bind_workspace_keys, Workspace};
