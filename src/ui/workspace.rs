@@ -5,10 +5,11 @@
 //! [`QueryView`]; both keep their state while another tab is in front.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
     actions, div, prelude::*, px, rgba, App, Context, ElementId, Entity, FontWeight, KeyBinding,
-    SharedString, Subscription, Window,
+    SharedString, Subscription, Task, Window,
 };
 
 use super::components::{EmptyState, IconButton};
@@ -20,7 +21,9 @@ use super::query::QueryView;
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
+use crate::db;
 use crate::icons::IconKind;
+use crate::sql::Catalog;
 use crate::theme::Theme;
 
 actions!(
@@ -83,6 +86,10 @@ pub struct Workspace {
     queries: HashMap<usize, (Entity<QueryView>, Subscription)>,
     /// The number the next new query gets.
     next_query: usize,
+    /// Tables and columns for completion, loaded once per connection. Empty
+    /// until it arrives (completion then offers keywords and functions).
+    catalog: Rc<Catalog>,
+    catalog_load: Option<Task<()>>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
@@ -112,7 +119,12 @@ impl Workspace {
                 if connections.read(cx).target().is_none() {
                     workspace.tabs.clear();
                     workspace.history.clear();
+                    workspace.catalog = Rc::new(Catalog::new());
+                    // Dropping the task cancels a load for the old connection.
+                    workspace.catalog_load = None;
                     workspace.tabs_changed(cx);
+                } else if workspace.catalog_load.is_none() {
+                    workspace.load_catalog(cx);
                 }
                 cx.notify();
             }),
@@ -132,6 +144,8 @@ impl Workspace {
             grids: HashMap::new(),
             queries: HashMap::new(),
             next_query: 1,
+            catalog: Rc::new(Catalog::new()),
+            catalog_load: None,
             field_search,
             _subscriptions,
         }
@@ -171,6 +185,30 @@ impl Workspace {
         self.tabs_changed(cx);
     }
 
+    /// Reads every table's columns for completion and hands them to the open
+    /// query tabs. A failure leaves completion with keywords and functions.
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connections.read(cx).connection().cloned() else {
+            return;
+        };
+        self.catalog_load = Some(cx.spawn(async move |this, cx| {
+            let Ok(tables) = db::run(async move { connection.catalog().await }).await else {
+                return;
+            };
+            let mut catalog = Catalog::new();
+            for table in tables {
+                catalog.insert(table.schema, table.table, table.columns);
+            }
+            let catalog = Rc::new(catalog);
+            let _ = this.update(cx, |workspace, cx| {
+                workspace.catalog = catalog.clone();
+                for (query, _) in workspace.queries.values() {
+                    query.update(cx, |query, cx| query.set_catalog(catalog.clone(), cx));
+                }
+            });
+        }));
+    }
+
     /// ⌘T: opens a new SQL query tab and puts the caret in its editor.
     fn new_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.connections.read(cx).connection().cloned() else {
@@ -178,7 +216,7 @@ impl Workspace {
         };
         let number = self.next_query;
         self.next_query += 1;
-        let query = cx.new(|cx| QueryView::new(connection, cx));
+        let query = cx.new(|cx| QueryView::new(connection, self.catalog.clone(), cx));
         let observing = cx.observe(&query, |_, _, cx| cx.notify());
         query.read(cx).focus_editor(window, cx);
         self.queries.insert(number, (query, observing));

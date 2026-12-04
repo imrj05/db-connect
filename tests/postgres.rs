@@ -487,3 +487,74 @@ async fn runs_typed_sql_read_only() {
         .expect("could not drop the test schema");
     connection.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn loads_the_completion_catalog_in_one_query() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let schema = "db_connect_catalog";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            r#"create table {schema}."Order Items" (id int primary key, "Qty" int, note text)"#
+        ),
+        format!(
+            r#"create view {schema}.big_items as select id from {schema}."Order Items" where "Qty" > 9"#
+        ),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    let tables = connection
+        .catalog()
+        .await
+        .expect("could not load the catalog");
+    assert!(tables
+        .iter()
+        .all(|table| !table.schema.starts_with("pg_") && table.schema != "information_schema"));
+
+    let items = tables
+        .iter()
+        .find(|table| table.schema == schema && table.table == "Order Items")
+        .expect("the table");
+    let names: Vec<_> = items
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    assert_eq!(names, ["id", "Qty", "note"]);
+    assert!(items.columns[0].primary_key);
+    assert_eq!(items.columns[1].type_name, "int4");
+
+    let view = tables
+        .iter()
+        .find(|table| table.schema == schema && table.table == "big_items")
+        .expect("the view");
+    assert_eq!(view.columns.len(), 1);
+
+    // The loaded catalog drives completion, quoting the odd name on insert.
+    let mut catalog = Catalog::new();
+    for table in tables {
+        catalog.insert(table.schema, table.table, table.columns);
+    }
+    let suggestions = complete(&catalog, "select * from Ord", "select * from Ord".len());
+    let table = suggestions
+        .iter()
+        .find(|s| s.label == "Order Items")
+        .expect("the table is suggested");
+    assert_eq!(db_connect_gpui::sql::insert_text(table), "\"Order Items\"");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}

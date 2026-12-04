@@ -390,15 +390,16 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 `CommandPalette`, the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
-virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → overlays (completion,
-confirm, palette, export).
+virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → ~~completion~~ → overlays
+(confirm, palette, export).
 
 ## 15. SQL editor and completion
 
 **Built 2026-12-04:** query tabs (⌘T or `+`), the editor with gutter, colours, and
 caret readout, Run current / Run all, read-only execution per statement, results in
-the shared grid, errors with the statement number. **Not yet:** the completion
-popup, the draggable divider (the editor takes 40% of the tab), result tabs for
+the shared grid, errors with the statement number, and the completion popup below
+(rows 24px, 380px wide, a letter mark for columns `c`, functions `ƒ`, and keywords
+`k`; odd names inserted quoted). **Not yet:** the draggable divider (the editor takes 40% of the tab), result tabs for
 several result sets (the last one with rows is shown), cancelling a running query
 (the 30s timeout ends it), and a right-click menu in the editor.
 

@@ -9,7 +9,7 @@ mod query;
 mod rows;
 mod runtime;
 
-pub use metadata::{Column, Table, TableKind};
+pub use metadata::{Column, Table, TableColumns, TableKind, CATALOG_COLUMN_LIMIT};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError};
 pub use query::{QueryError, QueryOutcome};
 pub use rows::{

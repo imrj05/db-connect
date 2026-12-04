@@ -131,6 +131,35 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Suggestion>
     suggestions
 }
 
+/// Where the word being completed starts: the identifier characters right
+/// before `cursor`. Accepting a suggestion replaces `word_start..cursor`.
+pub fn word_start(text: &str, cursor: usize) -> usize {
+    let before = &text[..cursor];
+    before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map_or(cursor, |(index, _)| index)
+}
+
+/// The text a suggestion inserts. A table or column whose name isn't a plain
+/// lowercase identifier is quoted, so `Order Items` goes in as
+/// `"Order Items"` and still names the right table.
+pub fn insert_text(suggestion: &Suggestion) -> String {
+    let plain = suggestion
+        .label
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !suggestion.label.starts_with(|c: char| c.is_ascii_digit());
+    match suggestion.kind {
+        SuggestionKind::Column | SuggestionKind::Table if !plain => {
+            crate::db::quote_ident(&suggestion.label)
+        }
+        _ => suggestion.label.clone(),
+    }
+}
+
 fn column_suggestion(column: &Column) -> Suggestion {
     Suggestion {
         label: column.name.clone(),
@@ -617,6 +646,45 @@ mod tests {
             sql_type: type_name.to_string(),
             primary_key,
         }
+    }
+
+    #[test]
+    fn the_word_starts_after_the_last_non_identifier() {
+        assert_eq!(word_start("select na", 9), 7);
+        assert_eq!(word_start("select w.", 9), 9);
+        assert_eq!(word_start("café", "café".len()), 0);
+        assert_eq!(word_start("", 0), 0);
+    }
+
+    #[test]
+    fn odd_names_are_quoted_when_inserted() {
+        let suggestion = |label: &str, kind| Suggestion {
+            label: label.to_string(),
+            kind,
+            detail: None,
+            primary_key: false,
+        };
+        assert_eq!(
+            insert_text(&suggestion("created_at", SuggestionKind::Column)),
+            "created_at"
+        );
+        assert_eq!(
+            insert_text(&suggestion("Order Items", SuggestionKind::Table)),
+            "\"Order Items\""
+        );
+        assert_eq!(
+            insert_text(&suggestion("Name", SuggestionKind::Column)),
+            "\"Name\""
+        );
+        assert_eq!(
+            insert_text(&suggestion("1st", SuggestionKind::Column)),
+            "\"1st\""
+        );
+        assert_eq!(insert_text(&suggestion("*", SuggestionKind::Wildcard)), "*");
+        assert_eq!(
+            insert_text(&suggestion("select", SuggestionKind::Keyword)),
+            "select"
+        );
     }
 
     fn catalog() -> Catalog {

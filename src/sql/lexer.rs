@@ -240,6 +240,23 @@ pub fn statement_at(text: &str, cursor: usize) -> Option<Range<usize>> {
         .find_map(|span| span.statement.clone())
 }
 
+/// The whole stretch between the real `;`s around `cursor`, untrimmed: the
+/// one statement completion should read, even while it is half typed.
+pub fn statement_span(text: &str, cursor: usize) -> Range<usize> {
+    let mut start = 0;
+    for token in lex(text) {
+        if token.kind != TokenKind::Semicolon {
+            continue;
+        }
+        if token.range.end <= cursor {
+            start = token.range.end;
+        } else {
+            return start..token.range.start;
+        }
+    }
+    start..text.len()
+}
+
 /// A stretch of text up to and including a `;` (or the text's end).
 struct Span {
     /// Where the stretch ends, including its `;`.
@@ -392,6 +409,18 @@ mod tests {
             statement_at(text, 1).map(|range| &text[range]),
             Some("select 1")
         );
+    }
+
+    #[test]
+    fn statement_span_is_the_stretch_between_semicolons() {
+        let text = "select 1; select a. from t; select 3";
+        let cursor = text.find("a.").unwrap() + 2;
+        assert_eq!(&text[statement_span(text, cursor)], " select a. from t");
+        assert_eq!(&text[statement_span(text, 3)], "select 1");
+        assert_eq!(&text[statement_span(text, text.len())], " select 3");
+        // A `;` inside a string doesn't split.
+        let text = "select ';', x";
+        assert_eq!(statement_span(text, text.len()), 0..text.len());
     }
 
     #[test]

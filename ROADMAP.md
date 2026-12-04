@@ -28,11 +28,11 @@ the tests, and — where they are user-visible — that inspection.
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
-| SQL queries | editor, run current / all, read-only per statement; completion popup not wired |
+| SQL queries | editor with completion, run current / all, read-only per statement |
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 150 passed (149 unit + 1 offline integration), 8 ignored integration tests
+`cargo test` 153 passed (152 unit + 1 offline integration), 9 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -144,8 +144,8 @@ behaviour.*
   resolution, `*` for qualified tables, keywords, functions, ranking, string/comment
   suppression.
 - [x] SQL editor view: multiline input, gutter, syntax colours, caret readout.
-- [ ] Completion popup wired to the engine, keyboard driven.
-- [ ] Load the catalog when a connection opens.
+- [x] Completion popup wired to the engine, keyboard driven.
+- [x] Load the catalog when a connection opens (one query, up to 100,000 columns).
 - [x] Add SQL input (⌘T opens a query tab).
 - [x] Run a query read-only: each statement alone in a `READ ONLY` transaction,
   rolled back. *A restricted role is still the stronger guarantee for production.*
@@ -192,8 +192,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 149 tests: SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
-| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors) — rows, filter, and query tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
+| Unit | 152 tests: completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
 
@@ -278,6 +278,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Completion popup. Typing a letter, digit, `_`, or `.` in the SQL
+  editor opens a list under the word: columns of the tables in the statement, `*`
+  and columns after `alias.`, tables after `from` / `join`, then functions and
+  keywords, ranked by the existing engine. ↑ ↓ move, Enter or Tab accept, Esc
+  closes, a click accepts; typing filters it and Backspace keeps it open; any other
+  edit, a caret move, or scrolling closes it. A name that isn't a plain lowercase
+  identifier is inserted quoted (`"Order Items"`). The engine reads only the
+  statement around the caret. The catalog loads once per connection in one query
+  (tables, views, materialised views, partitioned and foreign tables) and reaches
+  tabs that are already open; until then only functions and keywords are offered.
+  5 unit tests and one live-database test.
 
 - **2026-12-04** — SQL editor. ⌘T or the tab strip's `+` opens a query tab: a
   multi-line editor (line numbers, keyword / string / number / comment colours,

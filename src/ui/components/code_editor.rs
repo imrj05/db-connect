@@ -9,13 +9,15 @@
 //! [`TextField`]: super::TextField
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ContentMask, Context,
-    CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
-    Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, Window,
+    actions, anchored, deferred, div, fill, point, prelude::*, px, relative, size, svg, App,
+    Bounds, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ScrollHandle, ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
+    Window,
 };
 
 use super::code_lines::{
@@ -23,7 +25,8 @@ use super::code_lines::{
     offset_at_column, position,
 };
 use super::text_edit::EditState;
-use crate::sql::{lex, Token, TokenKind};
+use crate::icons::{IconKind, IconTone};
+use crate::sql::{insert_text, lex, word_start, Suggestion, SuggestionKind, Token, TokenKind};
 use crate::theme::Theme;
 
 actions!(
@@ -63,6 +66,7 @@ actions!(
         Newline,
         Indent,
         ShowCharacterPalette,
+        Dismiss,
     ]
 );
 
@@ -102,6 +106,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Newline, context),
         // Tab indents here. Shift-Tab still moves focus out of the editor.
         KeyBinding::new("tab", Indent, context),
+        // Closes the completion popup; nothing otherwise.
+        KeyBinding::new("escape", Dismiss, context),
     ]);
 
     #[cfg(target_os = "macos")]
@@ -151,6 +157,25 @@ fn token_color(kind: TokenKind, theme: Theme) -> Option<Hsla> {
     }
 }
 
+/// Suggestions for `text` with the caret at a byte offset; the editor calls it
+/// as you type and shows what it returns.
+pub type CompletionSource = Rc<dyn Fn(&str, usize) -> Vec<Suggestion>>;
+
+/// design.md §15: rows shown before the list scrolls, and their height.
+const COMPLETION_ROWS: usize = 7;
+const COMPLETION_ROW_HEIGHT: f32 = 24.0;
+const COMPLETION_WIDTH: f32 = 380.0;
+
+/// The open completion popup.
+struct Completion {
+    items: Vec<Suggestion>,
+    highlighted: usize,
+    /// Where the word being completed starts; accepting replaces from here to
+    /// the caret, and the popup is anchored under it.
+    word_start: usize,
+    scroll: ScrollHandle,
+}
+
 /// What the last frame drew, for mapping the pointer back to text.
 struct Layout {
     bounds: Bounds<Pixels>,
@@ -178,6 +203,8 @@ pub struct CodeEditor {
     /// but not after the wheel scrolled the view away from it).
     autoscroll: bool,
     layout: Option<Layout>,
+    completion_source: Option<CompletionSource>,
+    completion: Option<Completion>,
 }
 
 impl CodeEditor {
@@ -193,7 +220,84 @@ impl CodeEditor {
             scroll: Point::default(),
             autoscroll: true,
             layout: None,
+            completion_source: None,
+            completion: None,
         }
+    }
+
+    /// Where suggestions come from. Without one, the editor never completes.
+    pub fn set_completion_source(&mut self, source: CompletionSource, cx: &mut Context<Self>) {
+        self.completion_source = Some(source);
+        self.refresh_completions(false, cx);
+    }
+
+    /// Recomputes the popup's suggestions at the caret. With `open`, a closed
+    /// popup opens; otherwise only an open one is refreshed. It closes when
+    /// nothing matches, or when the one match is exactly what is typed.
+    fn refresh_completions(&mut self, open: bool, cx: &mut Context<Self>) {
+        let Some(source) = self.completion_source.clone() else {
+            return;
+        };
+        if !open && self.completion.is_none() {
+            return;
+        }
+        let text = self.edit.text();
+        let cursor = self.edit.cursor();
+        if !self.edit.selected_range().is_empty() || self.edit.marked_range().is_some() {
+            self.completion = None;
+            return;
+        }
+        let start = word_start(text, cursor);
+        let word = &text[start..cursor];
+        let items = source(text, cursor);
+        let exact = items.len() == 1 && items[0].label.eq_ignore_ascii_case(word);
+        if items.is_empty() || exact {
+            self.completion = None;
+            cx.notify();
+            return;
+        }
+
+        // Keep the highlighted item if it is still offered.
+        let previous = self
+            .completion
+            .as_ref()
+            .and_then(|c| c.items.get(c.highlighted))
+            .map(|item| item.label.clone());
+        let highlighted = previous
+            .and_then(|label| items.iter().position(|item| item.label == label))
+            .unwrap_or(0);
+        let scroll = self.completion.take().map(|c| c.scroll).unwrap_or_default();
+        scroll.scroll_to_item(highlighted);
+        self.completion = Some(Completion {
+            items,
+            highlighted,
+            word_start: start,
+            scroll,
+        });
+        cx.notify();
+    }
+
+    fn step_completion(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(completion) = &mut self.completion {
+            let count = completion.items.len() as isize;
+            completion.highlighted =
+                (completion.highlighted as isize + step).rem_euclid(count) as usize;
+            completion.scroll.scroll_to_item(completion.highlighted);
+            cx.notify();
+        }
+    }
+
+    /// Replaces the word being typed with suggestion `index`.
+    fn accept_completion(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        let Some(item) = completion.items.get(index) else {
+            return;
+        };
+        let insert = insert_text(item);
+        let range = completion.word_start..self.edit.cursor();
+        self.edit(cx, |edit| edit.replace(Some(range), &insert));
     }
 
     pub fn text(&self) -> &str {
@@ -229,6 +333,8 @@ impl CodeEditor {
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditState)) {
         change(&mut self.edit);
         self.goal_column = None;
+        // Anything but typing closes the popup; typing reopens it below.
+        self.completion = None;
         self.changed(cx);
     }
 
@@ -289,6 +395,11 @@ impl CodeEditor {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(completion) = &self.completion {
+            let index = completion.highlighted;
+            self.accept_completion(index, cx);
+            return;
+        }
         // The new line starts at the current line's indentation.
         let indent = indentation(self.edit.text(), self.edit.cursor()).to_string();
         self.edit(cx, |edit| edit.replace(None, &format!("\n{indent}")));
@@ -355,6 +466,7 @@ impl CodeEditor {
         self.scroll.y -= delta.y;
         // The frame clamps the offsets; the caret may now be out of view.
         self.autoscroll = false;
+        self.completion = None;
         cx.notify();
     }
 
@@ -395,6 +507,125 @@ impl CodeEditor {
             ),
             size(px(1.0), px(LINE_HEIGHT)),
         ))
+    }
+}
+
+impl CodeEditor {
+    /// The completion list, anchored under the start of the word being typed
+    /// and drawn above everything else.
+    fn completion_popup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let completion = self.completion.as_ref()?;
+        let anchor = self.caret_bounds(completion.word_start)?;
+        let theme = Theme::default();
+
+        let rows = completion.items.iter().enumerate().map(|(index, item)| {
+            let highlighted = index == completion.highlighted;
+            let (label_color, detail_color) = if highlighted {
+                (theme.accent_text, theme.accent_text)
+            } else {
+                (theme.text, theme.text_muted)
+            };
+            let tone = if highlighted {
+                IconTone::OnAccent
+            } else {
+                IconTone::Muted
+            };
+            // design.md §15: key for a primary key, grid for `*` and tables,
+            // a letter for the rest.
+            let icon = match item.kind {
+                SuggestionKind::Column if item.primary_key => Some(IconKind::Key),
+                SuggestionKind::Wildcard | SuggestionKind::Table => Some(IconKind::TableCells),
+                _ => None,
+            };
+            let glyph = match item.kind {
+                SuggestionKind::Column => "c",
+                SuggestionKind::Function => "ƒ",
+                SuggestionKind::Keyword => "k",
+                _ => "",
+            };
+
+            div()
+                .id(ElementId::Name(format!("completion-{index}").into()))
+                .h(px(COMPLETION_ROW_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(8.0))
+                .when(highlighted, |row| row.bg(theme.accent))
+                .when(!highlighted, |row| {
+                    row.hover(move |style| style.bg(theme.hover))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, _, _, cx| {
+                        cx.stop_propagation();
+                        editor.accept_completion(index, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(detail_color)
+                        .children(icon.map(|icon| {
+                            svg()
+                                .path(icon.path(tone))
+                                .size(px(14.0))
+                                .text_color(detail_color)
+                                .into_any_element()
+                        }))
+                        .when(icon.is_none(), |slot| slot.child(glyph)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(label_color)
+                        .child(item.label.clone()),
+                )
+                .children(item.detail.clone().map(|detail| {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(detail_color)
+                        .child(detail)
+                }))
+        });
+
+        let visible = completion.items.len().min(COMPLETION_ROWS) as f32;
+        let list = div()
+            .id("completions")
+            .w(px(COMPLETION_WIDTH))
+            .h(px(COMPLETION_ROW_HEIGHT * visible + 8.0))
+            .py(px(4.0))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&completion.scroll)
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(6.0))
+            .font_weight(FontWeight::NORMAL)
+            .occlude()
+            .children(rows);
+
+        Some(
+            deferred(
+                anchored()
+                    .position(point(anchor.left() - px(8.0), anchor.bottom() + px(2.0)))
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(list),
+            )
+            .with_priority(1),
+        )
     }
 }
 
@@ -448,6 +679,14 @@ impl EntityInputHandler for CodeEditor {
     ) {
         let range = range_utf16.map(|range| self.edit.range_from_utf16(&range));
         self.edit(cx, |edit| edit.replace(range, new_text));
+        // design.md §15: typing an identifier character or `.` opens the popup.
+        let completes = !new_text.is_empty()
+            && new_text
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+        if completes {
+            self.refresh_completions(true, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -529,8 +768,13 @@ impl Render for CodeEditor {
                 window.show_character_palette()
             }));
 
-        root = on!(root, Backspace, |this, cx| this
-            .edit(cx, EditState::backspace));
+        root = on!(root, Backspace, |this, cx| {
+            let open = this.completion.is_some();
+            this.edit(cx, EditState::backspace);
+            if open {
+                this.refresh_completions(true, cx);
+            }
+        });
         root = on!(root, Delete, |this, cx| this.edit(cx, EditState::delete));
         root = on!(root, Left, |this, cx| this.edit(cx, EditState::move_left));
         root = on!(root, Right, |this, cx| this.edit(cx, EditState::move_right));
@@ -538,8 +782,21 @@ impl Render for CodeEditor {
             .edit(cx, EditState::select_left));
         root = on!(root, SelectRight, |this, cx| this
             .edit(cx, EditState::select_right));
-        root = on!(root, Up, |this, cx| this.vertical(-1, false, cx));
-        root = on!(root, Down, |this, cx| this.vertical(1, false, cx));
+        root = on!(root, Up, |this, cx| if this.completion.is_some() {
+            this.step_completion(-1, cx)
+        } else {
+            this.vertical(-1, false, cx)
+        });
+        root = on!(root, Down, |this, cx| if this.completion.is_some() {
+            this.step_completion(1, cx)
+        } else {
+            this.vertical(1, false, cx)
+        });
+        root = on!(root, Dismiss, |this, cx| {
+            if this.completion.take().is_some() {
+                cx.notify();
+            }
+        });
         root = on!(root, SelectUp, |this, cx| this.vertical(-1, true, cx));
         root = on!(root, SelectDown, |this, cx| this.vertical(1, true, cx));
         root = on!(root, LineStart, |this, cx| {
@@ -590,12 +847,20 @@ impl Render for CodeEditor {
         root = on!(root, Redo, |this, cx| this.edit(cx, |edit| {
             edit.redo();
         }));
-        root = on!(root, Indent, |this, cx| this
-            .edit(cx, |edit| edit.replace(None, INDENT)));
+        root = on!(root, Indent, |this, cx| {
+            if let Some(completion) = &this.completion {
+                let index = completion.highlighted;
+                this.accept_completion(index, cx);
+            } else {
+                this.edit(cx, |edit| edit.replace(None, INDENT));
+            }
+        });
 
+        let popup = self.completion_popup(cx);
         root.child(EditorElement {
             editor: cx.entity(),
         })
+        .children(popup)
     }
 }
 

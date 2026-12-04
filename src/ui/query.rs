@@ -10,10 +10,12 @@ use gpui::{
     KeyBinding, SharedString, Subscription, Task, Window,
 };
 
+use std::rc::Rc;
+
 use super::components::{Button, CodeEditor};
 use super::grid::{ResultGrid, ROW_LIMIT};
 use crate::db::{self, Connection};
-use crate::sql::{statement_at, statements};
+use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
 use crate::theme::Theme;
 
 actions!(query, [RunCurrent, RunAll]);
@@ -61,6 +63,15 @@ pub fn pieces_to_run(
         .unwrap_or_default()
 }
 
+/// Completion for the editor: the engine reads only the statement around the
+/// caret, so tables named in other statements don't leak into its scope.
+fn completion_source(catalog: Rc<Catalog>) -> super::components::CompletionSource {
+    Rc::new(move |text: &str, cursor: usize| {
+        let span = statement_span(text, cursor);
+        complete(&catalog, &text[span.clone()], cursor - span.start)
+    })
+}
+
 /// The run bar's account of a finished run.
 pub fn outcome_text(rows: Option<(usize, bool)>, statements: usize, elapsed_ms: u128) -> String {
     let what = match rows {
@@ -92,12 +103,15 @@ pub struct QueryView {
 }
 
 impl QueryView {
-    pub fn new(connection: Connection, cx: &mut Context<Self>) -> Self {
+    pub fn new(connection: Connection, catalog: Rc<Catalog>, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
             CodeEditor::new(
                 "Write SQL here. ⌘↵ runs the statement under the caret, ⇧⌘↵ runs them all.",
                 cx,
             )
+        });
+        editor.update(cx, |editor, cx| {
+            editor.set_completion_source(completion_source(catalog), cx)
         });
         let results = cx.new(ResultGrid::new);
         results.update(cx, |grid, cx| {
@@ -117,6 +131,13 @@ impl QueryView {
             _run: None,
             _subscriptions,
         }
+    }
+
+    /// Completes from `catalog` from now on (it loads after the tab opens).
+    pub fn set_catalog(&mut self, catalog: Rc<Catalog>, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.set_completion_source(completion_source(catalog), cx)
+        });
     }
 
     pub fn results(&self) -> &Entity<ResultGrid> {

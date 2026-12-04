@@ -125,3 +125,75 @@ impl Connection {
             .collect()
     }
 }
+
+/// A table or view and its columns, for completion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableColumns {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<Column>,
+}
+
+/// Columns read for completion, at most; a database past this completes from
+/// the first ones by schema and table name.
+pub const CATALOG_COLUMN_LIMIT: i64 = 100_000;
+
+impl Connection {
+    /// Every user table's and view's columns, in one query, ordered by
+    /// schema, table, and column position. System schemas are left out, as in
+    /// [`Self::schemas`].
+    pub async fn catalog(&self) -> Result<Vec<TableColumns>, DbError> {
+        let rows = sqlx::query(
+            "select n.nspname as schema,
+                    c.relname as table_name,
+                    a.attname as name,
+                    t.typname as type_name,
+                    format_type(a.atttypid, null) as sql_type,
+                    exists (
+                        select 1
+                        from pg_index i
+                        where i.indrelid = c.oid
+                          and i.indisprimary
+                          and a.attnum = any(i.indkey::int2[])
+                    ) as primary_key
+             from pg_class c
+             join pg_namespace n on n.oid = c.relnamespace
+             join pg_attribute a on a.attrelid = c.oid
+             join pg_type t on t.oid = a.atttypid
+             where c.relkind in ('r', 'v', 'm', 'p', 'f')
+               and n.nspname <> 'information_schema'
+               and n.nspname not like 'pg\\_%'
+               and a.attnum > 0
+               and not a.attisdropped
+             order by n.nspname, c.relname, a.attnum
+             limit $1",
+        )
+        .bind(CATALOG_COLUMN_LIMIT)
+        .fetch_all(self.pool())
+        .await
+        .map_err(DbError::from_sqlx)?;
+
+        let mut tables: Vec<TableColumns> = Vec::new();
+        for row in rows {
+            let schema: String = row.try_get("schema").map_err(DbError::from_sqlx)?;
+            let table: String = row.try_get("table_name").map_err(DbError::from_sqlx)?;
+            let column = Column {
+                name: row.try_get("name").map_err(DbError::from_sqlx)?,
+                type_name: row.try_get("type_name").map_err(DbError::from_sqlx)?,
+                sql_type: row.try_get("sql_type").map_err(DbError::from_sqlx)?,
+                primary_key: row.try_get("primary_key").map_err(DbError::from_sqlx)?,
+            };
+            match tables.last_mut() {
+                Some(last) if last.schema == schema && last.table == table => {
+                    last.columns.push(column)
+                }
+                _ => tables.push(TableColumns {
+                    schema,
+                    table,
+                    columns: vec![column],
+                }),
+            }
+        }
+        Ok(tables)
+    }
+}

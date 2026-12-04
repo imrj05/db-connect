@@ -10,7 +10,7 @@ mod text_edit;
 mod text_field;
 
 pub use button::Button;
-pub use code_editor::{bind_keys as bind_code_editor_keys, CodeEditor};
+pub use code_editor::{bind_keys as bind_code_editor_keys, CodeEditor, CompletionSource};
 pub use empty_state::EmptyState;
 pub use icon_button::IconButton;
 pub use list_row::ListRow;
