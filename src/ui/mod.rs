@@ -3,6 +3,7 @@ mod connections;
 mod explorer;
 mod gallery;
 mod grid;
+mod history;
 mod inspector;
 mod sidebar;
 mod tabs;

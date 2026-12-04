@@ -218,7 +218,7 @@ the system stack explicitly; decide before the grid is built.
 |---|---|---|---|
 | Toolbar | `[panel toggle] [icons] [env pill] [icons] [panel toggles]` | default / compact | Never wraps; overflow menu; actions that do not apply are disabled, not hidden |
 | Env pill | dot + `ENV` + `PostgreSQL 18.4 : connection : db : schema.table` | local / staging / prod | Fills the toolbar's middle; text always present; mono |
-| Navigation bar | `‹ ›` + breadcrumb + split toggle | idle / can't go back / can't go forward | Back/forward through visited objects |
+| Navigation bar | `‹ ›` + breadcrumb + split toggle | idle / can't go back / can't go forward | Back/forward through visited tables (`⌘[` / `⌘]`); a visit is opening from the sidebar or clicking a tab; going back to a closed table reopens it; 100 entries. Built 2026-12-04 without the split toggle |
 | Sidebar tabs | `Items · Queries · History` | active / inactive | 32px, underline on active (TablePlus uses a filled pill; we keep the underline to match every other tab strip here) |
 | Inspector | tabs + field search + field/value list | empty / row / no match / multiple rows | "No row selected" when empty; values mono, in full with line breaks (cut at 20,000 chars); search matches field names; clicking a field selects its cell. Built 2026-12-04 except multiple rows |
 | Search field | magnifier + input + filter icon | idle / focus / filled | `⌘F` focuses |
@@ -338,6 +338,7 @@ Proposed map; every action below must also exist as a visible control.
 | `Space` | Toggle row selection |
 | `⌘⇧C` | Copy selection as CSV |
 | `⌘T` / `⌘W` | New / close table tab |
+| `⌘[` / `⌘]` | Back / forward through visited tables |
 | `⌥⌘S` / `⌥⌘I` | Show or hide the sidebar / inspector |
 | `⌘S` | Commit pending changes |
 | `⌘Y` | Open the cell viewer |
@@ -388,7 +389,7 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 `CommandPalette`, the welcome window, and panel resizing.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
-virtualised) → ~~inspector~~ → ~~filter bar~~ → tabs and navigation bar → overlays (SQL,
+virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → overlays (SQL,
 confirm, palette, export).
 
 ## 15. SQL editor and completion

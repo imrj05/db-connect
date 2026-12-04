@@ -14,6 +14,7 @@ use gpui::{
 use super::components::{EmptyState, IconButton};
 use super::explorer::OpenTable;
 use super::grid::TableView;
+use super::history::History;
 use super::inspector::Inspector;
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, TableRef};
@@ -23,7 +24,14 @@ use crate::theme::Theme;
 
 actions!(
     workspace,
-    [ToggleSidebar, ToggleInspector, CloseTab, ShowFilters]
+    [
+        ToggleSidebar,
+        ToggleInspector,
+        CloseTab,
+        ShowFilters,
+        GoBack,
+        GoForward
+    ]
 );
 
 const CONTEXT: &str = "Workspace";
@@ -40,10 +48,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
+        // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
+        KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
+        KeyBinding::new(shortcut("cmd-]", "alt-right"), GoForward, Some(CONTEXT)),
     ]);
 }
 
-/// How a shortcut is written in a tooltip on this platform.
+/// Picks this platform's keystroke, or how a shortcut is written in a tooltip.
 fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
@@ -60,6 +71,8 @@ pub struct Workspace {
     inspector_open: bool,
     sidebar_tab: SidebarTab,
     tabs: OpenTabs,
+    /// Tables visited, for the navigation bar's back and forward.
+    history: History,
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
     grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
@@ -85,12 +98,13 @@ impl Workspace {
             // The field list filters as you type.
             cx.observe(&field_search, |_, _, cx| cx.notify()),
             cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
-                workspace.open_table(table.clone(), cx);
+                workspace.visit(table.clone(), cx);
             }),
             // Tabs belong to the connection: they close when it does.
             cx.observe(&connections, |workspace, connections, cx| {
                 if connections.read(cx).target().is_none() {
                     workspace.tabs.clear();
+                    workspace.history.clear();
                     workspace.tabs_changed(cx);
                 }
                 cx.notify();
@@ -107,12 +121,33 @@ impl Workspace {
             inspector_open: false,
             sidebar_tab: SidebarTab::default(),
             tabs: OpenTabs::default(),
+            history: History::default(),
             grids: HashMap::new(),
             field_search,
             _subscriptions,
         }
     }
 
+    /// Opens `table` as a visit, recorded for back / forward.
+    fn visit(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        self.history.visit(table.clone());
+        self.open_table(table, cx);
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(table) = self.history.back().cloned() {
+            self.open_table(table, cx);
+        }
+    }
+
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(table) = self.history.forward().cloned() {
+            self.open_table(table, cx);
+        }
+    }
+
+    /// Brings `table` to the front, opening a tab (and reading its rows) if it
+    /// has none. Not a visit by itself: back / forward call this directly.
     fn open_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
         let Some(connection) = self.connections.read(cx).connection().cloned() else {
             return;
@@ -262,7 +297,7 @@ impl Workspace {
     }
 
     /// Back / forward and a breadcrumb of the object in front.
-    fn navigation_bar(&self, theme: Theme, cx: &App) -> impl IntoElement {
+    fn navigation_bar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let target = self.connections.read(cx).target();
 
         let crumb: Vec<(SharedString, bool)> = match (target, self.tabs.active()) {
@@ -308,9 +343,18 @@ impl Workspace {
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.border_subtle)
-            // Disabled until there is a history of visited objects to move through.
-            .child(IconButton::new("nav-back", IconKind::ChevronLeft, "Back").disabled(true))
-            .child(IconButton::new("nav-forward", IconKind::ChevronRight, "Forward").disabled(true))
+            .child(
+                IconButton::new("nav-back", IconKind::ChevronLeft, "Back")
+                    .shortcut(shortcut("⌘[", "Alt+Left"))
+                    .disabled(!self.history.can_go_back())
+                    .on_click(cx.listener(|workspace, _, _, cx| workspace.go_back(cx))),
+            )
+            .child(
+                IconButton::new("nav-forward", IconKind::ChevronRight, "Forward")
+                    .shortcut(shortcut("⌘]", "Alt+Right"))
+                    .disabled(!self.history.can_go_forward())
+                    .on_click(cx.listener(|workspace, _, _, cx| workspace.go_forward(cx))),
+            )
             .child(breadcrumb)
     }
 
@@ -348,10 +392,10 @@ impl Workspace {
                 .when(!is_active, |tab| {
                     tab.hover(move |style| style.bg(theme.hover))
                 })
-                .on_click(cx.listener(move |workspace, _, _, cx| {
-                    workspace.tabs.activate(index);
-                    workspace.tabs_changed(cx);
-                }))
+                .on_click({
+                    let table = table.clone();
+                    cx.listener(move |workspace, _, _, cx| workspace.visit(table.clone(), cx))
+                })
                 .child(
                     div()
                         .max_w(px(180.0))
@@ -610,6 +654,8 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|workspace, _: &ToggleInspector, _, cx| workspace.toggle_inspector(cx)),
             )
+            .on_action(cx.listener(|workspace, _: &GoBack, _, cx| workspace.go_back(cx)))
+            .on_action(cx.listener(|workspace, _: &GoForward, _, cx| workspace.go_forward(cx)))
             .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
                 workspace.show_filters(window, cx)
             }))

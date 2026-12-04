@@ -32,7 +32,7 @@ the tests, and — where they are user-visible — that inspection.
 | CI | not started |
 
 Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 112 passed (111 unit + 1 offline integration), 7 ignored integration tests
+`cargo test` 119 passed (118 unit + 1 offline integration), 7 ignored integration tests
 that need a database. Against `postgres:16-alpine`,
 the connect, wrong-password, and schema-metadata tests pass; the passwordless test
 needs a `trust` server and fails on a `scram` one by design.
@@ -191,7 +191,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Unit | 111 tests: filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
+| Unit | 118 tests: navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
 | Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input) — the rows and filter tests ran against Homebrew PostgreSQL 16 on 2026-12-04 |
 | GPUI interaction | none |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03) |
@@ -211,7 +211,8 @@ by keyword matching; query errors stay visible and do not crash the app.
   sidebar and grid footers, tab strip, inspector).
 - [ ] Welcome window and connection sheet (design.md §3); needs saved profiles.
 - [x] Inspector: the selected row's fields in full, with field search.
-- [ ] Resizable sidebar and inspector; back / forward history in the navigation bar.
+- [x] Back / forward history in the navigation bar.
+- [ ] Resizable sidebar and inspector.
 - [x] Build the read-only data grid to design.md §8 (no editing, filters, paging,
   sorting, or column resizing yet).
 
@@ -276,6 +277,14 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-04** — Navigation history. The navigation bar's back and forward buttons
+  (⌘[ and ⌘] on macOS, Alt+Left and Alt+Right elsewhere) move through the tables you
+  visited, like a browser: opening a table from the sidebar or clicking its tab is a
+  visit; a new visit after going back drops the forward entries; the tab that comes
+  forward when another closes is not a visit. Going back to a table whose tab was
+  closed opens it again. Up to 100 entries, cleared on disconnect. `History` with
+  7 tests.
 
 - **2026-12-04** — Filter bar. ⌘F or the footer's **Filters** button opens a row
   above the grid: enable checkbox, column, operator, value, `−`, `+`. Operators are
