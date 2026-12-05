@@ -39,9 +39,23 @@ impl ReadHandle {
 }
 
 impl Connection {
+    /// A transaction whose statements stop after [`READ_TIMEOUT`].
     pub(super) async fn read_transaction<T>(
         &self,
         access: Access,
+        cancellation: Option<&mut ReadCancellation>,
+        read: impl AsyncFnOnce(&mut Transaction<'_, Postgres>) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        self.read_transaction_with(access, Some(READ_TIMEOUT), cancellation, read)
+            .await
+    }
+
+    /// `timeout: None` lets statements run as long as they need, for an
+    /// export; cancellation still stops them.
+    pub(super) async fn read_transaction_with<T>(
+        &self,
+        access: Access,
+        timeout: Option<Duration>,
         cancellation: Option<&mut ReadCancellation>,
         read: impl AsyncFnOnce(&mut Transaction<'_, Postgres>) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
@@ -67,7 +81,7 @@ impl Connection {
             biased;
             _ = &mut cancelled => {},
             result = async {
-                let (mut tx, identity) = prepare_read(&mut conn, access).await.map_err(DbError::from_sqlx)?;
+                let (mut tx, identity) = prepare_read(&mut conn, access, timeout).await.map_err(DbError::from_sqlx)?;
                 target = Some(identity);
                 let result = read(&mut tx).await;
                 let end = match (access, &result) {
@@ -130,6 +144,7 @@ impl Connection {
 async fn prepare_read(
     conn: &mut PgConnection,
     access: Access,
+    timeout: Option<Duration>,
 ) -> Result<(Transaction<'_, Postgres>, (i32, String)), sqlx::Error> {
     let mut tx = conn.begin().await?;
     let mode = match access {
@@ -139,9 +154,10 @@ async fn prepare_read(
         Access::ReadWrite => "set transaction read write",
     };
     sqlx::query(mode).execute(&mut *tx).await?;
+    // Zero turns the server's timeout off for this transaction.
     sqlx::query(&format!(
         "set local statement_timeout = {}",
-        READ_TIMEOUT.as_millis()
+        timeout.map_or(0, |timeout| timeout.as_millis())
     ))
     .execute(&mut *tx)
     .await?;

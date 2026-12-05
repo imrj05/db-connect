@@ -18,6 +18,7 @@ use gpui::{
 use super::components::{EmptyState, IconButton};
 use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
+use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
 use super::grid::{ColumnsResized, ResultGrid, TableView};
 use super::history::History;
 use super::inspector::Inspector;
@@ -30,6 +31,7 @@ use super::tabs::{OpenTabs, Tab, TableRef};
 use super::{Button, Explorer, FocusNext, FocusPrevious, TextField};
 use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
+use crate::export;
 use crate::icons::IconKind;
 use crate::profiles::Environment;
 use crate::query_log::{now, QueryLog, QueryRecord};
@@ -49,7 +51,8 @@ actions!(
         GoForward,
         NewQuery,
         OpenPalette,
-        OpenConnection
+        OpenConnection,
+        OpenExport
     ]
 );
 
@@ -143,6 +146,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
         KeyBinding::new("secondary-p", OpenPalette, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-e", OpenExport, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
@@ -248,6 +252,8 @@ pub struct Workspace {
     catalog_loaded: bool,
     /// The command palette while it is open, and where focus goes back to.
     palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The export sheet while it is open.
+    export: Option<(Entity<ExportSheet>, Subscription)>,
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
@@ -369,6 +375,7 @@ impl Workspace {
             catalog_loaded: false,
             palette: None,
             palette_return: None,
+            export: None,
             query_history,
             saved_list,
             field_search,
@@ -913,6 +920,7 @@ impl Workspace {
             actions.push(Action::GoForward);
         }
         actions.extend([
+            Action::Export,
             Action::ToggleSidebar,
             Action::ToggleInspector,
             Action::ShowItems,
@@ -928,6 +936,88 @@ impl Workspace {
         }
         actions.push(Action::Disconnect);
         actions
+    }
+
+    /// The view in front, as the export sheet's "Current view".
+    fn current_view(&self, cx: &App) -> Option<CurrentView> {
+        if let Some(grid) = self.active_grid() {
+            let (table, conditions, sort) = grid.read(cx).view();
+            let mut detail = match conditions.len() {
+                0 => "Every row".to_string(),
+                1 => "Rows matching 1 filter".to_string(),
+                count => format!("Rows matching {count} filters"),
+            };
+            if let Some(sort) = &sort {
+                let arrow = match sort.direction {
+                    db::SortDirection::Ascending => "↑",
+                    db::SortDirection::Descending => "↓",
+                };
+                detail.push_str(&format!(", sorted by {} {arrow}", sort.column));
+            }
+            return Some(CurrentView {
+                label: table.qualified(),
+                detail,
+                item: export::Item::Table {
+                    source: export::Source::new(&table.schema, &table.name),
+                    conditions,
+                    sort,
+                },
+            });
+        }
+        let tab = self.tabs.active()?;
+        let query = self.active_query()?;
+        let rows = query.read(cx).results().read(cx).rows()?.clone();
+        let label = self.tab_label(tab, cx);
+        let shown = super::grid::thousands(rows.rows.len());
+        let detail = if rows.truncated {
+            format!("The first {shown} rows of its results, as shown")
+        } else {
+            format!("Its {shown} result rows, as shown")
+        };
+        Some(CurrentView {
+            item: export::Item::Rows {
+                source: export::Source::rows(&label),
+                rows,
+            },
+            label,
+            detail,
+        })
+    }
+
+    fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export.is_some() {
+            return;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        let tables = self
+            .catalog
+            .tables()
+            .iter()
+            .map(|entry| (entry.schema.clone(), entry.name.clone()))
+            .collect();
+        let current = self.current_view(cx);
+        let connection = self.connection.clone();
+        let database = self.target.database.clone();
+        let loading = !self.catalog_loaded;
+        let sheet =
+            cx.new(|cx| ExportSheet::new(connection, database, current, tables, loading, cx));
+        let subscription = cx.subscribe_in(
+            &sheet,
+            window,
+            |workspace, _, _: &ExportClosed, window, cx| {
+                workspace.export = None;
+                if let Some(focus) = workspace.palette_return.take() {
+                    window.focus(&focus);
+                }
+                cx.notify();
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&sheet, cx));
+        self.export = Some((sheet, subscription));
+        cx.notify();
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -956,6 +1046,7 @@ impl Workspace {
             Action::ToggleSidebar => self.toggle_sidebar(cx),
             Action::ToggleInspector => self.toggle_inspector(cx),
             Action::ShowFilters => self.show_filters(window, cx),
+            Action::Export => self.open_export(window, cx),
             Action::ViewCell => {
                 if let Some(results) = self.active_results(cx) {
                     results.update(cx, |results, cx| results.toggle_viewer(cx));
@@ -1160,6 +1251,14 @@ impl Workspace {
                         )),
                     )
                 },
+            )
+            .child(
+                IconButton::new("open-export", IconKind::ArrowUpTray, "Export")
+                    .shortcut(shortcut("⇧⌘E", "Ctrl+Shift+E"))
+                    .active(self.export.is_some())
+                    .on_click(
+                        cx.listener(|workspace, _, window, cx| workspace.open_export(window, cx)),
+                    ),
             )
             .child(
                 IconButton::new("open-palette", IconKind::MagnifyingGlass, "Open anything")
@@ -1872,6 +1971,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &OpenPalette, window, cx| {
                 workspace.toggle_palette(window, cx)
             }))
+            .on_action(cx.listener(|workspace, _: &OpenExport, window, cx| {
+                workspace.open_export(window, cx)
+            }))
             .on_action(|_: &OpenConnection, _, cx| Self::open_connection(cx))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)
@@ -1911,6 +2013,20 @@ impl Render for Workspace {
             )
             .when_some(self.palette.as_ref(), |root, (palette, _)| {
                 root.child(self.palette_overlay(palette.clone(), cx))
+            })
+            .when_some(self.export.as_ref(), |root, (sheet, _)| {
+                // A sheet: the workspace behind it takes no clicks.
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .pt(px(56.0))
+                        .bg(gpui::rgba(0x0f172a1f))
+                        .occlude()
+                        .child(sheet.clone()),
+                )
             })
             .when(self.panel_resize.is_some(), |root| {
                 root.child(

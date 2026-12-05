@@ -3,6 +3,7 @@
 pub mod app;
 pub mod db;
 pub mod drafts;
+pub mod export;
 pub mod icons;
 pub mod profiles;
 pub mod query_log;

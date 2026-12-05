@@ -113,6 +113,25 @@ pages. Views and tables without such a key show at most the first 1,000 rows.
 Pages reflect the current database, so edits from another session can shift
 rows between pages. SQL editor results still stop at 1,000 rows.
 
+## Exporting
+
+Press ⇧⌘E (Ctrl+Shift+E elsewhere), use the export button in the toolbar, or
+choose **Export…** in the command palette. On the left, pick what to export:
+
+- **Current view**: the table in front with its filters and sort (every matching
+  row, not just the page on screen), or the rows a query tab shows.
+- **Tables**: tick schemas and tables. A schema's box shows whether all, some,
+  or none of its tables are ticked.
+
+On the right, pick CSV, JSON, SQL (`INSERT` statements) or XLSX, and its options,
+then **Export…** and choose where. Several tables as CSV go into a folder, one
+file each; the other formats write one file. Rows stream from the server inside
+a read-only transaction with no time limit, so tables of any size export; Cancel
+(or Esc) stops it and removes the partial file. JSON and XLSX keep numbers,
+booleans and JSON columns typed. In CSV, NULL is an empty field and empty text
+is `""`. XLSX sheets hold at most 1,048,575 rows; the rest are counted and
+reported. The SQL file has no `CREATE TABLE`.
+
 Press ⌘Y (Ctrl+Y elsewhere) or double-click a cell to open the cell viewer: the
 whole value under the cell, JSON pretty-printed, with **Copy**. The arrow keys
 move it from cell to cell; ⌘Y again or Esc closes it. Very long values show their

@@ -568,6 +568,185 @@ async fn runs_typed_sql_with_writes_and_commits_each_statement() {
     connection.close().await;
 }
 
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn exports_whole_tables_with_filters_sort_and_cancellation() {
+    use db_connect_gpui::export::{
+        self, Destination, Failure, Format, Item, Options, Progress, Source,
+    };
+    use std::sync::Arc;
+
+    let connection = connect_fixture().await;
+    let schema = "db_connect_export";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.items (id int primary key, label text, price numeric, meta jsonb)"),
+        format!(
+            "insert into {schema}.items select n, case when n % 10 = 0 then null else 'item ' || n end, \
+             n * 1.5, jsonb_build_object('n', n) from generate_series(1, 2500) n"
+        ),
+        format!("create table {schema}.empty (id int)"),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let table = |name: &str, conditions: Vec<Condition>, sort: Option<Sort>| Item::Table {
+        source: Source::new(schema, name),
+        conditions,
+        sort,
+    };
+    let run = |items: Vec<Item>, format: Format, destination: Destination| {
+        let connection = connection.clone();
+        async move {
+            let (handles, cancellations): (Vec<_>, Vec<_>) =
+                items.iter().map(|_| cancellable_read()).unzip();
+            let report = export::run(
+                connection,
+                items,
+                cancellations,
+                format,
+                Options::default(),
+                destination,
+                Arc::new(Progress::default()),
+            )
+            .await;
+            drop(handles);
+            report
+        }
+    };
+
+    // Past the grid's 1,000-row page: every row, in key order.
+    let csv = dir.path().join("items.csv");
+    let report = run(
+        vec![table("items", vec![], None)],
+        Format::Csv,
+        Destination::File(csv.clone()),
+    )
+    .await
+    .expect("csv export");
+    assert_eq!(report.rows(), 2500);
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2501);
+    assert_eq!(lines[0], "id,label,price,meta");
+    assert_eq!(lines[1], "1,item 1,1.5,\"{\"\"n\"\": 1}\"");
+    assert_eq!(lines[10], "10,,15.0,\"{\"\"n\"\": 10}\"");
+
+    // The current view: its filters and sort, every matching row.
+    let json = dir.path().join("view.json");
+    let filtered = table(
+        "items",
+        vec![Condition {
+            column: "id".into(),
+            operator: Operator::Greater,
+            value: "2490".into(),
+        }],
+        Some(Sort {
+            column: "id".into(),
+            direction: SortDirection::Descending,
+        }),
+    );
+    run(
+        vec![filtered],
+        Format::Json,
+        Destination::File(json.clone()),
+    )
+    .await
+    .expect("json export");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    let rows = parsed.as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0]["id"], 2500);
+    assert_eq!(rows[0]["price"], serde_json::json!(3750.0));
+    assert_eq!(rows[0]["meta"]["n"], 2500);
+
+    // Several tables as CSV, one file each; an empty table still gets its header.
+    let folder = dir.path().join("all");
+    std::fs::create_dir(&folder).unwrap();
+    let report = run(
+        vec![table("items", vec![], None), table("empty", vec![], None)],
+        Format::Csv,
+        Destination::Folder(folder.clone()),
+    )
+    .await
+    .expect("folder export");
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(folder.join(format!("{schema}.empty.csv"))).unwrap(),
+        "id\n"
+    );
+
+    // The SQL file loads back into a copy of the table.
+    let sql = dir.path().join("items.sql");
+    run(
+        vec![table("items", vec![], None)],
+        Format::Sql,
+        Destination::File(sql.clone()),
+    )
+    .await
+    .expect("sql export");
+    connection
+        .execute(&format!("create table {schema}.copy (like {schema}.items)"))
+        .await
+        .unwrap();
+    let script = std::fs::read_to_string(&sql).unwrap().replace(
+        &format!("\"{schema}\".\"items\""),
+        &format!("\"{schema}\".\"copy\""),
+    );
+    let pieces: Vec<String> = statements(&script)
+        .into_iter()
+        .map(|range| script[range].to_string())
+        .collect();
+    let (_handle, cancellation) = cancellable_read();
+    connection
+        .run_cancellable(&pieces, 1, cancellation, Access::ReadWrite)
+        .await
+        .expect("the export loads");
+    let same = connection
+        .run_statements(
+            &[format!(
+                "select count(*) from (select * from {schema}.items except select * from {schema}.copy) d"
+            )],
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(same.result.unwrap().rows[0][0].as_deref(), Some("0"));
+
+    // A cancelled export leaves no file behind.
+    let cancelled = dir.path().join("cancelled.xlsx");
+    let (handle, cancellation) = cancellable_read();
+    handle.cancel();
+    let failure = export::run(
+        connection.clone(),
+        vec![table("items", vec![], None)],
+        vec![cancellation],
+        Format::Xlsx,
+        Options::default(),
+        Destination::File(cancelled.clone()),
+        Arc::new(Progress::default()),
+    )
+    .await
+    .expect_err("cancelled");
+    assert_eq!(failure, Failure::Cancelled);
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains("cancelled")));
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
 async fn connect_fixture() -> Connection {
     let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".into());
     Connection::connect(from_env(&password), TIMEOUT)

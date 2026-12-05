@@ -322,6 +322,11 @@ impl ResultGrid {
         self.select(cell, cx);
     }
 
+    /// The rows on screen, for exporting a query's results.
+    pub fn rows(&self) -> Option<&RowSet> {
+        self.grid.as_ref().map(|grid| &grid.set)
+    }
+
     /// ⌘Y: opens the viewer on the selected cell, or closes it. With no cell
     /// selected there is nothing to show.
     pub fn toggle_viewer(&mut self, cx: &mut Context<Self>) {

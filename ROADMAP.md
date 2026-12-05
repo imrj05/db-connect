@@ -33,7 +33,7 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 250 offline tests passed.
+Verification on macOS: format, all-target check, build, and 265 offline tests passed.
 The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
@@ -195,8 +195,8 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 249 offline tests passed. One optional Keychain round trip is ignored. |
-| Integration | 1 offline test and 19 live database tests cover authentication, committed writes, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
+| Library | 264 offline tests passed. One optional Keychain round trip is ignored. |
+| Integration | 1 offline test and 20 live database tests cover authentication, committed writes, streaming exports, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
 
@@ -256,8 +256,9 @@ checkbox above.
 - [x] Cell viewer: `⌘Y`, double-click, or the palette (2026-12-05).
 - [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV.
 - [ ] `⌘K` to open a database (switch databases on the same server).
-- [ ] Overlays: the confirmation modal and the export sheet (§14 order of work).
-- [ ] Components: `SearchField`, `Select`, `Checkbox`, `SegmentedControl`,
+- [x] Export sheet: tables or the current view to CSV, JSON, SQL or XLSX (2026-12-05).
+- [ ] Overlays: the confirmation modal (§14 order of work).
+- [ ] Components: `SearchField`, `Select`, `SegmentedControl` (the export sheet's is local),
   `Badge`, and generic `Modal` / `Sheet`.
 - [ ] Inspector for more than one selected row; horizontal arrow-key scrolling in the grid.
 - [ ] Paging for SQL editor results (capped at 1,000 rows today).
@@ -269,7 +270,8 @@ checkbox above.
 
 - [ ] MySQL, SQLite; MongoDB and Redis designs.
 - [ ] SSH tunnels with host-key verification.
-- [ ] Editing rows (pending changes, commit with `⌘S`), import/export, schema diff, ER diagrams.
+- [ ] Editing rows (pending changes, commit with `⌘S`), import, schema diff, ER diagrams.
+- [ ] Export `CREATE TABLE` with SQL; export a query's full results, not just the rows shown.
 - [ ] Secret redaction for crash reports and exports (neither exists yet).
 - [ ] Windows and Linux builds and credential stores; platform bundles with icons;
   packaging, updates and licensing.
@@ -355,6 +357,24 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-05** — Export sheet. ⇧⌘E, the toolbar's export button, or Export… in
+  the palette opens a sheet: on the left, Current view (the front table with its
+  filters and sort, or a query tab's shown rows) or a tree of schemas and tables
+  with tri-state checkboxes; on the right, CSV, JSON, SQL or XLSX and their
+  options. Export… asks where with the system save panel (a folder for several
+  CSVs), then streams every row from the server in a read-only transaction with
+  no statement timeout, writing as rows arrive (XLSX in constant-memory mode),
+  with a live row count and Cancel. Files are written as `.part` and renamed when
+  complete, so a cancelled or failed export leaves nothing half-written, and an
+  older file of that name survives. JSON keeps numbers (every digit), booleans
+  and JSON columns typed; CSV tells NULL from empty text; SQL batches rows per
+  INSERT and loads back into an identical table (live-tested); XLSX names sheets
+  within Excel's rules and counts rows past its limit. New: `rust_xlsxwriter`
+  (MIT/Apache) and a tri-state `Checkbox` component. Also fixed: checkbox ticks
+  were invisible (GPUI paints an SVG only with a text colour), including the
+  connection form's Save-password box. 15 unit tests and a live test; driven on
+  macOS (current view, schema tick, XLSX and CSV, save panel, the done screen).
 
 - **2026-12-05** — Cell viewer. ⌘Y, a double-click, or "Show Cell Value" in the
   palette opens a popover under the selected cell with its whole value: JSON

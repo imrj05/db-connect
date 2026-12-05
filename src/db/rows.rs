@@ -16,6 +16,8 @@ use sqlx::{
     Row,
 };
 
+use futures_util::StreamExt;
+
 use super::{Access, Column, Connection, DbError, ReadCancellation};
 
 /// The rows of one table, as the grid shows them.
@@ -114,6 +116,12 @@ pub struct Condition {
     pub value: String,
 }
 
+/// Where [`Connection::export_rows`] sends what it reads.
+pub trait RowSink: Send {
+    fn columns(&mut self, columns: &[Column]) -> Result<(), String>;
+    fn row(&mut self, values: &[Option<String>]) -> Result<(), String>;
+}
+
 impl Connection {
     /// Reads up to `limit` rows of `schema.table` that meet every condition,
     /// in the server's order.
@@ -185,6 +193,55 @@ impl Connection {
             rows: to_row_set(columns, fetched, limit)?,
             pageable,
         })
+    }
+
+    /// Streams every row of `schema.table` that meets the conditions to
+    /// `sink`, in `sort` order and then the primary key's (so the output is
+    /// stable), with no row limit and no statement timeout. The sink gets the
+    /// columns before any row. Returns how many rows were read. An `Err` from
+    /// the sink stops the read with that message.
+    pub async fn export_rows(
+        &self,
+        schema: &str,
+        table: &str,
+        conditions: &[Condition],
+        sort: Option<&Sort>,
+        mut cancellation: ReadCancellation,
+        sink: &mut dyn RowSink,
+    ) -> Result<u64, DbError> {
+        self.read_transaction_with(
+            Access::ReadOnly,
+            None,
+            Some(&mut cancellation),
+            async |tx| {
+                let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
+                let (found, key) = Self::read_page_columns(&mut **tx, schema, table).await?;
+                sink.columns(&found).map_err(DbError::Failed)?;
+                let filter = where_clause(conditions, &found).map_err(DbError::Failed)?;
+                let statement = export_statement(&relation, &found, &filter, sort, &key)?;
+                let mut query = sqlx::query(&statement);
+                for value in filter.values {
+                    query = query.bind(value);
+                }
+                let mut rows = query.fetch(&mut **tx);
+                let mut count = 0;
+                let mut values = Vec::with_capacity(found.len());
+                while let Some(row) = rows.next().await {
+                    let row = row.map_err(|error| page_error(error, sort))?;
+                    values.clear();
+                    for index in 0..found.len() {
+                        values.push(
+                            row.try_get::<Option<String>, _>(index)
+                                .map_err(DbError::from_sqlx)?,
+                        );
+                    }
+                    sink.row(&values).map_err(DbError::Failed)?;
+                    count += 1;
+                }
+                Ok(count)
+            },
+        )
+        .await
     }
 
     async fn read_rows(
@@ -409,6 +466,21 @@ fn page_statement(
     }
     let next = filter.values.len() + 1;
     Ok(format!("{statement} limit ${next} offset ${}", next + 1))
+}
+
+/// [`page_statement`] without the limit and offset: every matching row.
+fn export_statement(
+    relation: &str,
+    columns: &[Column],
+    filter: &WhereClause,
+    sort: Option<&Sort>,
+    key: &[String],
+) -> Result<String, DbError> {
+    let paged = page_statement(relation, columns, filter, sort, key)?;
+    let cut = paged
+        .rfind(" limit $")
+        .expect("page statements end with their limit");
+    Ok(paged[..cut].to_string())
 }
 
 fn select_from(relation: &str, columns: &[Column], where_sql: &str) -> String {

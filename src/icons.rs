@@ -40,6 +40,8 @@ pub enum IconKind {
     LockClosed,
     /// A production window with writes unlocked.
     LockOpen,
+    /// Export.
+    ArrowUpTray,
 }
 
 /// How much emphasis an icon carries; decides the colour baked into the SVG.
@@ -55,7 +57,7 @@ pub enum IconTone {
     OnAccent,
 }
 
-const ALL: [IconKind; 17] = [
+const ALL: [IconKind; 18] = [
     IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
@@ -73,6 +75,7 @@ const ALL: [IconKind; 17] = [
     IconKind::PanelRight,
     IconKind::LockClosed,
     IconKind::LockOpen,
+    IconKind::ArrowUpTray,
 ];
 
 impl IconKind {
@@ -100,6 +103,7 @@ impl IconKind {
             Self::PanelRight => "panel-right",
             Self::LockClosed => "lock-closed",
             Self::LockOpen => "lock-open",
+            Self::ArrowUpTray => "arrow-up-tray",
         }
     }
 
@@ -128,6 +132,7 @@ impl IconKind {
             Self::PanelRight => panel("M15 4.5v15"),
             Self::LockClosed => outline(icon_name::LockClosed),
             Self::LockOpen => outline(icon_name::LockOpen),
+            Self::ArrowUpTray => outline(icon_name::ArrowUpTray),
         }
     }
 }

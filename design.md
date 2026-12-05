@@ -326,6 +326,21 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   on the button (`Send`, `Delete 3 rows`) — never "OK".
 - **Export sheet:** item tree with tri-state checkboxes, format tabs (CSV/JSON/SQL/XLSX),
   options, filename, `Export…`.
+  **Built 2026-12-05** (`src/ui/export_sheet.rs`, writers in `src/export.rs`):
+  760×480, 56px from the top over a 12% dim, opened by `⇧⌘E`, the toolbar's
+  `arrow-up-tray`, or the palette. Left (280px): **Current view** (the front
+  table with its filters and sort, or a query tab's shown rows) above the
+  **Tables** tree: schemas with a chevron, a tri-state `Checkbox` and "2 of 9",
+  tables indented. Ticking in the tree leaves Current view. Right: format tabs as
+  a segmented control, then that format's options (header row, separator and
+  NULL word for CSV; one key per line for JSON; rows per `INSERT` for SQL; header
+  for XLSX) with a short note on what the file holds. Footer: what goes where
+  ("public.orders to orders.csv"), Cancel, `Export…`. The filename is the save
+  panel's, which suggests `<table>.<ext>` or `<database>.<ext>`; several tables
+  as CSV pick a folder instead. While it runs the sheet shows the table, its
+  position, and a live row count with Cancel (Esc does the same); then
+  "Exported 12,345 rows from 3 tables", where, rows XLSX left out, Show in
+  Finder and Done. Failures name the table and say nothing was saved.
 - **Palette:** fuzzy query, grouped results (tables, queries, actions), each row shows
   icon + name + context and, for actions, its shortcut right-aligned in `text_muted`
   (TablePlus prints it in uppercase orange; ours stays neutral so orange keeps meaning

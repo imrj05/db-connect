@@ -179,6 +179,17 @@ impl TableView {
         }
     }
 
+    /// The table and, for the page on screen, its filters and sort: what
+    /// "Current view" exports.
+    pub fn view(&self) -> (TableRef, Vec<Condition>, Option<Sort>) {
+        let request = self.page.as_ref().map(|page| &page.request);
+        (
+            self.table.clone(),
+            request.map_or_else(Vec::new, |request| request.conditions.clone()),
+            request.and_then(|request| request.sort.clone()),
+        )
+    }
+
     pub fn results(&self) -> &Entity<ResultGrid> {
         &self.results
     }

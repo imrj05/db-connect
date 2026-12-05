@@ -1287,7 +1287,8 @@ impl ConnectionForm {
                         box_.child(
                             svg()
                                 .path(IconKind::Check.path(IconTone::OnAccent))
-                                .size(px(12.0)),
+                                .size(px(12.0))
+                                .text_color(theme.accent_text),
                         )
                     }),
             )

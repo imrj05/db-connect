@@ -1,4 +1,5 @@
 mod button;
+mod checkbox;
 mod code_editor;
 mod code_lines;
 mod edit_menu;
@@ -10,6 +11,7 @@ mod text_edit;
 mod text_field;
 
 pub use button::Button;
+pub use checkbox::{CheckState, Checkbox};
 pub use code_editor::{bind_keys as bind_code_editor_keys, CodeEditor, CompletionSource};
 pub use empty_state::EmptyState;
 pub use icon_button::IconButton;

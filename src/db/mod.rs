@@ -15,7 +15,7 @@ pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome};
 pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};
 pub use rows::{
-    escape_like, quote_ident, select_statement, where_clause, Condition, Operator, RowSet, Sort,
-    SortDirection, TablePage, WhereClause,
+    escape_like, quote_ident, select_statement, where_clause, Condition, Operator, RowSet, RowSink,
+    Sort, SortDirection, TablePage, WhereClause,
 };
 pub use runtime::{run, spawn};

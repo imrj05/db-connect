@@ -1,6 +1,7 @@
 mod components;
 mod connections;
 mod explorer;
+mod export_sheet;
 mod gallery;
 mod grid;
 mod history;
@@ -20,6 +21,7 @@ pub use components::{
 pub(crate) use connections::bind_keys as bind_welcome_keys;
 pub use connections::{ConnectionForm, Target};
 pub use explorer::Explorer;
+pub use export_sheet::bind_keys as bind_export_sheet_keys;
 pub use gallery::Gallery;
 pub use grid::bind_keys as bind_grid_keys;
 pub use query::bind_keys as bind_query_keys;
