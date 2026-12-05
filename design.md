@@ -324,6 +324,13 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   `Discard` and `Commit` in the footer, `Open in Window` for a long session.
 - **Confirmation:** states the exact statements, names the environment, and uses a verb
   on the button (`Send`, `Delete 3 rows`) — never "OK".
+  **Built 2026-12-05** (`src/ui/confirm.rs`): 480 wide, 96px from the top over a
+  20% dim; a 13/600 title, a 12px muted message, the statements in a Menlo box
+  (scrolls past 220px), then `Cancel` and the `danger` verb button, right-aligned.
+  Used for held writes ("Run on billing"), Clear history ("Clear 3 runs"), and
+  deleting a saved query or a connection. The modal itself takes focus, not a
+  button, so a stray Enter does nothing; Tab cycles Cancel → verb inside it; Esc
+  cancels and focus returns to where it was.
 - **Export sheet:** item tree with tri-state checkboxes, format tabs (CSV/JSON/SQL/XLSX),
   options, filename, `Export…`.
   **Built 2026-12-05** (`src/ui/export_sheet.rs`, writers in `src/export.rs`):
@@ -380,10 +387,10 @@ environment word; the toolbar lock (Heroicons `lock-closed` / `lock-open`, activ
 when open) and the palette toggle it, per window, never saved. Guarded runs start
 in a `READ ONLY` transaction; a statement PostgreSQL refuses as a write (`25006`)
 stops the run. Locked, the results area says so and names the way out. Otherwise
-the confirmation sits in the results area, not a modal: "Statement 2 of 3 writes
-to billing", why it asks, the statement, then **Run on billing** (the new `danger`
-button) and **Don't run**. Neither button takes focus, so an Enter meant for the
-editor can't confirm a write. A write confirmed or run on local/dev commits per
+the confirmation modal of §9 asks: "Statement 2 of 3 writes to billing", why it
+asks, every statement left to run, then **Cancel** and **Run on billing** (the
+`danger` button). Cancel leaves the tab saying "Not run. Nothing was written."
+Locking the window while it asks withdraws it. A write confirmed or run on local/dev commits per
 statement, and the run bar says "3 rows changed".
 
 ## 11. Keyboard
@@ -460,7 +467,7 @@ rows come from `Connection::rows` in `src/db/rows.rs`.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
 virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → ~~completion~~ → overlays
-(confirm, ~~palette~~, export).
+(~~confirm~~, ~~palette~~, ~~export~~).
 
 ## 15. SQL editor and completion
 

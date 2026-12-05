@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, rgba, App, ClickEvent, ElementId, FontWeight, MouseButton, SharedString,
-    Window,
+    div, prelude::*, px, rgba, App, ClickEvent, ElementId, FocusHandle, FontWeight, MouseButton,
+    SharedString, Window,
 };
 
 use crate::theme::Theme;
@@ -33,6 +33,8 @@ pub struct Button {
     label: SharedString,
     variant: ButtonVariant,
     disabled: bool,
+    /// A handle the owner moves focus with, as a modal does to keep Tab inside it.
+    focus: Option<FocusHandle>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -46,6 +48,7 @@ impl Button {
             label: label.into(),
             variant: ButtonVariant::Secondary,
             disabled: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -62,6 +65,12 @@ impl Button {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Focuses through `focus` instead of a handle of the button's own.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -134,6 +143,9 @@ impl RenderOnce for Button {
             .border_color(rgba(0x00000000));
 
         if let (false, Some(on_click)) = (self.disabled, self.on_click) {
+            if let Some(focus) = &self.focus {
+                button = button.track_focus(focus);
+            }
             button = button
                 // A disabled button is skipped by Tab.
                 .tab_index(0)

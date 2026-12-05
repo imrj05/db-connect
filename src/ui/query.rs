@@ -21,6 +21,7 @@ use gpui::{
 use std::rc::Rc;
 
 use super::components::{Button, Cancelled, CodeEditor, Submitted, TextField};
+use super::confirm::Request;
 use super::grid::{ResultGrid, ROW_LIMIT};
 use crate::db::{self, Access, Connection};
 use crate::profiles::{Environment, WriteGuard};
@@ -198,7 +199,12 @@ pub fn writes_heading(statement: usize, total: usize, database: &str) -> String 
 }
 
 /// Why the confirmation asks, and what confirming does.
-pub fn confirm_text(environment: Environment, database: &str, after_others: bool) -> String {
+pub fn confirm_text(
+    environment: Environment,
+    database: &str,
+    after_others: bool,
+    remaining: usize,
+) -> String {
     let what = match environment {
         Environment::Production => {
             format!("{database} is a production database, unlocked in this window.")
@@ -210,11 +216,31 @@ pub fn confirm_text(environment: Environment, database: &str, after_others: bool
     } else {
         ""
     };
-    format!(
-        "{what}{before} Nothing has been written yet. Running it commits it, \
-         and the statements after it run with writes too."
-    )
+    let these = if remaining > 1 {
+        format!("these {remaining} statements, in order")
+    } else {
+        "it".to_string()
+    };
+    format!("{what}{before} Nothing has been written yet. Running commits {these}.")
 }
+
+/// The modal that asks before a held write runs: every statement left.
+pub fn write_request(environment: Environment, database: &str, pending: &PendingWrite) -> Request {
+    Request {
+        title: writes_heading(pending.statement, pending.total, database),
+        message: confirm_text(
+            environment,
+            database,
+            pending.statement > 1,
+            pending.pieces.len(),
+        ),
+        statements: pending.pieces.clone(),
+        verb: format!("Run on {database}"),
+    }
+}
+
+/// A write is waiting for the person to confirm it; the workspace asks.
+pub struct WriteHeld;
 
 /// The transaction mode a run starts in under `guard`.
 pub fn first_access(guard: WriteGuard) -> Access {
@@ -533,8 +559,18 @@ impl QueryView {
         self.start(pieces, sql, 1, first_access(self.guard()), cx);
     }
 
+    /// What to ask while a write waits for confirmation.
+    pub fn write_request(&self) -> Option<Request> {
+        match &self.status {
+            Status::Confirm(pending) => {
+                Some(write_request(self.environment, &self.database, pending))
+            }
+            _ => None,
+        }
+    }
+
     /// Runs the write waiting for confirmation, and the statements after it.
-    fn confirm_write(&mut self, cx: &mut Context<Self>) {
+    pub fn confirm_write(&mut self, cx: &mut Context<Self>) {
         let Status::Confirm(pending) = &self.status else {
             return;
         };
@@ -548,7 +584,7 @@ impl QueryView {
         );
     }
 
-    fn decline_write(&mut self, cx: &mut Context<Self>) {
+    pub fn decline_write(&mut self, cx: &mut Context<Self>) {
         if matches!(self.status, Status::Confirm(_)) {
             self.status = Status::NotRun;
             cx.notify();
@@ -655,17 +691,20 @@ impl QueryView {
                 sql,
             }),
         };
+        if matches!(self.status, Status::Confirm(_)) {
+            cx.emit(WriteHeld);
+        }
         cx.notify();
     }
 
-    /// The results area while a write waits, or after a locked window refused one.
-    fn write_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    /// The results area while a write waits for the modal, or after a
+    /// locked window refused one.
+    fn write_panel(&self, theme: Theme) -> Option<gpui::AnyElement> {
         let database = self.database.clone();
-        let (heading, body, pending) = match &self.status {
+        let (heading, body) = match &self.status {
             Status::Confirm(pending) => (
                 writes_heading(pending.statement, pending.total, &database),
-                confirm_text(self.environment, &database, pending.statement > 1),
-                Some(pending),
+                "Nothing has been written. Run it or cancel in the dialog.".to_string(),
             ),
             Status::Locked { statement, total } => (
                 writes_heading(*statement, *total, &database),
@@ -673,12 +712,10 @@ impl QueryView {
                     "{database} is a production database, and this window is read-only. \
                      Nothing was written. Unlock writes with the lock in the toolbar, then run it again."
                 ),
-                None,
             ),
             _ => return None,
         };
-
-        let mut panel = div()
+        let panel = div()
             .size_full()
             .p_4()
             .flex()
@@ -698,48 +735,13 @@ impl QueryView {
                     .text_color(theme.text_muted)
                     .child(body),
             );
-        if let Some(pending) = pending {
-            let statement: SharedString = pending.pieces[0].trim().to_string().into();
-            panel = panel
-                .child(
-                    div()
-                        .max_w(px(560.0))
-                        .max_h(px(96.0))
-                        .overflow_hidden()
-                        .p_2()
-                        .rounded(px(4.0))
-                        .bg(theme.surface_muted)
-                        .border_1()
-                        .border_color(theme.border)
-                        .font_family("Menlo")
-                        .text_size(px(12.0))
-                        .text_color(theme.text)
-                        .child(statement),
-                )
-                .child(
-                    // Neither button takes focus by itself: an Enter meant for
-                    // the editor must never confirm a write.
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new("confirm-write", format!("Run on {database}"))
-                                .danger()
-                                .on_click(cx.listener(|view, _, _, cx| view.confirm_write(cx))),
-                        )
-                        .child(
-                            Button::new("decline-write", "Don't run")
-                                .on_click(cx.listener(|view, _, _, cx| view.decline_write(cx))),
-                        ),
-                );
-        }
         Some(panel.into_any_element())
     }
 }
 
 impl EventEmitter<QueryRan> for QueryView {}
 impl EventEmitter<SaveRequest> for QueryView {}
+impl EventEmitter<WriteHeld> for QueryView {}
 
 impl Render for QueryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -808,7 +810,7 @@ impl Render for QueryView {
 
         let results = match &self.status {
             Status::Confirm(_) | Status::Locked { .. } => self
-                .write_panel(theme, cx)
+                .write_panel(theme)
                 .unwrap_or_else(|| div().into_any_element()),
             Status::Failed(error) => div()
                 .size_full()
@@ -927,12 +929,28 @@ mod tests {
             writes_heading(2, 3, "billing"),
             "Statement 2 of 3 writes to billing"
         );
-        let staging = confirm_text(Environment::Staging, "billing", true);
+        let staging = confirm_text(Environment::Staging, "billing", true, 1);
         assert!(staging
             .starts_with("billing is a staging database. The statements before it ran read-only."));
-        let production = confirm_text(Environment::Production, "billing", false);
+        let production = confirm_text(Environment::Production, "billing", false, 2);
         assert!(production
             .starts_with("billing is a production database, unlocked in this window. Nothing"));
+        assert!(production.ends_with("Running commits these 2 statements, in order."));
+    }
+
+    #[test]
+    fn the_write_modal_lists_every_statement_left() {
+        let pending = PendingWrite {
+            pieces: vec!["delete from invoices".to_string(), "select 1".to_string()],
+            statement: 2,
+            total: 3,
+            sql: "select 0;\ndelete from invoices;\nselect 1;".to_string(),
+        };
+        let request = write_request(Environment::Staging, "billing", &pending);
+        assert_eq!(request.title, "Statement 2 of 3 writes to billing");
+        assert_eq!(request.statements, pending.pieces);
+        assert_eq!(request.verb, "Run on billing");
+        assert!(request.message.contains("staging"));
     }
 
     #[test]

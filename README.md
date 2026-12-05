@@ -161,8 +161,13 @@ What happens to a statement that writes depends on the profile's environment:
 
 - **Local** and **Development**: it runs and commits.
 - **Staging**: the run starts read-only. If PostgreSQL refuses a statement as a
-  write, the editor stops there and asks; **Run on *database*** runs it and the
-  statements after it with writes, and **Don't run** writes nothing.
+  write, the editor stops there and a confirmation lists every statement left to
+  run; **Run on *database*** runs them with writes, and **Cancel** (or Esc)
+  writes nothing. Nothing in the dialog is focused when it opens, so a stray
+  Enter can't confirm; Tab reaches the buttons.
+
+Clearing the query history, deleting a saved query, and deleting a connection
+ask in the same dialog first.
 - **Production**: the window opens read-only (`READ-ONLY` in the environment bar),
   and a statement that writes is refused. The lock in the toolbar (or "Unlock
   Writes in This Window" in the command palette) unlocks writes for that window

@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::components::{Button, Cancelled, FocusNext, FocusPrevious, Submitted, TextField};
+use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
@@ -175,7 +176,9 @@ pub struct ConnectionForm {
     profiles: Profiles,
     secrets: Rc<dyn Secrets>,
     selected: Option<u64>,
-    confirming_delete: bool,
+    /// The confirmation modal asking to delete profile `id`, and where focus
+    /// goes back to if the answer is no.
+    confirming_delete: Option<DeleteAsk>,
     notice: Option<Notice>,
     pending: Option<Pending>,
     _field_listeners: Vec<Subscription>,
@@ -244,7 +247,7 @@ impl ConnectionForm {
             profiles,
             secrets,
             selected,
-            confirming_delete: false,
+            confirming_delete: None,
             notice: None,
             pending: None,
             _field_listeners: field_listeners,
@@ -335,7 +338,6 @@ impl ConnectionForm {
             Sheet::Edit(id) => self.profiles.get(id),
         };
         self.notice = None;
-        self.confirming_delete = false;
         self.tls_picker = None;
         self.password_unavailable = false;
         let (name, host, port, database, user, password) = if let Some(profile) = profile {
@@ -468,7 +470,6 @@ impl ConnectionForm {
         self.sheet = Some(Sheet::Edit(id));
         self.selected = Some(id);
         self.reveal_profile(id, cx);
-        self.confirming_delete = false;
 
         let account = crate::profiles::secret_account(id);
         self.notice = Some(
@@ -503,14 +504,47 @@ impl ConnectionForm {
         cx.notify();
     }
 
-    /// The first press asks; the second deletes the profile and its password.
-    fn delete(&mut self, cx: &mut Context<Self>) {
+    /// Asks in the confirmation modal before the profile goes.
+    fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Edit(id)) = self.sheet.filter(|_| self.pending.is_none()) else {
             return;
         };
-        if !self.confirming_delete {
-            self.confirming_delete = true;
-            cx.notify();
+        let Some(profile) = self.profiles.get(id) else {
+            return;
+        };
+        let modal = cx.new(|cx| Confirmation::new(delete_request(profile), cx));
+        let subscription = cx.subscribe_in(
+            &modal,
+            window,
+            |form, _, answer: &ConfirmEvent, window, cx| {
+                let Some(ask) = form.confirming_delete.take() else {
+                    return;
+                };
+                match answer {
+                    ConfirmEvent::Confirmed => form.delete(ask.id, cx),
+                    ConfirmEvent::Cancelled => {
+                        if let Some(focus) = ask.focus_return {
+                            window.focus(&focus);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
+        let focus_return = window.focused(cx);
+        window.focus(&modal.focus_handle(cx));
+        self.confirming_delete = Some(DeleteAsk {
+            id,
+            modal,
+            focus_return,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Deletes profile `id` and its password, once the person has confirmed it.
+    fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.sheet != Some(Sheet::Edit(id)) || self.pending.is_some() {
             return;
         }
         let name = self.profiles.get(id).map(|profile| profile.name.clone());
@@ -1481,16 +1515,9 @@ impl ConnectionForm {
             .gap_1()
             .when(editing, |buttons| {
                 buttons.child(
-                    Button::new(
-                        "delete-profile",
-                        if self.confirming_delete {
-                            "Confirm delete"
-                        } else {
-                            "Delete"
-                        },
-                    )
-                    .disabled(busy)
-                    .on_click(cx.listener(|form, _, _, cx| form.delete(cx))),
+                    Button::new("delete-profile", "Delete")
+                        .disabled(busy)
+                        .on_click(cx.listener(|form, _, window, cx| form.ask_delete(window, cx))),
                 )
             })
             .child(div().flex_1())
@@ -1603,7 +1630,8 @@ impl Render for ConnectionForm {
                 };
                 window.focus(&focus);
             }
-        } else if !self.sheet_focus.contains_focused(window, cx) {
+        } else if self.confirming_delete.is_none() && !self.sheet_focus.contains_focused(window, cx)
+        {
             window.focus(&self.name.focus_handle(cx));
         }
         let theme = Theme::default();
@@ -1615,23 +1643,57 @@ impl Render for ConnectionForm {
             .on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
             .child(self.welcome(theme, window, cx))
-            .when_some(self.sheet, |root, sheet| {
-                root.key_context("ConnectionSheet")
-                    .capture_action(cx.listener(|form, _: &FocusNext, window, cx| {
-                        form.cycle_sheet_focus(true, window, cx)
-                    }))
-                    .capture_action(cx.listener(|form, _: &FocusPrevious, window, cx| {
-                        form.cycle_sheet_focus(false, window, cx)
-                    }))
-                    .on_action(cx.listener(|form, _: &DismissSheet, _, cx| {
-                        if form.tls_picker.take().is_some() {
-                            cx.notify();
-                        } else {
-                            form.dismiss_sheet(cx);
-                        }
-                    }))
-                    .child(self.render_sheet(sheet, theme, cx))
+            .when_some(
+                self.sheet.filter(|_| self.confirming_delete.is_none()),
+                |root, sheet| {
+                    root.key_context("ConnectionSheet")
+                        .capture_action(cx.listener(|form, _: &FocusNext, window, cx| {
+                            form.cycle_sheet_focus(true, window, cx)
+                        }))
+                        .capture_action(cx.listener(|form, _: &FocusPrevious, window, cx| {
+                            form.cycle_sheet_focus(false, window, cx)
+                        }))
+                        .on_action(cx.listener(|form, _: &DismissSheet, _, cx| {
+                            if form.tls_picker.take().is_some() {
+                                cx.notify();
+                            } else {
+                                form.dismiss_sheet(cx);
+                            }
+                        }))
+                        .child(self.render_sheet(sheet, theme, cx))
+                },
+            )
+            // While the modal asks, the sheet stays put under it but its
+            // Tab and Esc handling step aside.
+            .when_some(
+                self.sheet.filter(|_| self.confirming_delete.is_some()),
+                |root, sheet| root.child(self.render_sheet(sheet, theme, cx)),
+            )
+            .when_some(self.confirming_delete.as_ref(), |root, ask| {
+                root.child(confirm::overlay(ask.modal.clone()))
             })
+    }
+}
+
+/// The confirmation modal asking to delete a profile.
+struct DeleteAsk {
+    id: u64,
+    modal: Entity<Confirmation>,
+    focus_return: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
+/// What to ask before `profile` is deleted: its name and environment.
+fn delete_request(profile: &Profile) -> Request {
+    Request {
+        title: format!("Delete \"{}\"?", profile.name),
+        message: format!(
+            "This {} connection and its saved password are removed from this Mac. \
+             The database itself isn't touched.",
+            profile.environment.label().to_lowercase()
+        ),
+        statements: Vec::new(),
+        verb: "Delete connection".to_string(),
     }
 }
 

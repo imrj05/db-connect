@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::components::{EmptyState, IconButton};
+use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
@@ -23,8 +24,8 @@ use super::grid::{ColumnsResized, ResultGrid, TableView};
 use super::history::History;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Item, PaletteEvent};
-use super::query::{QueryRan, QueryView, SaveRequest, Saved};
-use super::query_history::{OpenQuery, QueryHistory};
+use super::query::{QueryRan, QueryView, SaveRequest, Saved, WriteHeld};
+use super::query_history::{AskClear, OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
@@ -210,6 +211,22 @@ impl WorkspaceStores {
     }
 }
 
+/// What the confirmation modal asks about.
+enum Subject {
+    /// A query tab's held write.
+    Write(Entity<QueryView>),
+    DeleteSaved(u64),
+    ClearHistory,
+}
+
+/// The confirmation modal while it is open.
+struct Asking {
+    modal: Entity<Confirmation>,
+    subject: Subject,
+    focus_return: Option<gpui::FocusHandle>,
+    _subscription: Subscription,
+}
+
 pub struct Workspace {
     stores: WorkspaceStores,
     connection: Connection,
@@ -231,7 +248,7 @@ pub struct Workspace {
     grids: HashMap<TableRef, (Entity<TableView>, [Subscription; 2])>,
     /// One view per open query tab, by query number, with the subscriptions
     /// that redraw the footer, record its runs, and save it.
-    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 3])>,
+    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 4])>,
     saved_list: Entity<SavedList>,
     query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
@@ -254,6 +271,11 @@ pub struct Workspace {
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
+    /// The confirmation modal while it asks, what it asks about, and where
+    /// focus goes back to.
+    confirmation: Option<Asking>,
+    /// This window, for opening the modal from events that come without it.
+    window: gpui::AnyWindowHandle,
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
@@ -312,7 +334,25 @@ impl Workspace {
                 window,
                 |workspace, _, event: &SavedListEvent, window, cx| match event {
                     SavedListEvent::Open(id) => workspace.open_saved(*id, window, cx),
+                    SavedListEvent::AskDelete(id) => {
+                        let request = workspace
+                            .saved_list
+                            .read(cx)
+                            .get(*id, cx)
+                            .map(super::saved_list::delete_request);
+                        if let Some(request) = request {
+                            workspace.ask(request, Subject::DeleteSaved(*id), window, cx);
+                        }
+                    }
                     SavedListEvent::Deleted(id) => workspace.unlink_saved(*id, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &query_history,
+                window,
+                |workspace, history, _: &AskClear, window, cx| {
+                    let request = history.read(cx).clear_request();
+                    workspace.ask(request, Subject::ClearHistory, window, cx);
                 },
             ),
             cx.on_app_quit(move |workspace, cx| {
@@ -376,6 +416,8 @@ impl Workspace {
             palette: None,
             palette_return: None,
             export: None,
+            confirmation: None,
+            window: handle,
             query_history,
             saved_list,
             field_search,
@@ -554,8 +596,21 @@ impl Workspace {
         let saving = cx.subscribe(&query, |workspace, query, request: &SaveRequest, cx| {
             workspace.save_query(query, request, cx);
         });
-        self.queries
-            .insert(number, (query.clone(), [observing, recording, saving]));
+        // The run that held the write comes back without the window; ask once
+        // the event is over and the window is free.
+        let holding = cx.subscribe(&query, |workspace, query, _: &WriteHeld, cx| {
+            let this = cx.entity().downgrade();
+            let handle = workspace.window;
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |workspace, cx| workspace.ask_write(query, window, cx));
+                });
+            });
+        });
+        self.queries.insert(
+            number,
+            (query.clone(), [observing, recording, saving, holding]),
+        );
         self.tabs.open(Tab::Query(number));
         query
     }
@@ -1020,6 +1075,78 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Asks before a held write runs; a cancel leaves the tab saying so.
+    fn ask_write(&mut self, query: Entity<QueryView>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = query.read(cx).write_request() {
+            self.ask(request, Subject::Write(query), window, cx);
+        }
+    }
+
+    /// Opens the confirmation modal (design.md §9) over the window. Whatever
+    /// it already asked is cancelled first; nothing is ever confirmed unseen.
+    fn ask(
+        &mut self,
+        request: Request,
+        subject: Subject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_return = match self.confirmation.take() {
+            Some(asking) => {
+                self.answer(asking.subject, ConfirmEvent::Cancelled, cx);
+                asking.focus_return
+            }
+            None => window.focused(cx),
+        };
+        if self.palette.is_some() {
+            self.palette = None;
+            self.palette_return = None;
+        }
+        let modal = cx.new(|cx| Confirmation::new(request, cx));
+        let subscription = cx.subscribe_in(
+            &modal,
+            window,
+            |workspace, _, answer: &ConfirmEvent, window, cx| {
+                if let Some(asking) = workspace.confirmation.take() {
+                    workspace.answer(asking.subject, *answer, cx);
+                    if let Some(focus) = asking.focus_return {
+                        window.focus(&focus);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        window.focus(&gpui::Focusable::focus_handle(&modal, cx));
+        self.confirmation = Some(Asking {
+            modal,
+            subject,
+            focus_return,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn answer(&mut self, subject: Subject, answer: ConfirmEvent, cx: &mut Context<Self>) {
+        let confirmed = answer == ConfirmEvent::Confirmed;
+        match subject {
+            Subject::Write(query) => query.update(cx, |query, cx| {
+                if confirmed {
+                    query.confirm_write(cx)
+                } else {
+                    query.decline_write(cx)
+                }
+            }),
+            Subject::DeleteSaved(id) if confirmed => {
+                self.saved_list.update(cx, |list, cx| list.delete(id, cx));
+            }
+            Subject::ClearHistory if confirmed => {
+                self.query_history
+                    .update(cx, |history, cx| history.clear(cx));
+            }
+            Subject::DeleteSaved(_) | Subject::ClearHistory => {}
+        }
+    }
+
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         if let Some(focus) = self.palette_return.take() {
@@ -1079,6 +1206,15 @@ impl Workspace {
             return;
         }
         self.writes_unlocked = unlocked;
+        // Locking withdraws a write that was asking; the tab says it's locked.
+        if !unlocked
+            && matches!(
+                self.confirmation.as_ref().map(|asking| &asking.subject),
+                Some(Subject::Write(_))
+            )
+        {
+            self.confirmation = None;
+        }
         for (query, _) in self.queries.values() {
             query.update(cx, |query, cx| query.set_unlocked(unlocked, cx));
         }
@@ -2027,6 +2163,9 @@ impl Render for Workspace {
                         .occlude()
                         .child(sheet.clone()),
                 )
+            })
+            .when_some(self.confirmation.as_ref(), |root, asking| {
+                root.child(confirm::overlay(asking.modal.clone()))
             })
             .when(self.panel_resize.is_some(), |root| {
                 root.child(

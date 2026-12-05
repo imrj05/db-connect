@@ -28,13 +28,14 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
 | Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness; columns resize by drag, double-click fit and keyboard, driven on macOS |
 | SQL queries | editor with completion, run current / all, one transaction per statement, history, drafts and saved queries kept on disk |
-| Production safety | read-only production with a per-window lock, staging confirmation, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
+| Production safety | read-only production with a per-window lock, staging confirmation in a modal, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
+| Confirmation modal | writes, Clear history, deleting a saved query and deleting a profile; mouse and keyboard (Tab, Enter, Esc) driven on macOS |
 | Query cancellation and timeout | live PostgreSQL tests cover Cancel, closing a read handle, disconnect, and the 30s timeout; UI interaction not yet inspected |
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 265 offline tests passed.
-The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
+Verification on macOS: format, all-target check, build, and 268 offline library tests passed.
+The 16 SCRAM live tests passed again on 2026-12-05 after the confirmation modal; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
 
@@ -195,7 +196,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 264 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 268 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 20 live database tests cover authentication, committed writes, streaming exports, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -257,7 +258,7 @@ checkbox above.
 - [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV.
 - [ ] `⌘K` to open a database (switch databases on the same server).
 - [x] Export sheet: tables or the current view to CSV, JSON, SQL or XLSX (2026-12-05).
-- [ ] Overlays: the confirmation modal (§14 order of work).
+- [x] Overlays: the confirmation modal, for writes and destructive actions (2026-12-05).
 - [ ] Components: `SearchField`, `Select`, `SegmentedControl` (the export sheet's is local),
   `Badge`, and generic `Modal` / `Sheet`.
 - [ ] Inspector for more than one selected row; horizontal arrow-key scrolling in the grid.
@@ -358,6 +359,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-05** — Confirmation modal (design.md §9). One modal (`src/ui/confirm.rs`)
+  now asks before anything that can't be taken back: a write held on staging or
+  unlocked production (replacing the inline panel), Clear in the History tab (it
+  had no confirmation), deleting a saved query and deleting a connection profile
+  (both were a two-step "Confirm delete" button). It says what will happen, names
+  the environment, lists every statement still to run for a write, and confirms
+  with a verb: Run on billing, Clear 3 runs, Delete query, Delete connection.
+  Nothing inside is focused when it opens, so an Enter meant for the editor can't
+  confirm; Tab moves between Cancel and the verb and stays inside; Esc cancels and
+  focus goes back. `Button` gained `track_focus` so the modal can move focus
+  between its buttons. 5 new unit tests; all four flows driven on macOS with the
+  mouse and the keyboard against PostgreSQL 16 and a scratch data folder.
 - **2026-12-05** — Export sheet. ⇧⌘E, the toolbar's export button, or Export… in
   the palette opens a sheet: on the left, Current view (the front table with its
   filters and sort, or a query tab's shown rows) or a tree of schemas and tables

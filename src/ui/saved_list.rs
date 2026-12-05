@@ -2,8 +2,8 @@
 //! by name.
 //!
 //! A click selects one; a double click or Enter opens it (in the tab it is
-//! already open in, if any). Delete asks once more before it removes the
-//! query; the SQL in an open tab stays there as an unsaved query.
+//! already open in, if any). Delete asks in the confirmation modal before it
+//! removes the query; the SQL in an open tab stays there as an unsaved query.
 
 use std::ops::Range;
 
@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::components::{Button, EmptyState};
+use super::confirm::Request;
 use crate::saved_queries::{SavedQueries, SavedQuery};
 use crate::theme::Theme;
 
@@ -36,8 +37,24 @@ pub fn bind_keys(cx: &mut App) {
 pub enum SavedListEvent {
     /// Open saved query `id` (or bring its tab to the front).
     Open(u64),
+    /// Delete was pressed for saved query `id`: ask, then call [`SavedList::delete`].
+    AskDelete(u64),
     /// Saved query `id` was deleted; tabs linked to it become unsaved.
     Deleted(u64),
+}
+
+/// The modal that asks before saved query `query` is deleted.
+pub fn delete_request(query: &SavedQuery) -> Request {
+    Request {
+        title: format!("Delete \"{}\"?", query.name),
+        message: format!(
+            "The saved query is removed from {}'s Queries for good. \
+             A tab that has it open keeps the SQL as an unsaved query.",
+            query.database
+        ),
+        statements: Vec::new(),
+        verb: "Delete query".to_string(),
+    }
 }
 
 /// The SQL's first non-blank line, for the row's second line.
@@ -55,8 +72,6 @@ pub struct SavedList {
     /// Ids in scope, in list order.
     visible: Vec<u64>,
     selected: Option<u64>,
-    /// Delete was pressed once for the selected query; the next press deletes.
-    confirming_delete: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _observe_store: Subscription,
@@ -82,7 +97,6 @@ impl SavedList {
             scope,
             visible: Vec::new(),
             selected: None,
-            confirming_delete: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _observe_store: observe_store,
@@ -114,7 +128,6 @@ impl SavedList {
             id
         });
         self.selected = Some(id);
-        self.confirming_delete = false;
         id
     }
 
@@ -151,16 +164,12 @@ impl SavedList {
             .is_some_and(|selected| !self.visible.contains(&selected))
         {
             self.selected = None;
-            self.confirming_delete = false;
         }
         cx.notify();
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(&id) = self.visible.get(index) {
-            if self.selected != Some(id) {
-                self.confirming_delete = false;
-            }
             self.selected = Some(id);
             self.scroll.scroll_to_item(index, ScrollStrategy::Top);
             cx.notify();
@@ -191,16 +200,15 @@ impl SavedList {
         }
     }
 
-    /// The first press asks; the second deletes.
+    /// Asks the workspace to confirm deleting the selected query.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
-            return;
-        };
-        if !self.confirming_delete {
-            self.confirming_delete = true;
-            cx.notify();
-            return;
+        if let Some(id) = self.selected {
+            cx.emit(SavedListEvent::AskDelete(id));
         }
+    }
+
+    /// Deletes saved query `id`, once the person has confirmed it.
+    pub fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
         let removed = self.store.update(cx, |store, cx| {
             let removed = store.remove(id);
             if removed {
@@ -321,11 +329,6 @@ impl Render for SavedList {
             count => format!("{count} queries"),
         };
         let has_selection = self.selected.is_some();
-        let delete_label = if self.confirming_delete {
-            "Confirm delete"
-        } else {
-            "Delete"
-        };
         let header = div()
             .flex_shrink_0()
             .flex()
@@ -349,7 +352,7 @@ impl Render for SavedList {
                             .on_click(cx.listener(|view, _, _, cx| view.open_selected(cx))),
                     )
                     .child(
-                        Button::new("delete-saved-query", delete_label)
+                        Button::new("delete-saved-query", "Delete")
                             .disabled(!has_selection)
                             .on_click(cx.listener(|view, _, _, cx| view.delete_selected(cx))),
                     ),
@@ -377,5 +380,20 @@ mod tests {
     fn rows_show_the_first_real_line() {
         assert_eq!(first_line("\n  select *\nfrom t"), "select *");
         assert_eq!(first_line(""), "");
+    }
+
+    #[test]
+    fn deleting_asks_with_the_name_and_a_verb() {
+        let query = SavedQuery {
+            id: 4,
+            name: "Monthly totals".to_string(),
+            sql: "select 1".to_string(),
+            server: "me@localhost:5432".to_string(),
+            database: "billing".to_string(),
+        };
+        let request = delete_request(&query);
+        assert_eq!(request.title, "Delete \"Monthly totals\"?");
+        assert!(request.message.contains("billing's Queries"));
+        assert_eq!(request.verb, "Delete query");
     }
 }

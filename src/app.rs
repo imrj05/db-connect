@@ -175,6 +175,7 @@ pub fn run() {
             crate::ui::bind_saved_list_keys(cx);
             crate::ui::bind_welcome_keys(cx);
             crate::ui::bind_export_sheet_keys(cx);
+            crate::ui::bind_confirm_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

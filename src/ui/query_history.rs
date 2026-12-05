@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::components::{Button, EmptyState};
+use super::confirm::Request;
 use crate::query_log::{ago, now, QueryLog, QueryRecord};
 use crate::theme::Theme;
 
@@ -33,6 +34,27 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Open this SQL in a new query tab.
 pub struct OpenQuery(pub String);
+
+/// Clear was pressed: ask, then call [`QueryHistory::clear`].
+pub struct AskClear;
+
+/// The modal that asks before `runs` runs on `database` leave the history.
+pub fn clear_request(database: &str, runs: usize) -> Request {
+    let what = match runs {
+        1 => "1 run".to_string(),
+        runs => format!("{} runs", super::grid::thousands(runs)),
+    };
+    Request {
+        title: format!("Clear the history of {database}?"),
+        message: format!(
+            "{what} on {database} {} this Mac's history for good. \
+             Saved queries and open tabs stay.",
+            if runs == 1 { "leaves" } else { "leave" }
+        ),
+        statements: Vec::new(),
+        verb: format!("Clear {what}"),
+    }
+}
 
 /// "12 rows · 4 ms · 5 min ago", or "Failed · …" when the server refused it.
 pub fn record_detail(record: &QueryRecord, now: u64) -> String {
@@ -63,6 +85,7 @@ pub struct QueryHistory {
 }
 
 impl EventEmitter<OpenQuery> for QueryHistory {}
+impl EventEmitter<AskClear> for QueryHistory {}
 
 impl Focusable for QueryHistory {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -86,7 +109,13 @@ impl QueryHistory {
         view
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    /// What to ask before clearing this database's runs.
+    pub fn clear_request(&self) -> Request {
+        clear_request(&self.scope.1, self.visible.len())
+    }
+
+    /// Clears this database's runs, once the person has confirmed it.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
         let (server, database) = &self.scope;
         self.log.update(cx, |log, cx| {
             log.clear_target(server, database);
@@ -274,7 +303,7 @@ impl Render for QueryHistory {
             )
             .child(
                 Button::new("clear-history", "Clear")
-                    .on_click(cx.listener(|view, _, _, cx| view.clear(cx))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AskClear))),
             );
 
         let mut list = uniform_list(
@@ -294,6 +323,15 @@ impl Render for QueryHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_asks_with_the_count() {
+        let one = clear_request("billing", 1);
+        assert_eq!(one.title, "Clear the history of billing?");
+        assert_eq!(one.verb, "Clear 1 run");
+        assert_eq!(clear_request("billing", 1200).verb, "Clear 1,200 runs");
+        assert!(one.message.starts_with("1 run on billing leaves this Mac"));
+    }
 
     fn record(rows: Option<usize>, error: Option<&str>) -> QueryRecord {
         QueryRecord {
