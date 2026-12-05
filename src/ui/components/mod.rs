@@ -14,7 +14,7 @@ pub use button::Button;
 pub use checkbox::{CheckState, Checkbox};
 pub use code_editor::{bind_keys as bind_code_editor_keys, CodeEditor, CompletionSource};
 pub use empty_state::EmptyState;
-pub use icon_button::IconButton;
+pub use icon_button::{IconButton, Tooltip};
 pub use list_row::ListRow;
 pub use panel::Panel;
 pub use text_field::{

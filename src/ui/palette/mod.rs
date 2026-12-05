@@ -8,7 +8,7 @@
 
 mod model;
 
-pub use model::{Action, Command, Item};
+pub use model::{Action, Command, Group, Item};
 
 use gpui::{
     div, prelude::*, px, svg, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
@@ -16,7 +16,7 @@ use gpui::{
     Window,
 };
 
-use model::{best, filter, Group, Hit};
+use model::{best, filter, Hit};
 
 use super::components::{Cancelled, MenuDown, MenuUp, Submitted, TextField};
 use crate::icons::IconTone;
@@ -27,6 +27,31 @@ const WIDTH: f32 = 560.0;
 const ROW_HEIGHT: f32 = 34.0;
 /// Rows shown before the list scrolls.
 const VISIBLE_ROWS: f32 = 10.0;
+
+/// A line in place of a group's rows: still loading, or why it failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub group: Group,
+    pub text: String,
+    pub error: bool,
+}
+
+impl Note {
+    pub fn new(group: Group, text: impl Into<String>) -> Self {
+        Self {
+            group,
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    pub fn error(group: Group, text: impl Into<String>) -> Self {
+        Self {
+            error: true,
+            ..Self::new(group, text)
+        }
+    }
+}
 
 /// What the palette tells the workspace.
 pub enum PaletteEvent {
@@ -39,8 +64,9 @@ pub struct CommandPalette {
     hits: Vec<Hit>,
     highlighted: usize,
     query: Entity<TextField>,
-    /// Tables are still loading: say so instead of an empty Tables group.
-    tables_loading: bool,
+    /// Shown at the top, under its group's header: "Loading tables…", or
+    /// ⌘K's "Opening analytics…" and errors.
+    note: Option<Note>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -54,8 +80,14 @@ impl Focusable for CommandPalette {
 }
 
 impl CommandPalette {
-    pub fn new(items: Vec<Item>, tables_loading: bool, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextField::new("Search tables, queries, and actions", cx));
+    pub fn new(
+        items: Vec<Item>,
+        note: Option<Note>,
+        placeholder: &str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = placeholder.to_string();
+        let query = cx.new(|cx| TextField::new(placeholder, cx));
         let _subscriptions = vec![
             // Results follow every keystroke.
             cx.observe(&query, |palette, _, cx| palette.refilter(cx)),
@@ -72,10 +104,22 @@ impl CommandPalette {
             hits,
             highlighted: 0,
             query,
-            tables_loading,
+            note,
             scroll: ScrollHandle::new(),
             _subscriptions,
         }
+    }
+
+    /// Replaces what the palette offers, keeping what was typed.
+    pub fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        self.items = items;
+        self.hits.clear();
+        self.refilter(cx);
+    }
+
+    pub fn set_note(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
+        self.note = note;
+        cx.notify();
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -105,18 +149,23 @@ impl CommandPalette {
     }
 
     /// The child index of hit `index` in the list, counting group headers
-    /// and the "Loading tables…" note.
+    /// and the note (with its own header).
     fn row_of(&self, index: usize) -> usize {
-        let mut headers = if self.tables_loading { 2 } else { 0 };
+        let mut rows: usize = 0;
         let mut group = None;
-        for hit in &self.hits[..=index] {
+        if let Some(note) = &self.note {
+            rows += 2;
+            group = Some(note.group);
+        }
+        for hit in self.hits.iter().take(index + 1) {
             let hit_group = self.items[hit.item].group;
             if group != Some(hit_group) {
                 group = Some(hit_group);
-                headers += 1;
+                rows += 1;
             }
+            rows += 1;
         }
-        index + headers
+        rows.saturating_sub(1)
     }
 
     /// Reports the highlighted row, or row `index` when clicked.
@@ -189,8 +238,10 @@ impl CommandPalette {
             })
             .on_click(cx.listener(move |palette, _, _, cx| palette.choose(Some(index), cx)))
             .child(
+                // GPUI paints an SVG only when it has a text colour.
                 svg()
                     .path(item.icon.path(tone))
+                    .text_color(muted)
                     .size(px(16.0))
                     .flex_shrink_0(),
             )
@@ -237,20 +288,25 @@ impl Render for CommandPalette {
 
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut group = None;
-        if self.tables_loading {
-            rows.push(Self::group_header(theme, Group::Tables));
+        if let Some(note) = &self.note {
+            rows.push(Self::group_header(theme, note.group));
             rows.push(
                 div()
-                    .h(px(ROW_HEIGHT))
+                    .min_h(px(ROW_HEIGHT))
                     .px(px(14.0))
+                    .py(px(6.0))
                     .flex()
                     .items_center()
                     .text_size(px(13.0))
-                    .text_color(theme.text_muted)
-                    .child("Loading tables…")
+                    .text_color(if note.error {
+                        theme.danger
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(note.text.clone())
                     .into_any_element(),
             );
-            group = Some(Group::Tables);
+            group = Some(note.group);
         }
         for index in 0..self.hits.len() {
             let hit_group = self.items[self.hits[index].item].group;

@@ -35,6 +35,22 @@ pub struct Column {
 impl Connection {
     /// Lists the schemas a user would browse.
     ///
+    /// The databases on this server the user may connect to, by name:
+    /// templates and databases that refuse connections are left out.
+    pub async fn databases(&self) -> Result<Vec<String>, DbError> {
+        query_scalar::<_, String>(
+            "select datname
+             from pg_database
+             where datallowconn
+               and not datistemplate
+               and has_database_privilege(datname, 'CONNECT')
+             order by datname",
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(DbError::from_sqlx)
+    }
+
     /// PostgreSQL's own schemas (`pg_catalog`, `pg_toast`, and the rest of the
     /// `pg_` prefix) and `information_schema` are hidden: they are not part of
     /// the user's data.

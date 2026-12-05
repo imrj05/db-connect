@@ -28,6 +28,8 @@ pub enum Action {
     /// Production only: let this window write, or stop it writing.
     UnlockWrites,
     LockWrites,
+    /// ⌘K: another database on this server.
+    OpenDatabase,
     Disconnect,
 }
 
@@ -53,6 +55,7 @@ impl Action {
             Self::ShowHistory => "Show Query History",
             Self::UnlockWrites => "Unlock Writes in This Window",
             Self::LockWrites => "Lock Writes (Read-Only)",
+            Self::OpenDatabase => "Open Database…",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -74,6 +77,7 @@ impl Action {
             Self::RunCurrent => pick(mac, "⌘↵", "Ctrl+Enter"),
             Self::RunAll => pick(mac, "⇧⌘↵", "Ctrl+Shift+Enter"),
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
+            Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
             Self::ShowItems
             | Self::ShowQueries
             | Self::ShowHistory
@@ -98,11 +102,15 @@ pub enum Command {
     OpenTable(TableRef),
     OpenSaved(u64),
     Run(Action),
+    /// ⌘K's choice: a database on the same server, by name.
+    OpenDatabase(String),
 }
 
 /// design.md §9: results are grouped tables, then queries, then actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
+    /// Only in ⌘K's picker.
+    Databases,
     Tables,
     Queries,
     Actions,
@@ -111,6 +119,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Databases => "Databases",
             Self::Tables => "Tables",
             Self::Queries => "Saved Queries",
             Self::Actions => "Actions",
@@ -120,6 +129,7 @@ impl Group {
     /// How many of the group's matches are listed.
     fn limit(self) -> usize {
         match self {
+            Self::Databases => 500,
             Self::Tables => 50,
             Self::Queries => 20,
             Self::Actions => 20,
@@ -163,6 +173,18 @@ impl Item {
             shortcut: "",
             icon: IconKind::CodeBracket,
             command: Command::OpenSaved(id),
+        }
+    }
+
+    /// A database on the server; `current` is the one this window shows.
+    pub fn database(name: &str, current: bool) -> Self {
+        Self {
+            group: Group::Databases,
+            label: name.to_string(),
+            context: if current { "This window" } else { "" }.to_string(),
+            shortcut: "",
+            icon: IconKind::CircleStack,
+            command: Command::OpenDatabase(name.to_string()),
         }
     }
 
@@ -345,6 +367,28 @@ pub fn filter(items: &[Item], query: &str) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_match_by_name_and_mark_this_window() {
+        let items = vec![
+            Item::database("analytics", false),
+            Item::database("billing", true),
+            Item::database("postgres", false),
+        ];
+        assert_eq!(items[1].context, "This window");
+        assert_eq!(items[0].context, "");
+        assert_eq!(
+            items[1].command,
+            Command::OpenDatabase("billing".to_string())
+        );
+        let hits = filter(&items, "bil");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(items[hits[0].item].label, "billing");
+        // An empty query lists them all, in the server's order.
+        let all: Vec<usize> = filter(&items, "").iter().map(|hit| hit.item).collect();
+        assert_eq!(all, [0, 1, 2]);
+        assert_eq!(Action::OpenDatabase.label(), "Open Database…");
+    }
 
     fn labels<'a>(items: &'a [Item], hits: &[Hit]) -> Vec<&'a str> {
         hits.iter()

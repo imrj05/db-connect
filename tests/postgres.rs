@@ -62,6 +62,55 @@ async fn rejects_a_wrong_password() {
 }
 
 #[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn lists_databases_and_opens_another_with_the_same_credentials() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let config = from_env(&password);
+    let connection = Connection::connect(config.clone(), TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not connect: {error}"));
+
+    let databases = connection.databases().await.expect("databases");
+    assert!(databases.contains(&config.database), "{databases:?}");
+    assert!(
+        !databases.iter().any(|name| name.starts_with("template")),
+        "templates are left out: {databases:?}"
+    );
+    let mut sorted = databases.clone();
+    sorted.sort();
+    assert_eq!(databases, sorted);
+
+    // `postgres` exists on every fresh server and allows CONNECT to PUBLIC;
+    // the password and TLS mode carry over without being given again.
+    let other = connection
+        .connect_to("postgres", TIMEOUT)
+        .await
+        .unwrap_or_else(|error| panic!("could not open postgres: {error}"));
+    let schemas = other.schemas().await.expect("schemas");
+    assert!(schemas.contains(&"public".to_string()), "{schemas:?}");
+    let name: u64 = other
+        .execute("select current_database()")
+        .await
+        .expect("select");
+    assert_eq!(name, 1);
+    other.close().await;
+
+    let missing = connection
+        .connect_to("db_connect_no_such_database", TIMEOUT)
+        .await
+        .err();
+    assert!(
+        matches!(&missing, Some(DbError::Failed(_) | DbError::Unreachable(_))),
+        "expected a refusal, got {missing:?}"
+    );
+    assert!(matches!(
+        connection.connect_to(" ", TIMEOUT).await.err(),
+        Some(DbError::Config(ConfigError::MissingDatabase))
+    ));
+    connection.close().await;
+}
+
+#[tokio::test]
 async fn rejects_incomplete_settings_before_connecting() {
     let mut config = from_env("");
     config.host = "  ".to_string();

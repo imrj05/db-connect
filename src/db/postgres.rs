@@ -188,11 +188,24 @@ impl Connection {
     /// painting while the server answers.
     pub async fn connect(config: ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
         config.validate()?;
+        Self::connect_with(config.connect_options(), timeout).await
+    }
 
+    /// Opens database `database` on the same server, as the same user, with
+    /// the same password and TLS mode: ⌘K's other databases.
+    pub async fn connect_to(&self, database: &str, timeout: Duration) -> Result<Self, DbError> {
+        if database.trim().is_empty() {
+            return Err(ConfigError::MissingDatabase.into());
+        }
+        let options = (*self.pool.connect_options()).clone().database(database);
+        Self::connect_with(options, timeout).await
+    }
+
+    async fn connect_with(options: PgConnectOptions, timeout: Duration) -> Result<Self, DbError> {
         let connecting = PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(timeout)
-            .connect_with(config.connect_options());
+            .connect_with(options);
 
         match tokio::time::timeout(timeout, connecting).await {
             Err(_) => Err(DbError::Timeout(timeout)),

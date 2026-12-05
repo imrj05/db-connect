@@ -51,8 +51,21 @@ fn window_bounds(state: &WorkspaceState, cx: &App) -> WindowBounds {
 /// Focus an existing workspace, but never reuse it under a different TLS
 /// policy or environment, or create a second writer for its tabs and drafts.
 pub(crate) fn focus_workspace(target: &Target, cx: &mut App) -> Result<bool> {
+    focus_workspace_except(target, None, cx)
+}
+
+/// [`focus_workspace`], skipping window `except`: a workspace asking from
+/// inside its own update can't be read, and isn't the one it looks for.
+pub(crate) fn focus_workspace_except(
+    target: &Target,
+    except: Option<gpui::AnyWindowHandle>,
+    cx: &mut App,
+) -> Result<bool> {
     let key = target_key(&target.server(), &target.database);
     for handle in workspaces(cx) {
+        if Some(gpui::AnyWindowHandle::from(handle)) == except {
+            continue;
+        }
         let Ok(workspace) = handle.read(cx) else {
             continue;
         };
@@ -101,10 +114,7 @@ pub(crate) fn open_workspace(target: Target, connection: Connection, cx: &mut Ap
 
     let stores = WorkspaceStores::open(cx);
     let bounds = window_bounds(&stores.state.borrow(), cx);
-    let title = format!(
-        "{} — DB Connect",
-        target.name.as_deref().unwrap_or(&target.database)
-    );
+    let title = window_title(&target);
     let result = cx.open_window(workspace_options(bounds, title), |window, cx| {
         cx.new(|cx| Workspace::new(stores, connection.clone(), target, window, cx))
     });
@@ -112,6 +122,15 @@ pub(crate) fn open_workspace(target: Target, connection: Connection, cx: &mut Ap
         db::spawn(async move { connection.close().await });
     }
     result.map(|_| ())
+}
+
+/// "Billing staging · analytics — DB Connect": a profile's windows on
+/// different databases tell apart in the Window menu.
+fn window_title(target: &Target) -> String {
+    match target.name.as_deref() {
+        Some(name) => format!("{name} · {} — DB Connect", target.database),
+        None => format!("{} — DB Connect", target.database),
+    }
 }
 
 fn workspace_options(bounds: WindowBounds, title: String) -> WindowOptions {

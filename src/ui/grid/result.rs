@@ -684,7 +684,7 @@ impl ResultGrid {
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement> {
         let theme = Theme::default();
@@ -692,7 +692,10 @@ impl ResultGrid {
             return Vec::new();
         };
         let selected = self.selected;
-        let viewer_open = self.viewer_open;
+        // Like Quick Look, the viewer shows while the grid has focus. It is
+        // deferred, so it would otherwise paint over the palette and sheets,
+        // which take focus when they open; it comes back when they close.
+        let viewer_open = self.viewer_open && self.focus.contains_focused(window, cx);
         // Built once, for the one selected cell, if it is in this range.
         let mut viewer = match (viewer_open, selected) {
             (true, Some(cell)) if range.contains(&cell.row) => Some(self.viewer(grid, cell, cx)),

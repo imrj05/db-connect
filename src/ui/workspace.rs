@@ -23,7 +23,7 @@ use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
 use super::grid::{ColumnsResized, ResultGrid, TableView};
 use super::history::History;
 use super::inspector::Inspector;
-use super::palette::{Action, Command, CommandPalette, Item, PaletteEvent};
+use super::palette::{Action, Command, CommandPalette, Group, Item, Note, PaletteEvent};
 use super::query::{QueryRan, QueryView, SaveRequest, Saved, WriteHeld};
 use super::query_history::{AskClear, OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
@@ -53,7 +53,8 @@ actions!(
         NewQuery,
         OpenPalette,
         OpenConnection,
-        OpenExport
+        OpenExport,
+        OpenDatabase
     ]
 );
 
@@ -67,6 +68,8 @@ const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.
 
 /// Monospace for anything that is data: names of servers, databases, tables.
 const MONO: &str = "Menlo";
+/// ⌘K: how long another database on the server gets to answer.
+const DATABASE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Leave room for the grid and query editor even at the 960pt minimum window.
 const MIN_CENTER_WIDTH: f32 = 440.0;
@@ -148,6 +151,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
         KeyBinding::new("secondary-p", OpenPalette, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-e", OpenExport, Some(CONTEXT)),
+        KeyBinding::new("secondary-k", OpenDatabase, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
@@ -269,6 +273,9 @@ pub struct Workspace {
     catalog_loaded: bool,
     /// The command palette while it is open, and where focus goes back to.
     palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The open palette is ⌘K's database picker, and its listing or opening.
+    database_picker: bool,
+    database_task: Option<Task<()>>,
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
     /// The confirmation modal while it asks, what it asks about, and where
@@ -414,6 +421,8 @@ impl Workspace {
             catalog_load: None,
             catalog_loaded: false,
             palette: None,
+            database_picker: false,
+            database_task: None,
             palette_return: None,
             export: None,
             confirmation: None,
@@ -909,10 +918,135 @@ impl Workspace {
     }
 
     /// ⌘P: opens the palette with what makes sense right now, or closes it.
-    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘K (design.md §11): the palette lists this server's databases;
+    /// choosing one opens it in its own window, with the same user, password,
+    /// TLS mode and environment, or brings forward the window it's open in.
+    fn toggle_database_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_picker = self.database_picker;
         if self.palette.is_some() {
             self.close_palette(window, cx);
+            if was_picker {
+                return;
+            }
+        }
+        let current = self.target.database.clone();
+        let palette = cx.new(|cx| {
+            CommandPalette::new(
+                Vec::new(),
+                Some(Note::new(Group::Databases, "Loading databases…")),
+                "Open a database on this server",
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &palette,
+            window,
+            |workspace, _, event: &PaletteEvent, window, cx| match event {
+                PaletteEvent::Dismissed => workspace.close_palette(window, cx),
+                PaletteEvent::Chosen(Command::OpenDatabase(name)) => {
+                    workspace.open_database(name.clone(), window, cx)
+                }
+                PaletteEvent::Chosen(_) => {}
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&palette, cx));
+        self.palette = Some((palette.clone(), subscription));
+        self.database_picker = true;
+
+        let connection = self.connection.clone();
+        let palette = palette.downgrade();
+        self.database_task = Some(cx.spawn(async move |_, cx| {
+            let listed = db::run(async move { connection.databases().await }).await;
+            let _ = palette.update(cx, |palette, cx| match listed {
+                Ok(names) => {
+                    let items = names
+                        .iter()
+                        .map(|name| Item::database(name, *name == current))
+                        .collect();
+                    palette.set_note(None, cx);
+                    palette.set_items(items, cx);
+                }
+                Err(error) => palette.set_note(
+                    Some(Note::error(
+                        Group::Databases,
+                        format!("Couldn't list the databases: {error}"),
+                    )),
+                    cx,
+                ),
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Opens database `name` from the picker. The picker stays up, saying
+    /// so, until the window opens; a refusal shows there.
+    fn open_database(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if name == self.target.database {
+            self.close_palette(window, cx);
             return;
+        }
+        let target = Target {
+            database: name.clone(),
+            ..self.target.clone()
+        };
+        let note = |text: String, error: bool| {
+            Some(if error {
+                Note::error(Group::Databases, text)
+            } else {
+                Note::new(Group::Databases, text)
+            })
+        };
+        match crate::app::focus_workspace_except(&target, Some(self.window), cx) {
+            Ok(true) => {
+                self.close_palette(window, cx);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_picker_note(note(error.to_string(), true), cx);
+                return;
+            }
+        }
+        self.set_picker_note(note(format!("Opening {name}…"), false), cx);
+        let connection = self.connection.clone();
+        let database = name.clone();
+        self.database_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = db::run(async move {
+                connection
+                    .connect_to(&database, DATABASE_CONNECT_TIMEOUT)
+                    .await
+            })
+            .await;
+            let _ = this.update_in(cx, |workspace, window, cx| match opened {
+                Ok(connection) => {
+                    workspace.close_palette(window, cx);
+                    // After this update: opening reads every workspace, this one too.
+                    cx.defer(move |cx| {
+                        if let Err(error) = crate::app::open_workspace(target, connection, cx) {
+                            eprintln!("Failed to open the database window: {error:#}");
+                        }
+                    });
+                }
+                Err(error) => workspace
+                    .set_picker_note(note(format!("Couldn't open {name}: {error}"), true), cx),
+            });
+        }));
+    }
+
+    fn set_picker_note(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
+        if let Some((palette, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.set_note(note, cx));
+        }
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_picker = self.database_picker;
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            if !was_picker {
+                return;
+            }
         }
         let mut items: Vec<Item> = self
             .catalog
@@ -929,8 +1063,9 @@ impl Workspace {
         );
         items.extend(self.available_actions(cx).into_iter().map(Item::action));
 
-        let tables_loading = !self.catalog_loaded;
-        let palette = cx.new(|cx| CommandPalette::new(items, tables_loading, cx));
+        let note = (!self.catalog_loaded).then(|| Note::new(Group::Tables, "Loading tables…"));
+        let palette = cx
+            .new(|cx| CommandPalette::new(items, note, "Search tables, queries, and actions", cx));
         let subscription = cx.subscribe_in(
             &palette,
             window,
@@ -995,6 +1130,7 @@ impl Workspace {
                 Action::UnlockWrites
             });
         }
+        actions.push(Action::OpenDatabase);
         actions.push(Action::Disconnect);
         actions
     }
@@ -1107,6 +1243,8 @@ impl Workspace {
         if self.palette.is_some() {
             self.palette = None;
             self.palette_return = None;
+            self.database_picker = false;
+            self.database_task = None;
         }
         let modal = cx.new(|cx| Confirmation::new(request, cx));
         let subscription = cx.subscribe_in(
@@ -1155,6 +1293,8 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.database_picker = false;
+        self.database_task = None;
         if let Some(focus) = self.palette_return.take() {
             window.focus(&focus);
         }
@@ -1166,6 +1306,7 @@ impl Workspace {
             Command::OpenTable(table) => self.visit(table, cx),
             Command::OpenSaved(id) => self.open_saved(id, window, cx),
             Command::Run(action) => self.run_action(action, window, cx),
+            Command::OpenDatabase(name) => self.open_database(name, window, cx),
         }
     }
 
@@ -1207,6 +1348,7 @@ impl Workspace {
             Action::ShowHistory => self.show_sidebar_tab(SidebarTab::History, cx),
             Action::UnlockWrites => self.set_writes_unlocked(true, cx),
             Action::LockWrites => self.set_writes_unlocked(false, cx),
+            Action::OpenDatabase => self.toggle_database_picker(window, cx),
             Action::Disconnect => self.disconnect(window, cx),
         }
     }
@@ -1891,20 +2033,40 @@ impl Workspace {
 
         let dot = environment_color(theme, self.target.environment);
         let label = self.target.database.clone();
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w(px(0.0))
-            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
-            .child(
-                div()
-                    .truncate()
-                    .font_family(MONO)
-                    .text_size(px(12.0))
-                    .text_color(theme.sidebar_text_muted)
-                    .child(label),
-            );
+        // design.md §11: ⌘K's visible control. Click the database to open
+        // another one on this server.
+        let footer =
+            div()
+                .id("open-database")
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .mx(px(-6.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.sidebar_hover))
+                .tooltip(|_, cx| {
+                    super::components::Tooltip::view(
+                        "Open Database…".into(),
+                        Some(shortcut("⌘K", "Ctrl+K").into()),
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(|workspace, _, window, cx| {
+                    workspace.toggle_database_picker(window, cx)
+                }))
+                .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(MONO)
+                        .text_size(px(12.0))
+                        .text_color(theme.sidebar_text_muted)
+                        .child(label),
+                );
 
         Sidebar::new(
             self.sidebar_tab,
@@ -2120,6 +2282,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &OpenExport, window, cx| {
                 workspace.open_export(window, cx)
+            }))
+            .on_action(cx.listener(|workspace, _: &OpenDatabase, window, cx| {
+                workspace.toggle_database_picker(window, cx)
             }))
             .on_action(|_: &OpenConnection, _, cx| Self::open_connection(cx))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {

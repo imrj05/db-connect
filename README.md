@@ -35,6 +35,14 @@ Welcome stays open when a workspace opens. From a connected window, choose
 focuses its existing workspace. To apply a different TLS mode or environment to
 that database, disconnect the existing workspace first.
 
+To open another database on the same server, press ⌘K (Ctrl+K elsewhere),
+click the database name at the bottom of the sidebar, or choose **Open
+Database…** in the command palette. The list shows the databases you may
+connect to (templates are left out); type to filter and press Enter. It opens
+in its own window with the same user, password, TLS mode and environment, or
+brings forward the window it's already open in. The password is reused from
+the open connection, not read again from the Keychain.
+
 ## Layout
 
 - `src/app.rs` — Welcome and workspace window setup.

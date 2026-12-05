@@ -407,7 +407,7 @@ Proposed map; every action below must also exist as a visible control.
 | Keys | Action |
 |---|---|
 | `⌘P` | Command palette ("Open anything") |
-| `⌘K` | Open database (as in TablePlus) |
+| `⌘K` | Open database (as in TablePlus). Built 2026-12-05: the palette lists the server's databases (`pg_database`, connectable, no templates), "This window" on the current one; Enter opens one in its own window with the same credentials, TLS and environment, or focuses the window it's open in. "Opening analytics…" and errors show in the list. Visible control: the database name in the sidebar footer |
 | `⌘⇧K` | Open connection (as in TablePlus) |
 | `⌘.` | Cancel running queries (as in TablePlus) |
 | `⌘F` | Filter bar focus |
