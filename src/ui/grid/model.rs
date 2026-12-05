@@ -2,6 +2,8 @@
 //! widths, how the selected cell moves, how a value is shown, and the footer's
 //! wording.
 
+use crate::export::{csv_field, Delimiter};
+
 /// design.md §8: values are mono 13px. Menlo's advance at 13px is about 7.8px.
 pub const CHAR_WIDTH: f32 = 7.8;
 /// Horizontal padding inside a cell, both sides together.
@@ -189,8 +191,12 @@ pub fn thousands(value: usize) -> String {
 
 /// The grid footer's count: how many rows, whether the limit cut them off, and
 /// which row is selected.
-pub fn summary(rows: usize, truncated: bool, selected: Option<Cell>) -> String {
+pub fn summary(rows: usize, truncated: bool, selected: Option<Cell>, marked: usize) -> String {
     let rows_text = thousands(rows);
+    if marked > 0 {
+        let of = if truncated { "the first " } else { "" };
+        return format!("{} of {of}{rows_text} rows selected", thousands(marked));
+    }
     match (selected, truncated) {
         (Some(cell), true) => format!("Row {} of the first {rows_text}", thousands(cell.row + 1)),
         (Some(cell), false) => format!("Row {} of {rows_text}", thousands(cell.row + 1)),
@@ -200,9 +206,75 @@ pub fn summary(rows: usize, truncated: bool, selected: Option<Cell>) -> String {
     }
 }
 
+/// Rows as delimited text: a header line of column names (when `header`),
+/// then one line per row. NULL is an empty field and empty text is `""`, so
+/// the two stay apart; fields are quoted as CSV needs.
+pub fn delimited<'a>(
+    columns: &[&str],
+    rows: impl IntoIterator<Item = &'a [Option<String>]>,
+    delimiter: Delimiter,
+    header: bool,
+) -> String {
+    let separator = (delimiter.byte() as char).to_string();
+    let mut lines = Vec::new();
+    if header {
+        lines.push(
+            columns
+                .iter()
+                .map(|name| csv_field(Some(name), delimiter, false))
+                .collect::<Vec<_>>()
+                .join(&separator),
+        );
+    }
+    for row in rows {
+        lines.push(
+            row.iter()
+                .map(|value| csv_field(value.as_deref(), delimiter, false))
+                .collect::<Vec<_>>()
+                .join(&separator),
+        );
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_rows_as_csv_and_tab_separated_text() {
+        let rows = [
+            vec![Some("1".to_string()), Some("a, b".to_string())],
+            vec![Some("2".to_string()), None],
+            vec![Some("3".to_string()), Some(String::new())],
+        ];
+        let csv = delimited(
+            &["id", "note"],
+            rows.iter().map(Vec::as_slice),
+            Delimiter::Comma,
+            true,
+        );
+        assert_eq!(csv, "id,note\n1,\"a, b\"\n2,\n3,\"\"\n");
+        let tsv = delimited(
+            &["id", "note"],
+            rows[..1].iter().map(Vec::as_slice),
+            Delimiter::Tab,
+            false,
+        );
+        assert_eq!(tsv, "1\ta, b\n");
+    }
+
+    #[test]
+    fn the_summary_counts_selected_rows() {
+        assert_eq!(summary(12, false, None, 3), "3 of 12 rows selected");
+        assert_eq!(
+            summary(1000, true, None, 1),
+            "1 of the first 1,000 rows selected"
+        );
+        assert_eq!(summary(12, false, None, 0), "12 rows");
+    }
 
     #[test]
     fn narrow_columns_get_the_minimum() {
@@ -350,15 +422,15 @@ mod tests {
 
     #[test]
     fn summary_names_the_limit_and_the_selection() {
-        assert_eq!(summary(1, false, None), "1 row");
-        assert_eq!(summary(42, false, None), "42 rows");
-        assert_eq!(summary(1_000, true, None), "First 1,000 rows");
+        assert_eq!(summary(1, false, None, 0), "1 row");
+        assert_eq!(summary(42, false, None, 0), "42 rows");
+        assert_eq!(summary(1_000, true, None, 0), "First 1,000 rows");
         assert_eq!(
-            summary(42, false, Some(Cell { row: 2, column: 0 })),
+            summary(42, false, Some(Cell { row: 2, column: 0 }), 0),
             "Row 3 of 42"
         );
         assert_eq!(
-            summary(1_000, true, Some(Cell { row: 0, column: 0 })),
+            summary(1_000, true, Some(Cell { row: 0, column: 0 }), 0),
             "Row 1 of the first 1,000"
         );
     }

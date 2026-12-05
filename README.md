@@ -137,6 +137,12 @@ whole value under the cell, JSON pretty-printed, with **Copy**. The arrow keys
 move it from cell to cell; ⌘Y again or Esc closes it. Very long values show their
 first 20,000 characters; Copy still takes all of it.
 
+Press Space (or ⌘-click a cell) to select its row; press it again to unselect.
+⌘⇧C (Ctrl+Shift+C elsewhere, or "Copy Rows as CSV" in the command palette)
+copies the selected rows as CSV with a header line, or the current row if none
+are selected. With rows selected, ⌘C copies them tab-separated, ready to paste
+into a spreadsheet; otherwise it copies one cell. Esc clears the selection.
+
 Drag a column header's right edge to resize the column, or double-click the
 edge to fit it to its values. From the keyboard, ⌥⌘← and ⌥⌘→ narrow and widen
 the selected cell's column (or the focused header's), and ⌥⌘0 fits it. A

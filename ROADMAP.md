@@ -29,13 +29,14 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness; columns resize by drag, double-click fit and keyboard, driven on macOS |
 | SQL queries | editor with completion, run current / all, one transaction per statement, history, drafts and saved queries kept on disk |
 | Production safety | read-only production with a per-window lock, staging confirmation in a modal, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
+| Grid row selection and copy | Space / ⌘-click to select rows, ⌘⇧C as CSV, ⌘C tab-separated; keys covered in GPUI's test harness, driven on macOS |
 | Confirmation modal | writes, Clear history, deleting a saved query and deleting a profile; mouse and keyboard (Tab, Enter, Esc) driven on macOS |
 | Query cancellation and timeout | live PostgreSQL tests cover Cancel, closing a read handle, disconnect, and the 30s timeout; UI interaction not yet inspected |
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 268 offline library tests passed.
-The 16 SCRAM live tests passed again on 2026-12-05 after the confirmation modal; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
+Verification on macOS: format, all-target check, build, and 271 offline library tests passed.
+The 16 SCRAM live tests passed again on 2026-12-05 after grid row selection; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
 
@@ -196,7 +197,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 268 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 271 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 20 live database tests cover authentication, committed writes, streaming exports, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -255,7 +256,7 @@ checkbox above.
 - [x] Grid column resizing (2026-12-05).
 - [x] Save column widths between launches (table tabs, 2026-12-05).
 - [x] Cell viewer: `⌘Y`, double-click, or the palette (2026-12-05).
-- [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV.
+- [x] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV (2026-12-05).
 - [ ] `⌘K` to open a database (switch databases on the same server).
 - [x] Export sheet: tables or the current view to CSV, JSON, SQL or XLSX (2026-12-05).
 - [x] Overlays: the confirmation modal, for writes and destructive actions (2026-12-05).
@@ -359,6 +360,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-05** — Grid row selection and copy. In a table or a query's results,
+  Space selects the current row and again unselects it; ⌘-click does the same
+  with the mouse, so several rows can be picked. Selected rows take the
+  selected-row tint and accent bar, and the footer counts them ("2 of 2 rows
+  selected"). ⌘⇧C, or "Copy Rows as CSV" in the palette, copies them as CSV
+  with a header line (the current row when none are selected); ⌘C copies them
+  tab-separated for a spreadsheet, and still copies one cell when none are
+  selected. Quoting matches the export sheet's CSV (`csv_field`), so NULL is
+  an empty field and empty text is `""`. Esc clears them once the cell viewer
+  is closed. 3 new unit tests, one driving the keys in GPUI's harness; driven on
+  macOS against PostgreSQL 16 (the copied CSV checked from the clipboard). The
+  inspector still shows one row when several are selected.
 - **2026-12-05** — Confirmation modal (design.md §9). One modal (`src/ui/confirm.rs`)
   now asks before anything that can't be taken back: a write held on staging or
   unlocked production (replacing the inline panel), Clear in the History tab (it

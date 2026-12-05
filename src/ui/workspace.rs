@@ -965,6 +965,12 @@ impl Workspace {
         }) {
             actions.push(Action::ViewCell);
         }
+        if self
+            .active_results(cx)
+            .is_some_and(|results| results.read(cx).has_selection())
+        {
+            actions.push(Action::CopyRowsAsCsv);
+        }
         if self.tabs.active().is_some() {
             actions.push(Action::CloseTab);
         }
@@ -1179,6 +1185,11 @@ impl Workspace {
                     results.update(cx, |results, cx| results.toggle_viewer(cx));
                     // Back on the grid, so the arrows move the viewer and Esc closes it.
                     window.focus(results.read(cx).focus_handle());
+                }
+            }
+            Action::CopyRowsAsCsv => {
+                if let Some(results) = self.active_results(cx) {
+                    results.update(cx, |results, cx| results.copy_rows_as_csv(cx));
                 }
             }
             Action::GoBack => self.go_back(cx),

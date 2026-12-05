@@ -279,6 +279,13 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   (72–320px), a key icon on primary-key columns, click to select a cell, `↑↓←→`,
   `⌘↑` / `⌘↓` for the first / last row, `⌘C` copies the value (NULL copies as
   nothing).
+- **Row selection and copy (2026-12-05):** `Space` (or `⌘`-click) selects the
+  current row and again unselects it; selected rows take the selected-row tint
+  and the 2px accent bar, and the footer says "3 of 120 rows selected". `⌘⇧C`
+  copies them as CSV with a header line (the current row when none are selected);
+  `⌘C` copies them tab-separated, without a header, for a spreadsheet. NULL is an
+  empty field and empty text is `""`. `Esc` clears them once the cell viewer is
+  closed; new rows clear them too. Also "Copy Rows as CSV" in the palette.
 - **Table sorting and paging (2026-12-05):** click or focus a header and press
   Enter to sort by PostgreSQL's native values (NULLs last); repeat to reverse.
   The footer shows the page, row count or selection, and Prev/Next for scans

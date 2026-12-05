@@ -14,6 +14,7 @@ pub enum Action {
     ShowFilters,
     /// The selected cell's whole value, in the cell viewer.
     ViewCell,
+    CopyRowsAsCsv,
     /// The export sheet.
     Export,
     GoBack,
@@ -40,6 +41,7 @@ impl Action {
             Self::ToggleInspector => "Toggle Inspector",
             Self::ShowFilters => "Filter Rows",
             Self::ViewCell => "Show Cell Value",
+            Self::CopyRowsAsCsv => "Copy Rows as CSV",
             Self::Export => "Export…",
             Self::GoBack => "Go Back",
             Self::GoForward => "Go Forward",
@@ -65,6 +67,7 @@ impl Action {
             Self::ToggleInspector => pick(mac, "⌥⌘I", "Ctrl+Alt+I"),
             Self::ShowFilters => pick(mac, "⌘F", "Ctrl+F"),
             Self::ViewCell => pick(mac, "⌘Y", "Ctrl+Y"),
+            Self::CopyRowsAsCsv => pick(mac, "⇧⌘C", "Ctrl+Shift+C"),
             Self::Export => pick(mac, "⇧⌘E", "Ctrl+Shift+E"),
             Self::GoBack => pick(mac, "⌘[", "Alt+Left"),
             Self::GoForward => pick(mac, "⌘]", "Alt+Right"),

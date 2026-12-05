@@ -12,12 +12,18 @@
 //! cell: the whole value, JSON pretty-printed, scrollable, with Copy. It
 //! follows the selection as the arrow keys move it; ⌘Y again or Esc closes it.
 //!
+//! Space (or ⌘-click) selects the selected cell's row, and again unselects
+//! it; several rows can be selected. ⌘⇧C copies the selected rows as CSV with
+//! a header line (the current row when none are selected), and ⌘C copies them
+//! tab-separated for a spreadsheet (a single cell when none are). Esc clears
+//! the selected rows once the cell viewer is closed.
+//!
 //! Columns resize by dragging a header's right edge (double-click fits the
 //! column to its values) or with ⌥⌘← / ⌥⌘→ (⌥⌘0 fits) on the selected cell's or
 //! focused header's column. A resized width is kept by column name while the
 //! grid lives, so sorting, filtering, paging, or running the query again keeps it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
     actions, anchored, canvas, deferred, div, prelude::*, px, svg, uniform_list, App,
@@ -28,6 +34,7 @@ use gpui::{
 
 use super::model::{self, Cell};
 use crate::db::{RowSet, Sort, SortDirection};
+use crate::export;
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 use crate::ui::components::{Button, IconButton};
@@ -46,7 +53,9 @@ actions!(
         WidenColumn,
         FitColumn,
         ToggleCellViewer,
-        CloseCellViewer
+        CloseCellViewer,
+        ToggleRowSelection,
+        CopyRowsAsCsv
     ]
 );
 
@@ -85,6 +94,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-0", FitColumn, Some(CONTEXT)),
         KeyBinding::new("secondary-y", ToggleCellViewer, Some(CONTEXT)),
         KeyBinding::new("escape", CloseCellViewer, Some(CONTEXT)),
+        KeyBinding::new("space", ToggleRowSelection, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-c", CopyRowsAsCsv, Some(CONTEXT)),
     ]);
 }
 
@@ -187,6 +198,8 @@ pub struct ResultGrid {
     column_resize: Option<ColumnResize>,
     /// The cell viewer shows the selected cell's value.
     viewer_open: bool,
+    /// Rows selected with Space or ⌘-click, for copying; in row order.
+    marked: BTreeSet<usize>,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
@@ -204,6 +217,7 @@ impl ResultGrid {
             resized: HashMap::new(),
             column_resize: None,
             viewer_open: false,
+            marked: BTreeSet::new(),
         }
     }
 
@@ -213,6 +227,7 @@ impl ResultGrid {
         self.column_resize = None;
         self.selected = None;
         self.viewer_open = false;
+        self.marked.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -233,6 +248,7 @@ impl ResultGrid {
         self.grid = None;
         self.selected = None;
         self.viewer_open = false;
+        self.marked.clear();
         cx.notify();
     }
 
@@ -261,6 +277,7 @@ impl ResultGrid {
             grid.set.rows.len(),
             grid.set.truncated && !pageable,
             self.selected,
+            self.marked.len(),
         ))
     }
 
@@ -604,7 +621,56 @@ impl ResultGrid {
         .inset_0()
     }
 
+    /// Space: selects the current row, or unselects it.
+    fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if !self.marked.remove(&row) {
+            self.marked.insert(row);
+        }
+        cx.notify();
+    }
+
+    /// The selected rows, in order; Esc clears them. False when none were.
+    fn clear_marked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.marked.is_empty() {
+            return false;
+        }
+        self.marked.clear();
+        cx.notify();
+        true
+    }
+
+    /// The selected rows as text: CSV with a header for ⌘⇧C (the current row
+    /// when none are selected), tab-separated without one for ⌘C.
+    fn rows_text(&self, delimiter: export::Delimiter, header: bool) -> Option<String> {
+        let grid = self.grid.as_ref()?;
+        let rows: Vec<usize> = if self.marked.is_empty() {
+            vec![self.selected?.row]
+        } else {
+            self.marked.iter().copied().collect()
+        };
+        let columns: Vec<&str> = grid.set.columns.iter().map(|c| c.name.as_str()).collect();
+        Some(model::delimited(
+            &columns,
+            rows.iter().map(|&row| grid.set.rows[row].as_slice()),
+            delimiter,
+            header,
+        ))
+    }
+
+    /// ⌘⇧C: the selected rows (or the current one) as CSV on the clipboard.
+    pub fn copy_rows_as_csv(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.rows_text(export::Delimiter::Comma, true) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
+        if !self.marked.is_empty() {
+            if let Some(text) = self.rows_text(export::Delimiter::Tab, false) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
         let (Some(grid), Some(cell)) = (&self.grid, self.selected) else {
             return;
         };
@@ -636,6 +702,7 @@ impl ResultGrid {
         range
             .map(|row_index| {
                 let row_selected = selected.is_some_and(|cell| cell.row == row_index);
+                let row_marked = self.marked.contains(&row_index);
                 let values = &grid.set.rows[row_index];
 
                 let gutter = div()
@@ -653,7 +720,7 @@ impl ResultGrid {
                     .border_color(theme.border_subtle)
                     .child(model::thousands(row_index + 1))
                     // design.md §8: the selected row's 2px accent bar.
-                    .when(row_selected, |gutter| {
+                    .when(row_selected || row_marked, |gutter| {
                         gutter.child(
                             div()
                                 .absolute()
@@ -711,7 +778,9 @@ impl ResultGrid {
                             cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                                 window.focus(&view.focus);
                                 view.select(cell, cx);
-                                if event.click_count == 2 {
+                                if event.modifiers.secondary() {
+                                    view.toggle_row(cell.row, cx);
+                                } else if event.click_count == 2 {
                                     view.viewer_open = true;
                                 }
                             }),
@@ -733,8 +802,10 @@ impl ResultGrid {
                     .border_color(theme.border_subtle)
                     .font_family(MONO)
                     .text_size(px(13.0))
-                    .when(row_selected, |row| row.bg(theme.selection_muted))
-                    .when(!row_selected, |row| {
+                    .when(row_selected || row_marked, |row| {
+                        row.bg(theme.selection_muted)
+                    })
+                    .when(!row_selected && !row_marked, |row| {
                         row.hover(move |style| style.bg(theme.surface_muted))
                     })
                     .child(gutter)
@@ -925,11 +996,17 @@ impl Render for ResultGrid {
             }))
             .on_action(cx.listener(|view, _: &ToggleCellViewer, _, cx| view.toggle_viewer(cx)))
             .on_action(cx.listener(|view, _: &CloseCellViewer, _, cx| {
-                // Esc means something else when there's no viewer to close.
-                if !view.close_viewer(cx) {
+                // Then the selected rows; past that, Esc means something else.
+                if !view.close_viewer(cx) && !view.clear_marked(cx) {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|view, _: &ToggleRowSelection, _, cx| {
+                if let Some(cell) = view.selected {
+                    view.toggle_row(cell.row, cx);
+                }
+            }))
+            .on_action(cx.listener(|view, _: &CopyRowsAsCsv, _, cx| view.copy_rows_as_csv(cx)))
             .on_action(cx.listener(|view, _: &FitColumn, window, cx| {
                 if let Some(index) = view.keyboard_column(window) {
                     view.fit_column(index, cx);
@@ -1242,6 +1319,60 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(reported.borrow().len(), 1);
         drop(subscription);
+    }
+
+    #[gpui::test]
+    fn space_selects_rows_and_the_copies_follow_them(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        let mut set = rows();
+        set.rows.truncate(3);
+        set.rows[0] = vec![Some("1".into()), Some("a, b".into())];
+        set.rows[1] = vec![Some("2".into()), None];
+        set.rows[2] = vec![Some("3".into()), Some("c".into())];
+        set.truncated = false;
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_rows(set, cx));
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+
+        // Nothing selected: Space and the copies do nothing.
+        cx.simulate_keystrokes("space cmd-shift-c");
+        assert_eq!(clipboard(cx), None);
+
+        // ⌘⇧C with no rows selected copies the current row.
+        cx.simulate_keystrokes("down cmd-shift-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("first,second\n1,\"a, b\"\n"));
+
+        // Space selects rows 1 and 3, in row order whatever the order pressed.
+        cx.simulate_keystrokes("down down space up up space");
+        cx.update(|_, cx| {
+            assert_eq!(
+                grid.read(cx).summary().as_deref(),
+                Some("2 of 3 rows selected")
+            )
+        });
+        cx.simulate_keystrokes("cmd-shift-c");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("first,second\n1,\"a, b\"\n3,c\n")
+        );
+        // ⌘C copies them tab-separated, without the header.
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("1\ta, b\n3\tc\n"));
+
+        // Space again unselects; Esc clears the rest, then ⌘C is one cell again.
+        cx.simulate_keystrokes("space");
+        cx.update(|_, cx| assert_eq!(grid.read(cx).marked.len(), 1));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| assert!(grid.read(cx).marked.is_empty()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("1"));
     }
 
     #[gpui::test]
