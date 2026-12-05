@@ -150,6 +150,9 @@ Press Space (or ⌘-click a cell) to select its row; press it again to unselect.
 copies the selected rows as CSV with a header line, or the current row if none
 are selected. With rows selected, ⌘C copies them tab-separated, ready to paste
 into a spreadsheet; otherwise it copies one cell. Esc clears the selection.
+With two or more rows selected, the inspector describes them together: a value
+they share is shown, and a field where they differ says "Multiple values" and
+how many there are.
 
 Drag a column header's right edge to resize the column, or double-click the
 edge to fit it to its values. From the keyboard, ⌥⌘← and ⌥⌘→ narrow and widen

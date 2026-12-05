@@ -1,6 +1,10 @@
 //! The right-hand panel: the selected row as a list of fields, each value shown
 //! in full (design.md §3 and §7). The grid cuts long values at the column edge;
 //! this is where they can be read.
+//!
+//! With two or more rows selected (Space or ⌘-click), it describes them
+//! together, as Finder's Get Info does: a value they share is shown, and a
+//! field where they differ says "Multiple values" and how many.
 
 use std::rc::Rc;
 
@@ -45,6 +49,23 @@ pub fn value_text(value: &str) -> String {
     text
 }
 
+/// "Multiple values · 3 distinct", for a field the selected rows disagree on.
+pub fn multiple_text(distinct: usize) -> String {
+    format!(
+        "Multiple values · {} distinct",
+        super::grid::thousands(distinct)
+    )
+}
+
+/// The header's count: "Row 12", or "3 rows" when several are described.
+fn rows_text(details: &RowDetails) -> String {
+    if details.rows > 1 {
+        format!("{} rows", super::grid::thousands(details.rows))
+    } else {
+        format!("Row {}", super::grid::thousands(details.row + 1))
+    }
+}
+
 type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -76,6 +97,10 @@ impl Inspector {
         theme: Theme,
     ) -> AnyElement {
         let value = match &field.value {
+            _ if field.distinct > 1 => div()
+                .italic()
+                .text_color(theme.text_subtle)
+                .child(multiple_text(field.distinct)),
             Some(text) => div()
                 .text_color(theme.sidebar_text)
                 .child(SharedString::from(value_text(text))),
@@ -174,7 +199,7 @@ impl RenderOnce for Inspector {
                     .pr(px(4.0))
                     .text_size(px(11.0))
                     .text_color(theme.sidebar_text_muted)
-                    .child(format!("Row {}", super::grid::thousands(details.row + 1)))
+                    .child(rows_text(details))
             }));
 
         let body: AnyElement = match &self.details {
@@ -254,7 +279,21 @@ mod tests {
             type_name: "text".to_string(),
             primary_key: false,
             value: None,
+            distinct: 1,
         }
+    }
+
+    #[test]
+    fn several_rows_are_counted_and_differences_named() {
+        let details = |row, rows| RowDetails {
+            row,
+            selected_column: 0,
+            rows,
+            fields: Vec::new(),
+        };
+        assert_eq!(rows_text(&details(11, 1)), "Row 12");
+        assert_eq!(rows_text(&details(11, 3)), "3 rows");
+        assert_eq!(multiple_text(1200), "Multiple values · 1,200 distinct");
     }
 
     #[test]

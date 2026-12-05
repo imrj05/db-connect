@@ -36,7 +36,7 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 272 offline library tests passed.
+Verification on macOS: format, all-target check, build, and 275 offline library tests passed.
 The 17 SCRAM live tests passed again on 2026-12-05 after ⌘K; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
@@ -198,7 +198,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 272 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 275 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 21 live database tests cover authentication, listing and opening other databases, committed writes, streaming exports, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -263,7 +263,8 @@ checkbox above.
 - [x] Overlays: the confirmation modal, for writes and destructive actions (2026-12-05).
 - [ ] Components: `SearchField`, `Select`, `SegmentedControl` (the export sheet's is local),
   `Badge`, and generic `Modal` / `Sheet`.
-- [ ] Inspector for more than one selected row; horizontal arrow-key scrolling in the grid.
+- [x] Inspector for more than one selected row (2026-12-05).
+- [ ] Horizontal arrow-key scrolling in the grid.
 - [ ] Paging for SQL editor results (capped at 1,000 rows today).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
@@ -361,6 +362,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-05** — Inspector for several rows. With two or more rows selected
+  (Space or ⌘-click), the inspector describes them together, as Finder's Get
+  Info does: the header says "2 rows", a value they all share is shown, and a
+  field where they differ reads "Multiple values · 2 distinct" (NULL counts as
+  one value). One selected row, or none, still shows the current row; Esc goes
+  back to it. Field search and clicking a field work as before. 3 new unit
+  tests, one selecting rows with the keys in GPUI's harness; driven on macOS
+  against PostgreSQL 16. No database code changed, so the live suite wasn't
+  rerun.
 - **2026-12-05** — ⌘K opens a database. ⌘K, the database name in the sidebar
   footer, or Open Database… in the palette lists the databases on this server
   that the user may connect to (`pg_database`: connectable, not templates,

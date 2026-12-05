@@ -206,6 +206,14 @@ pub fn summary(rows: usize, truncated: bool, selected: Option<Cell>, marked: usi
     }
 }
 
+/// How many different values there are among `values`; NULL is one value.
+pub fn distinct_values<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> usize {
+    values
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 /// Rows as delimited text: a header line of column names (when `header`),
 /// then one line per row. NULL is an empty field and empty text is `""`, so
 /// the two stay apart; fields are quoted as CSV needs.
@@ -242,6 +250,13 @@ pub fn delimited<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_values_count_null_once() {
+        assert_eq!(distinct_values([Some("a"), Some("a")]), 1);
+        assert_eq!(distinct_values([Some("a"), None, Some("b"), None]), 3);
+        assert_eq!(distinct_values([Some(""), None]), 2);
+    }
 
     #[test]
     fn copies_rows_as_csv_and_tab_separated_text() {

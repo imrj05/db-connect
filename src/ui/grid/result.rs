@@ -103,6 +103,9 @@ pub fn bind_keys(cx: &mut App) {
 pub struct RowDetails {
     pub row: usize,
     pub selected_column: usize,
+    /// How many rows the fields describe: 1, or the rows selected with
+    /// Space or ⌘-click when there are two or more.
+    pub rows: usize,
     pub fields: Vec<Field>,
 }
 
@@ -110,8 +113,11 @@ pub struct Field {
     pub name: String,
     pub type_name: String,
     pub primary_key: bool,
-    /// `None` is SQL NULL.
+    /// `None` is SQL NULL. With several rows, the value they share.
     pub value: Option<String>,
+    /// How many different values the rows hold here (NULL counts as one);
+    /// 1 when they agree, and always 1 for a single row.
+    pub distinct: usize,
 }
 
 /// Rows plus what is computed once from them.
@@ -286,20 +292,31 @@ impl ResultGrid {
         let (Some(grid), Some(cell)) = (&self.grid, self.selected) else {
             return None;
         };
-        let values = &grid.set.rows[cell.row];
+        // Two or more selected rows are described together; otherwise the
+        // current row is.
+        let rows: Vec<usize> = if self.marked.len() >= 2 {
+            self.marked.iter().copied().collect()
+        } else {
+            vec![cell.row]
+        };
+        let first = &grid.set.rows[rows[0]];
         Some(RowDetails {
             row: cell.row,
             selected_column: cell.column,
+            rows: rows.len(),
             fields: grid
                 .set
                 .columns
                 .iter()
-                .zip(values)
-                .map(|(column, value)| Field {
+                .enumerate()
+                .map(|(index, column)| Field {
                     name: column.name.clone(),
                     type_name: column.type_name.clone(),
                     primary_key: column.primary_key,
-                    value: value.clone(),
+                    value: first[index].clone(),
+                    distinct: model::distinct_values(
+                        rows.iter().map(|&row| grid.set.rows[row][index].as_deref()),
+                    ),
                 })
                 .collect(),
         })
@@ -1376,6 +1393,54 @@ mod tests {
         cx.update(|_, cx| assert!(grid.read(cx).marked.is_empty()));
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx).as_deref(), Some("1"));
+    }
+
+    #[gpui::test]
+    fn details_describe_several_selected_rows_together(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        let mut set = rows();
+        set.rows.truncate(3);
+        set.rows[0] = vec![Some("paid".into()), Some("a".into())];
+        set.rows[1] = vec![Some("paid".into()), None];
+        set.rows[2] = vec![Some("paid".into()), Some("c".into())];
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_rows(set, cx));
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        let details = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let details = grid.read(cx).details().expect("details");
+                let fields = details
+                    .fields
+                    .iter()
+                    .map(|field| (field.value.clone(), field.distinct))
+                    .collect::<Vec<_>>();
+                (details.rows, details.row, fields)
+            })
+        };
+
+        // One selected row, or none: the current row, as before.
+        cx.simulate_keystrokes("down space");
+        assert_eq!(
+            details(cx),
+            (1, 0, vec![(Some("paid".into()), 1), (Some("a".into()), 1)])
+        );
+
+        // Rows 1 and 2: they agree on the first field, not the second (NULL).
+        cx.simulate_keystrokes("down space");
+        let (rows, row, fields) = details(cx);
+        assert_eq!((rows, row), (2, 1));
+        assert_eq!(fields[0], (Some("paid".into()), 1));
+        assert_eq!(fields[1].1, 2);
+
+        // All three; then Esc goes back to the current row.
+        cx.simulate_keystrokes("down space");
+        assert_eq!(details(cx).2[1].1, 3);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(details(cx).0, 1);
     }
 
     #[gpui::test]
