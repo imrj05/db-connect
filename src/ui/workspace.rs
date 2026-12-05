@@ -18,7 +18,7 @@ use gpui::{
 use super::components::{EmptyState, IconButton};
 use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
-use super::grid::TableView;
+use super::grid::{ColumnsResized, TableView};
 use super::history::History;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Item, PaletteEvent};
@@ -223,7 +223,8 @@ pub struct Workspace {
     history: History,
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
-    grids: HashMap<TableRef, (Entity<TableView>, Subscription)>,
+    /// With the subscriptions that redraw the footer and save column widths.
+    grids: HashMap<TableRef, (Entity<TableView>, [Subscription; 2])>,
     /// One view per open query tab, by query number, with the subscriptions
     /// that redraw the footer, record its runs, and save it.
     queries: HashMap<usize, (Entity<QueryView>, [Subscription; 3])>,
@@ -439,10 +440,36 @@ impl Workspace {
     /// comes to the front (`tabs_changed`).
     fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.grids.entry(table.clone()) {
-            let grid = cx.new(|cx| TableView::new(table, self.connection.clone(), cx));
+            let grid = cx.new(|cx| TableView::new(table.clone(), self.connection.clone(), cx));
             // The footer shows the grid's count and selection.
             let observing = cx.observe(&grid, |_, _, cx| cx.notify());
-            entry.insert((grid, observing));
+            // Columns come back at the widths they were left at, and are
+            // saved each time a resize finishes.
+            let results = grid.read(cx).results().clone();
+            let (server, database) = self.scope.clone();
+            let saved = self
+                .stores
+                .state
+                .borrow()
+                .column_widths(&server, &database, &table.schema, &table.name)
+                .map(|widths| widths.clone().into_iter().collect());
+            if let Some(widths) = saved {
+                results.update(cx, |results, cx| results.set_resized_widths(widths, cx));
+            }
+            let saving = cx.subscribe(&results, move |workspace, _, event: &ColumnsResized, _| {
+                workspace.stores.state.borrow_mut().set_column_widths(
+                    &server,
+                    &database,
+                    &table.schema,
+                    &table.name,
+                    event
+                        .0
+                        .iter()
+                        .map(|(name, width)| (name.clone(), *width))
+                        .collect(),
+                );
+            });
+            entry.insert((grid, [observing, saving]));
         }
     }
 

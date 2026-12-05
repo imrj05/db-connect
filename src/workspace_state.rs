@@ -109,6 +109,18 @@ pub struct SavedTabs {
     pub active: Option<SavedTab>,
 }
 
+/// How many tables per database keep their column widths; the least
+/// recently resized are forgotten first.
+pub const COLUMN_WIDTH_TABLES: usize = 200;
+
+/// One table's resized columns, by column name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableWidths {
+    pub schema: String,
+    pub table: String,
+    pub widths: BTreeMap<String, f32>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -142,6 +154,10 @@ pub struct Layout {
     /// By `user@host:port/database`.
     #[serde(default)]
     pub tabs: BTreeMap<String, SavedTabs>,
+    /// Resized table columns, by `user@host:port/database`; least recently
+    /// resized first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub column_widths: BTreeMap<String, Vec<TableWidths>>,
 }
 
 impl Default for Layout {
@@ -154,6 +170,7 @@ impl Default for Layout {
             sidebar_tab: String::new(),
             window: None,
             tabs: BTreeMap::new(),
+            column_widths: BTreeMap::new(),
         }
     }
 }
@@ -210,6 +227,51 @@ impl WorkspaceState {
                 layout.tabs.remove(&key);
             } else {
                 layout.tabs.insert(key, tabs);
+            }
+        });
+    }
+
+    /// The widths saved for `schema.table` on `server` / `database`.
+    pub fn column_widths(
+        &self,
+        server: &str,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Option<&BTreeMap<String, f32>> {
+        self.layout
+            .column_widths
+            .get(&target_key(server, database))?
+            .iter()
+            .find(|entry| entry.schema == schema && entry.table == table)
+            .map(|entry| &entry.widths)
+    }
+
+    /// Replaces `schema.table`'s widths and makes it the most recently resized.
+    /// No widths removes the entry.
+    pub fn set_column_widths(
+        &mut self,
+        server: &str,
+        database: &str,
+        schema: &str,
+        table: &str,
+        widths: BTreeMap<String, f32>,
+    ) {
+        let key = target_key(server, database);
+        self.update(|layout| {
+            let tables = layout.column_widths.entry(key.clone()).or_default();
+            tables.retain(|entry| !(entry.schema == schema && entry.table == table));
+            if !widths.is_empty() {
+                tables.push(TableWidths {
+                    schema: schema.to_string(),
+                    table: table.to_string(),
+                    widths,
+                });
+            }
+            let excess = tables.len().saturating_sub(COLUMN_WIDTH_TABLES);
+            tables.drain(..excess);
+            if tables.is_empty() {
+                layout.column_widths.remove(&key);
             }
         });
     }
@@ -321,6 +383,46 @@ mod tests {
         assert!(reopened.layout().sidebar_open);
         assert_eq!(reopened.layout().sidebar_tab, "history");
         assert!(reopened.tabs(SERVER, "other").is_none());
+    }
+
+    #[test]
+    fn column_widths_survive_reopening_per_database_and_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = WorkspaceState::open(dir.path());
+        let widths = BTreeMap::from([("note".to_string(), 480.0), ("id".to_string(), 60.0)]);
+        state.set_column_widths(SERVER, "app", "sales", "orders", widths.clone());
+
+        let reopened = WorkspaceState::open(dir.path());
+        assert_eq!(
+            reopened.column_widths(SERVER, "app", "sales", "orders"),
+            Some(&widths)
+        );
+        assert!(reopened
+            .column_widths(SERVER, "app", "hr", "orders")
+            .is_none());
+        assert!(reopened
+            .column_widths(SERVER, "other", "sales", "orders")
+            .is_none());
+        // Restoring tabs and panels doesn't touch them, nor they the layout.
+        assert!(reopened.tabs(SERVER, "app").is_none());
+    }
+
+    #[test]
+    fn the_least_recently_resized_tables_are_forgotten_first() {
+        let mut state = WorkspaceState::default();
+        let widths = BTreeMap::from([("id".to_string(), 60.0)]);
+        for index in 0..COLUMN_WIDTH_TABLES {
+            state.set_column_widths(SERVER, "app", "s", &format!("t{index}"), widths.clone());
+        }
+        // Resizing t0 again makes it the most recent.
+        state.set_column_widths(SERVER, "app", "s", "t0", widths.clone());
+        state.set_column_widths(SERVER, "app", "s", "new", widths.clone());
+        assert!(state.column_widths(SERVER, "app", "s", "t1").is_none());
+        assert!(state.column_widths(SERVER, "app", "s", "t0").is_some());
+        assert!(state.column_widths(SERVER, "app", "s", "new").is_some());
+
+        state.set_column_widths(SERVER, "app", "s", "new", BTreeMap::new());
+        assert!(state.column_widths(SERVER, "app", "s", "new").is_none());
     }
 
     #[test]

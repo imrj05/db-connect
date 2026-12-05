@@ -7,5 +7,5 @@ mod result;
 mod view;
 
 pub use model::thousands;
-pub use result::{bind_keys, Field, ResultGrid, RowDetails};
+pub use result::{bind_keys, ColumnsResized, Field, ResultGrid, RowDetails};
 pub use view::{TableView, ROW_LIMIT};

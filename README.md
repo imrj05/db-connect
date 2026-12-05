@@ -117,7 +117,9 @@ Drag a column header's right edge to resize the column, or double-click the
 edge to fit it to its values. From the keyboard, ⌥⌘← and ⌥⌘→ narrow and widen
 the selected cell's column (or the focused header's), and ⌥⌘0 fits it. A
 resized column keeps its width through sorting, filtering, paging, and rerunning
-a query, until the tab closes.
+a query. A table's column widths are also saved in `workspace.json` and come back
+the next time you open that table, even after a relaunch. SQL result widths last
+until the tab closes.
 
 ## PostgreSQL connections and queries
 

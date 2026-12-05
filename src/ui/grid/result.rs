@@ -60,6 +60,10 @@ struct ColumnResize {
 
 pub(super) struct SortColumn(pub String);
 
+/// A resize finished (a drag released, a key step, a fit): every width the
+/// person chose, by column name, for saving.
+pub struct ColumnsResized(pub HashMap<String, f32>);
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
@@ -175,6 +179,7 @@ pub struct ResultGrid {
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
+impl EventEmitter<ColumnsResized> for ResultGrid {}
 
 impl ResultGrid {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -326,6 +331,26 @@ impl ResultGrid {
         }
     }
 
+    /// Widths chosen before, by column name, applied when rows arrive.
+    pub fn set_resized_widths(&mut self, widths: HashMap<String, f32>, cx: &mut Context<Self>) {
+        self.resized = widths
+            .into_iter()
+            .map(|(name, width)| (name, model::resized_width(width)))
+            .collect();
+        if let Some(grid) = &mut self.grid {
+            for (column, width) in grid.set.columns.iter().zip(&mut grid.widths) {
+                if let Some(&resized) = self.resized.get(&column.name) {
+                    *width = resized;
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ColumnsResized(self.resized.clone()));
+    }
+
     /// Sizes column `index` to its header and sampled values.
     pub fn fit_column(&mut self, index: usize, cx: &mut Context<Self>) {
         let sortable = self.table_header.is_some();
@@ -336,6 +361,7 @@ impl ResultGrid {
             .map(|grid| grid.fitted(index, sortable))
         {
             self.resize_column(index, width, cx);
+            self.finish_resize(cx);
         }
     }
 
@@ -356,6 +382,7 @@ impl ResultGrid {
         if let Some(index) = self.keyboard_column(window) {
             if let Some(width) = self.column_width(index) {
                 self.resize_column(index, width + delta, cx);
+                self.finish_resize(cx);
             }
         }
     }
@@ -380,7 +407,13 @@ impl ResultGrid {
             cx.stop_propagation();
         });
         let released = cx.listener(|view, event: &MouseUpEvent, _, cx| {
-            if event.button == MouseButton::Left && view.column_resize.take().is_some() {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            if let Some(resize) = view.column_resize.take() {
+                if view.column_width(resize.column) != Some(resize.start_width) {
+                    view.finish_resize(cx);
+                }
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -960,6 +993,66 @@ mod tests {
                 + SORT_INDICATOR_WIDTH;
         cx.update(|_, cx| assert_eq!(grid.read(cx).column_width(0), Some(fitted)));
         assert!(sorted.borrow().is_empty());
+        drop(subscription);
+    }
+
+    #[gpui::test]
+    fn a_finished_resize_reports_its_widths_once_and_saved_widths_apply(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(900.0), px(300.0)));
+        let reported = Rc::new(RefCell::new(Vec::new()));
+        let subscription = cx.update(|window, cx| {
+            window.activate_window();
+            // Widths saved earlier arrive before the rows do.
+            grid.update(cx, |grid, cx| {
+                grid.set_resized_widths(HashMap::from([("second".to_string(), 150.0)]), cx);
+                grid.set_table_rows(rows(), None, cx);
+            });
+            let reported = reported.clone();
+            cx.subscribe(&grid, move |_, event: &ColumnsResized, _| {
+                reported.borrow_mut().push(event.0.clone());
+            })
+        });
+        cx.run_until_parked();
+        let (gutter, first) = cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert_eq!(view.column_width(1), Some(150.0));
+            (
+                view.grid.as_ref().unwrap().gutter,
+                view.column_width(0).unwrap(),
+            )
+        });
+
+        let edge = gpui::point(px(gutter + first - 2.0), px(ROW_HEIGHT / 2.0));
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        for step in 1..=5 {
+            let x = px(step as f32 * 10.0);
+            cx.simulate_mouse_move(edge - gpui::point(x, px(0.0)), MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(
+            edge - gpui::point(px(50.0), px(0.0)),
+            MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            reported.borrow().as_slice(),
+            [HashMap::from([
+                ("first".to_string(), first - 50.0),
+                ("second".to_string(), 150.0)
+            ])],
+            "one report per drag, with every chosen width"
+        );
+
+        // A press on the edge that doesn't move reports nothing.
+        let edge = edge - gpui::point(px(50.0), px(0.0));
+        cx.simulate_mouse_down(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_up(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(reported.borrow().len(), 1);
         drop(subscription);
     }
 

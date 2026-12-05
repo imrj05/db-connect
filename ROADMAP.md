@@ -33,7 +33,7 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 242 offline tests passed.
+Verification on macOS: format, all-target check, build, and 245 offline tests passed.
 The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
@@ -195,7 +195,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 241 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 244 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 19 live database tests cover authentication, committed writes, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -252,7 +252,7 @@ checkbox above.
   `READ-ONLY` in the environment bar, and a confirmation for staging (2026-12-05).
 - [ ] Write-button naming for grid edits (`Commit to billing`), once editing exists.
 - [x] Grid column resizing (2026-12-05).
-- [ ] Save column widths between launches.
+- [x] Save column widths between launches (table tabs, 2026-12-05).
 - [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV, `⌘Y` for the cell viewer.
 - [ ] `⌘K` to open a database (switch databases on the same server).
 - [ ] Overlays: the confirmation modal and the export sheet (§14 order of work).
@@ -326,7 +326,7 @@ checkbox above.
   `DB_CONNECT_SECRETS=memory` keeps a debug run off the Keychain entirely.
 - **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
-- **Query history, drafts, saved queries and open tabs are plain text on disk.**
+- **Query history, drafts, saved queries, open tabs and column widths are plain text on disk.**
   Open query tabs' text is kept in `drafts.json`, saved queries in
   `saved_queries.json`, table and query tab names in `workspace.json`, and
   every run's SQL in
@@ -354,6 +354,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-05** — Column widths are saved between launches. When a resize
+  finishes (a drag released, a key step, a fit), the table's chosen widths go into
+  `workspace.json` under its database, schema and table; opening that table again,
+  in this or a later launch, applies them before the rows arrive. A drag writes
+  once, not per pointer move, and a press that doesn't move writes nothing. The
+  200 most recently resized tables per database are kept. SQL results aren't
+  saved, since their columns change per query. 2 unit tests and a GPUI harness
+  test; driven across a quit and relaunch on macOS.
 
 - **2026-12-05** — Grid column resizing. Each header has a grab strip on its
   right edge: drag it to set the width (40–1,200px), double-click it to fit the
