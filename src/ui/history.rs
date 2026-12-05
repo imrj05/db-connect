@@ -60,11 +60,6 @@ impl History {
         self.current += 1;
         self.entries.get(self.current)
     }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.current = 0;
-    }
 }
 
 #[cfg(test)]
@@ -152,15 +147,5 @@ mod tests {
         }
         assert_eq!(steps, HISTORY_LIMIT - 1);
         assert_eq!(first.as_deref(), Some("5"));
-    }
-
-    #[test]
-    fn clear_forgets_everything() {
-        let mut history = visited(&["a", "b"]);
-        history.clear();
-        assert!(!history.can_go_back());
-        assert!(!history.can_go_forward());
-        history.visit(table("c"));
-        assert!(!history.can_go_back());
     }
 }

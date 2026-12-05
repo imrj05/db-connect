@@ -10,12 +10,12 @@
 
 use gpui::{
     actions, div, prelude::*, px, svg, uniform_list, App, ClipboardItem, Context, ElementId,
-    FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollHandle, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
 use super::model::{self, Cell};
-use crate::db::RowSet;
+use crate::db::{RowSet, Sort, SortDirection};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
@@ -36,6 +36,9 @@ const CONTEXT: &str = "DataGrid";
 
 const ROW_HEIGHT: f32 = 28.0;
 const MONO: &str = "Menlo";
+const SORT_INDICATOR_WIDTH: f32 = 14.0;
+
+pub(super) struct SortColumn(pub String);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -72,17 +75,22 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(set: RowSet) -> Self {
+    fn new(set: RowSet, sortable: bool) -> Self {
         let widths = set
             .columns
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                model::column_width(
+                let width = model::column_width(
                     &column.name,
                     &column.type_name,
                     set.rows.iter().map(|row| row[index].as_deref()),
-                )
+                );
+                if sortable {
+                    (width + SORT_INDICATOR_WIDTH).min(model::MAX_COLUMN_WIDTH)
+                } else {
+                    width
+                }
             })
             .collect();
         let gutter = model::gutter_width(set.rows.len());
@@ -103,8 +111,17 @@ impl Grid {
     }
 }
 
+#[derive(Default)]
+struct TableHeader {
+    sort: Option<Sort>,
+    columns: Vec<(FocusHandle, Subscription)>,
+    scroll: ScrollHandle,
+    reveal_after_update: bool,
+}
+
 pub struct ResultGrid {
     grid: Option<Grid>,
+    table_header: Option<TableHeader>,
     selected: Option<Cell>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -112,10 +129,13 @@ pub struct ResultGrid {
     empty_text: SharedString,
 }
 
+impl EventEmitter<SortColumn> for ResultGrid {}
+
 impl ResultGrid {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             grid: None,
+            table_header: None,
             selected: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -125,10 +145,22 @@ impl ResultGrid {
 
     /// Shows `set`, with the selection cleared and the list at the top.
     pub fn set_rows(&mut self, set: RowSet, cx: &mut Context<Self>) {
-        self.grid = Some(Grid::new(set));
+        self.grid = Some(Grid::new(set, self.table_header.is_some()));
         self.selected = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    pub(super) fn set_table_rows(
+        &mut self,
+        set: RowSet,
+        sort: Option<Sort>,
+        cx: &mut Context<Self>,
+    ) {
+        let header = self.table_header.get_or_insert_with(TableHeader::default);
+        header.sort = sort;
+        header.reveal_after_update = true;
+        self.set_rows(set, cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -153,10 +185,14 @@ impl ResultGrid {
 
     /// The footer's count: rows, the limit, and the selection.
     pub fn summary(&self) -> Option<String> {
+        self.page_summary(false)
+    }
+
+    pub(super) fn page_summary(&self, pageable: bool) -> Option<String> {
         let grid = self.grid.as_ref()?;
         Some(model::summary(
             grid.set.rows.len(),
-            grid.set.truncated,
+            grid.set.truncated && !pageable,
             self.selected,
         ))
     }
@@ -344,14 +380,28 @@ impl ResultGrid {
             .collect()
     }
 
-    fn header(grid: &Grid, theme: Theme) -> impl IntoElement {
-        let cells = grid
-            .set
-            .columns
-            .iter()
-            .zip(&grid.widths)
-            .map(|(column, width)| {
-                div()
+    fn reveal_header(grid: &Grid, header: &TableHeader, index: usize) -> bool {
+        let Some(&width) = grid.widths.get(index) else {
+            return false;
+        };
+        let mut offset = header.scroll.offset();
+        let left = px(grid.gutter + grid.widths[..index].iter().sum::<f32>());
+        let width = px(width);
+        let viewport = header.scroll.bounds().size.width;
+        let target = (-offset.x).clamp((left + width - viewport).min(left), left);
+        if target != -offset.x {
+            offset.x = -target;
+            header.scroll.set_offset(offset);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn header(&self, grid: &Grid, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let cells = grid.set.columns.iter().zip(&grid.widths).enumerate().map(
+            |(index, (column, width))| {
+                let cell = div()
                     .w(px(*width))
                     .h_full()
                     .flex_shrink_0()
@@ -370,6 +420,27 @@ impl ResultGrid {
                                 .flex_shrink_0()
                                 .text_color(theme.text_muted),
                         )
+                    });
+                let applied_sort = self.table_header.as_ref().and_then(|header| {
+                    header
+                        .sort
+                        .as_ref()
+                        .filter(|sort| sort.column == column.name)
+                });
+                let cell = cell
+                    .when_some(applied_sort, |cell, sort| {
+                        let arrow = match sort.direction {
+                            SortDirection::Ascending => "↑",
+                            SortDirection::Descending => "↓",
+                        };
+                        cell.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.accent)
+                                .child(arrow),
+                        )
                     })
                     .child(
                         div()
@@ -386,8 +457,25 @@ impl ResultGrid {
                             .text_size(px(11.0))
                             .text_color(theme.text_subtle)
                             .child(column.type_name.clone()),
-                    )
-            });
+                    );
+                if let Some(header) = &self.table_header {
+                    let name = column.name.clone();
+                    cell.id(("table-column", index))
+                        .track_focus(&header.columns[index].0)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(theme.hover))
+                        .focus(move |style| {
+                            style
+                                .bg(theme.selection_muted)
+                                .border_color(theme.focus_ring)
+                        })
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SortColumn(name.clone()))))
+                        .into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            },
+        );
 
         div()
             .h(px(ROW_HEIGHT))
@@ -410,7 +498,7 @@ impl ResultGrid {
 }
 
 impl Render for ResultGrid {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
 
         let root = div()
@@ -433,6 +521,31 @@ impl Render for ResultGrid {
         let Some(grid) = &self.grid else {
             return root;
         };
+
+        if let Some(header) = &mut self.table_header {
+            let count = grid.set.columns.len();
+            header.columns.truncate(count);
+            for index in header.columns.len()..count {
+                let focus = cx.focus_handle().tab_stop(true);
+                let subscription = cx.on_focus(&focus, window, move |view, _, cx| {
+                    if let (Some(grid), Some(header)) = (&view.grid, &view.table_header) {
+                        if Self::reveal_header(grid, header, index) {
+                            cx.notify();
+                        }
+                    }
+                });
+                header.columns.push((focus, subscription));
+            }
+            if std::mem::take(&mut header.reveal_after_update) {
+                if let Some(index) = header
+                    .columns
+                    .iter()
+                    .position(|(focus, _)| focus.is_focused(window))
+                {
+                    Self::reveal_header(grid, header, index);
+                }
+            }
+        }
 
         let body = if grid.set.rows.is_empty() {
             div()
@@ -460,17 +573,130 @@ impl Render for ResultGrid {
             .id("grid-horizontal")
             .size_full()
             .overflow_x_scroll()
+            .when_some(self.table_header.as_ref(), |element, header| {
+                element.track_scroll(&header.scroll)
+            })
             .child(
                 div()
                     .w(px(grid.width()))
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(Self::header(grid, theme))
+                    .child(self.header(grid, theme, cx))
                     .child(body),
             );
         sideways.style().restrict_scroll_to_axis = Some(true);
 
         root.child(sideways)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Column;
+    use gpui::{size, KeyUpEvent, Keystroke, TestAppContext};
+    use std::{cell::RefCell, rc::Rc};
+
+    fn rows() -> RowSet {
+        RowSet {
+            columns: ["first", "second"]
+                .into_iter()
+                .map(|name| Column {
+                    name: name.into(),
+                    type_name: "text".into(),
+                    sql_type: "text".into(),
+                    primary_key: false,
+                })
+                .collect(),
+            rows: vec![vec![Some("a".repeat(50)), Some("b".repeat(50))]; 1_000],
+            truncated: true,
+        }
+    }
+
+    #[gpui::test]
+    fn tabbing_to_an_offscreen_table_header_reveals_it_and_enter_requests_sort(
+        cx: &mut TestAppContext,
+    ) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(410.0), px(300.0)));
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        let subscription = cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_table_rows(rows(), None, cx));
+            let clicked = clicked.clone();
+            cx.subscribe(&grid, move |_, event: &SortColumn, _| {
+                clicked.borrow_mut().push(event.0.clone());
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let header = grid.read(cx).table_header.as_ref().unwrap();
+            assert!(header.columns[1].0.is_focused(window));
+            assert!(header.scroll.offset().x < px(0.0));
+        });
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(clicked.borrow().as_slice(), ["second"]);
+        drop(subscription);
+    }
+
+    #[gpui::test]
+    fn a_focused_header_stays_visible_when_the_new_page_widens_its_neighbor(
+        cx: &mut TestAppContext,
+    ) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(410.0), px(300.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            let mut short = rows();
+            short.rows = vec![vec![Some("a".into()), Some("b".repeat(50))]];
+            grid.update(cx, |view, cx| view.set_table_rows(short, None, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.focus(&grid.read(cx).table_header.as_ref().unwrap().columns[1].0)
+        });
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| {
+            grid.read(cx)
+                .table_header
+                .as_ref()
+                .unwrap()
+                .scroll
+                .offset()
+                .x
+        });
+        cx.update(|_, cx| grid.update(cx, |view, cx| view.set_table_rows(rows(), None, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = grid.read(cx);
+            let header = view.table_header.as_ref().unwrap();
+            assert!(header.columns[1].0.is_focused(window));
+            assert!(header.scroll.offset().x < before);
+            let right = px(view.grid.as_ref().unwrap().width()) + header.scroll.offset().x;
+            let viewport = header.scroll.bounds().size.width;
+            assert!(
+                right <= viewport + px(1.0),
+                "right={right:?} viewport={viewport:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn query_results_keep_the_capped_summary_and_no_sort_tab_stop(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.set_rows(rows(), cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.focus_next();
+            assert!(window.focused(cx).is_none());
+            assert_eq!(grid.read(cx).summary().as_deref(), Some("First 1,000 rows"));
+        });
     }
 }

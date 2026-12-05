@@ -144,6 +144,16 @@ impl QueryLog {
         }
     }
 
+    /// Clears only the History tab's database; other windows keep their runs.
+    pub(crate) fn clear_target(&mut self, server: &str, database: &str) {
+        let before = self.records.len();
+        self.records
+            .retain(|record| record.server != server || record.database != database);
+        if self.records.len() != before {
+            self.rewrite();
+        }
+    }
+
     fn rewrite(&self) {
         let Some(path) = &self.path else {
             return;
@@ -235,6 +245,25 @@ mod tests {
         log.clear();
         assert!(log.records().is_empty());
         assert!(QueryLog::open(dir.path()).records().is_empty());
+    }
+
+    #[test]
+    fn clearing_one_database_keeps_other_windows_history_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = QueryLog::open(dir.path());
+        let app = record("select 1");
+        let mut other_database = record("select 2");
+        other_database.database = "other".into();
+        let mut other_server = record("select 3");
+        other_server.server = "me@remote:5432".into();
+        log.push(app.clone());
+        log.push(other_database.clone());
+        log.push(other_server.clone());
+
+        log.clear_target(&app.server, &app.database);
+        let want = [other_server, other_database];
+        assert_eq!(log.records(), want);
+        assert_eq!(QueryLog::open(dir.path()).records(), want);
     }
 
     #[test]

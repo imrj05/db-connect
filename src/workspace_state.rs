@@ -1,5 +1,5 @@
-//! The workspace as it was left: window size and place, which panels were
-//! open, and each database's tabs.
+//! The workspace as it was left: window size and place, panel visibility and
+//! widths, and each database's tabs.
 //!
 //! Restoring is meant to be safe: it never connects, runs, or writes
 //! anything. Window bounds are used only if they still land on a display.
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{data_dir, write_atomically};
+use crate::storage::{data_dir, target_key, write_atomically};
 
 const FILE_NAME: &str = "workspace.json";
 
@@ -113,6 +113,15 @@ fn yes() -> bool {
     true
 }
 
+// design.md §3. Older workspace files do not contain widths.
+fn default_sidebar_width() -> f32 {
+    240.0
+}
+
+fn default_inspector_width() -> f32 {
+    250.0
+}
+
 /// Everything saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
@@ -120,6 +129,11 @@ pub struct Layout {
     pub sidebar_open: bool,
     #[serde(default)]
     pub inspector_open: bool,
+    /// Preferred widths in points, even when hidden or constrained by the window.
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: f32,
     /// `items`, `queries`, or `history`.
     #[serde(default)]
     pub sidebar_tab: String,
@@ -135,15 +149,13 @@ impl Default for Layout {
         Self {
             sidebar_open: true,
             inspector_open: false,
+            sidebar_width: default_sidebar_width(),
+            inspector_width: default_inspector_width(),
             sidebar_tab: String::new(),
             window: None,
             tabs: BTreeMap::new(),
         }
     }
-}
-
-fn key(server: &str, database: &str) -> String {
-    format!("{server}/{database}")
 }
 
 #[derive(Debug, Default)]
@@ -177,7 +189,7 @@ impl WorkspaceState {
 
     /// `server` / `database`'s tabs, if any were saved.
     pub fn tabs(&self, server: &str, database: &str) -> Option<&SavedTabs> {
-        self.layout.tabs.get(&key(server, database))
+        self.layout.tabs.get(&target_key(server, database))
     }
 
     /// Changes the layout and writes it if anything changed.
@@ -192,7 +204,7 @@ impl WorkspaceState {
 
     /// Replaces `server` / `database`'s tabs; no tabs removes the entry.
     pub fn set_tabs(&mut self, server: &str, database: &str, tabs: SavedTabs) {
-        let key = key(server, database);
+        let key = target_key(server, database);
         self.update(|layout| {
             if tabs.tabs.is_empty() {
                 layout.tabs.remove(&key);
@@ -339,5 +351,61 @@ mod tests {
         let layout: Layout = serde_json::from_str("{}").unwrap();
         assert!(layout.sidebar_open);
         assert!(!layout.inspector_open);
+        assert_eq!(layout.sidebar_width, 240.0);
+        assert_eq!(layout.inspector_width, 250.0);
+    }
+
+    #[test]
+    fn older_workspace_files_keep_their_layout_and_get_default_widths() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            r#"{
+                "sidebar_open": false,
+                "inspector_open": true,
+                "sidebar_tab": "history",
+                "window": {"bounds": {"x": 8, "y": 16, "width": 1200, "height": 750}},
+                "tabs": {"me@localhost:5432/app": {"tabs": [{"kind": "query", "number": 2}]}}
+            }"#,
+        )
+        .unwrap();
+
+        let state = WorkspaceState::open(dir.path());
+        let layout = state.layout();
+        assert!(!layout.sidebar_open);
+        assert!(layout.inspector_open);
+        assert_eq!(layout.sidebar_tab, "history");
+        assert_eq!(layout.window, Some(window(rect(8.0, 16.0, 1200.0, 750.0))));
+        assert_eq!(
+            state.tabs(SERVER, "app").unwrap().tabs,
+            [SavedTab::Query { number: 2 }]
+        );
+        assert_eq!(layout.sidebar_width, 240.0);
+        assert_eq!(layout.inspector_width, 250.0);
+    }
+
+    #[test]
+    fn panel_widths_survive_hiding_and_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = WorkspaceState::open(dir.path());
+        state.update(|layout| {
+            layout.sidebar_width = 310.0;
+            layout.inspector_width = 300.0;
+            layout.inspector_open = true;
+        });
+        state.update(|layout| {
+            layout.sidebar_open = false;
+            layout.inspector_open = false;
+        });
+
+        let mut reopened = WorkspaceState::open(dir.path());
+        assert!(!reopened.layout().sidebar_open);
+        assert!(!reopened.layout().inspector_open);
+        reopened.update(|layout| {
+            layout.sidebar_open = true;
+            layout.inspector_open = true;
+        });
+        assert_eq!(reopened.layout().sidebar_width, 310.0);
+        assert_eq!(reopened.layout().inspector_width, 300.0);
     }
 }

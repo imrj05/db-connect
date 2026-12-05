@@ -11,11 +11,12 @@
 //! Filters become a `where` clause whose values are always bound parameters:
 //! what someone types into a filter never becomes part of the SQL text.
 
-use std::time::Duration;
+use sqlx::{
+    postgres::{PgDatabaseError, PgRow},
+    Row,
+};
 
-use sqlx::Row;
-
-use super::{Column, Connection, DbError};
+use super::{Access, Column, Connection, DbError, ReadCancellation};
 
 /// The rows of one table, as the grid shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,12 +24,30 @@ pub struct RowSet {
     pub columns: Vec<Column>,
     /// One entry per row, one value per column; `None` is SQL NULL.
     pub rows: Vec<Vec<Option<String>>>,
-    /// The table has more rows than were read.
+    /// More rows matched beyond the end of this result.
     pub truncated: bool,
 }
 
-/// How long reading a table may take before the server cancels it.
-pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// A page of table rows, or a capped preview when the scan has no usable key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TablePage {
+    pub rows: RowSet,
+    /// Whether the full scan has a primary key usable for paging.
+    pub pageable: bool,
+}
+
+/// Which column to order by before applying any primary-key tie-breaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub column: String,
+    pub direction: SortDirection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
 
 /// How a filter compares a column with its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,54 +124,131 @@ impl Connection {
         conditions: &[Condition],
         limit: usize,
     ) -> Result<RowSet, DbError> {
-        let columns = self.columns(schema, table).await?;
-        let filter = where_clause(conditions, &columns).map_err(DbError::Failed)?;
-        let statement = select_statement(schema, table, &columns, &filter.sql, limit);
+        self.read_rows(schema, table, conditions, limit, None).await
+    }
 
-        let mut transaction = self.pool().begin().await.map_err(DbError::from_sqlx)?;
-        sqlx::query("set transaction read only")
-            .execute(&mut *transaction)
+    /// Like [`Self::rows`], with a handle that can stop the read.
+    pub async fn rows_cancellable(
+        &self,
+        schema: &str,
+        table: &str,
+        conditions: &[Condition],
+        limit: usize,
+        cancellation: ReadCancellation,
+    ) -> Result<RowSet, DbError> {
+        self.read_rows(schema, table, conditions, limit, Some(cancellation))
             .await
-            .map_err(DbError::from_sqlx)?;
-        sqlx::query(&format!(
-            "set local statement_timeout = {}",
-            READ_TIMEOUT.as_millis()
-        ))
-        .execute(&mut *transaction)
-        .await
-        .map_err(DbError::from_sqlx)?;
+    }
 
-        let mut query = sqlx::query(&statement);
-        for value in filter.values {
-            query = query.bind(value);
-        }
-        let fetched = query
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(DbError::from_sqlx);
-        // Nothing was written; ending the transaction either way is enough.
-        let _ = transaction.rollback().await;
-
-        let mut rows = fetched?
-            .into_iter()
-            .map(|row| {
-                (0..columns.len())
-                    .map(|index| row.try_get::<Option<String>, _>(index))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(DbError::from_sqlx)
+    /// Reads a page in native PostgreSQL order, with NULLs last. The primary
+    /// key provides the default order and breaks ties in explicit sorts.
+    /// Without a key covering the scan, reads a preview from offset zero.
+    #[expect(clippy::too_many_arguments, reason = "table grid paging API")]
+    pub async fn table_page(
+        &self,
+        schema: &str,
+        table: &str,
+        conditions: &[Condition],
+        sort: Option<&Sort>,
+        offset: usize,
+        limit: usize,
+        mut cancellation: ReadCancellation,
+    ) -> Result<TablePage, DbError> {
+        let (fetch_limit, offset) = page_bounds(limit, offset)?;
+        let (columns, fetched, pageable) = self
+            .read_transaction(Access::ReadOnly, Some(&mut cancellation), async |tx| {
+                let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
+                // Acquire the scan's read locks before examining its primary key.
+                // LIMIT 0 takes the normal SELECT locks, even for views, without reading rows.
+                sqlx::query(&format!("select 1 from {relation} limit 0"))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(DbError::from_sqlx)?;
+                let (columns, key) = Self::read_page_columns(&mut **tx, schema, table).await?;
+                let pageable = !key.is_empty();
+                let filter = where_clause(conditions, &columns).map_err(DbError::Failed)?;
+                let statement = page_statement(&relation, &columns, &filter, sort, &key)?;
+                let mut query = sqlx::query(&statement);
+                for value in filter.values {
+                    query = query.bind(value);
+                }
+                let fetched = query
+                    .bind(fetch_limit)
+                    .bind(if pageable { offset } else { 0 })
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(|error| page_error(error, sort))?;
+                Ok((columns, fetched, pageable))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        // One extra row was asked for, to learn whether there are more.
-        let truncated = rows.len() > limit;
-        rows.truncate(limit);
-
-        Ok(RowSet {
-            columns,
-            rows,
-            truncated,
+            .await?;
+        Ok(TablePage {
+            rows: to_row_set(columns, fetched, limit)?,
+            pageable,
         })
     }
+
+    async fn read_rows(
+        &self,
+        schema: &str,
+        table: &str,
+        conditions: &[Condition],
+        limit: usize,
+        mut cancellation: Option<ReadCancellation>,
+    ) -> Result<RowSet, DbError> {
+        let (columns, fetched) = self
+            .read_transaction(Access::ReadOnly, cancellation.as_mut(), async |tx| {
+                let columns = Self::read_columns(&mut **tx, schema, table).await?;
+                let filter = where_clause(conditions, &columns).map_err(DbError::Failed)?;
+                let statement = select_statement(schema, table, &columns, &filter.sql, limit);
+                let mut query = sqlx::query(&statement);
+                for value in filter.values {
+                    query = query.bind(value);
+                }
+                let fetched = query
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(DbError::from_sqlx)?;
+                Ok((columns, fetched))
+            })
+            .await?;
+
+        to_row_set(columns, fetched, limit)
+    }
+}
+
+fn page_error(error: sqlx::Error, sort: Option<&Sort>) -> DbError {
+    if let (Some(sort), sqlx::Error::Database(database)) = (sort, &error) {
+        if database
+            .try_downcast_ref::<PgDatabaseError>()
+            .is_some_and(|pg| {
+                pg.code() == "42883" && pg.routine() == Some("get_sort_group_operators")
+            })
+        {
+            return DbError::UnsupportedSort(sort.column.clone());
+        }
+    }
+    DbError::from_sqlx(error)
+}
+
+fn to_row_set(columns: Vec<Column>, fetched: Vec<PgRow>, limit: usize) -> Result<RowSet, DbError> {
+    // One extra row was asked for, to learn whether there are more.
+    let truncated = fetched.len() > limit;
+    let rows = fetched
+        .into_iter()
+        .take(limit)
+        .map(|row| {
+            (0..columns.len())
+                .map(|index| row.try_get::<Option<String>, _>(index))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(DbError::from_sqlx)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(RowSet {
+        columns,
+        rows,
+        truncated,
+    })
 }
 
 /// Quotes an identifier the way PostgreSQL's `quote_ident` always would.
@@ -260,6 +356,62 @@ pub fn select_statement(
     where_sql: &str,
     limit: usize,
 ) -> String {
+    let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let select = select_from(&relation, columns, where_sql);
+    format!("{select} limit {}", limit + 1)
+}
+
+fn page_bounds(limit: usize, offset: usize) -> Result<(i64, i64), DbError> {
+    let fetch_limit = limit
+        .checked_add(1)
+        .and_then(|limit| i64::try_from(limit).ok())
+        .ok_or_else(|| DbError::Failed("The page limit is too large.".into()))?;
+    let offset = i64::try_from(offset)
+        .map_err(|_| DbError::Failed("The page offset is too large.".into()))?;
+    Ok((fetch_limit, offset))
+}
+
+fn page_statement(
+    relation: &str,
+    columns: &[Column],
+    filter: &WhereClause,
+    sort: Option<&Sort>,
+    key: &[String],
+) -> Result<String, DbError> {
+    let mut order = Vec::new();
+    if let Some(sort) = sort {
+        if !columns.iter().any(|column| column.name == sort.column) {
+            return Err(DbError::Failed(format!(
+                "This table has no column named {}.",
+                sort.column
+            )));
+        }
+        let direction = match sort.direction {
+            SortDirection::Ascending => "asc",
+            SortDirection::Descending => "desc",
+        };
+        order.push(format!(
+            "{relation}.{} {direction} nulls last",
+            quote_ident(&sort.column)
+        ));
+    }
+    // Qualify ORDER BY terms so PostgreSQL uses native columns, not the
+    // text projections. If the selected column is in the key, order it once.
+    for name in key {
+        if sort.is_none_or(|sort| &sort.column != name) {
+            order.push(format!("{relation}.{} asc nulls last", quote_ident(name)));
+        }
+    }
+    let mut statement = select_from(relation, columns, &filter.sql);
+    if !order.is_empty() {
+        statement.push_str(" order by ");
+        statement.push_str(&order.join(", "));
+    }
+    let next = filter.values.len() + 1;
+    Ok(format!("{statement} limit ${next} offset ${}", next + 1))
+}
+
+fn select_from(relation: &str, columns: &[Column], where_sql: &str) -> String {
     let list = columns
         .iter()
         .map(|column| format!("{}::text", quote_ident(&column.name)))
@@ -273,12 +425,7 @@ pub fn select_statement(
         format!("select {list}")
     };
 
-    format!(
-        "{select} from {}.{}{where_sql} limit {}",
-        quote_ident(schema),
-        quote_ident(table),
-        limit + 1
-    )
+    format!("{select} from {relation}{where_sql}")
 }
 
 #[cfg(test)]
@@ -336,6 +483,74 @@ mod tests {
             select_statement("public", "empty", &[], "", 10),
             r#"select from "public"."empty" limit 11"#
         );
+    }
+
+    #[test]
+    fn page_orders_native_columns_and_binds_bounds_after_filters() {
+        let name = r#"Odd "Column""#;
+        let columns = [typed(name, "integer"), column("bucket"), column("id")];
+        let filter = where_clause(&[condition(name, Operator::Greater, "9")], &columns).unwrap();
+        let sort = Sort {
+            column: name.into(),
+            direction: SortDirection::Descending,
+        };
+        let statement = page_statement(
+            r#""s"."t""#,
+            &columns,
+            &filter,
+            Some(&sort),
+            &["bucket".into(), "id".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            statement,
+            concat!(
+                r#"select "Odd ""Column"""::text, "bucket"::text, "id"::text from "s"."t""#,
+                r#" where "Odd ""Column""" > cast($1 as integer)"#,
+                r#" order by "s"."t"."Odd ""Column""" desc nulls last, "s"."t"."bucket" asc nulls last,"#,
+                r#" "s"."t"."id" asc nulls last limit $2 offset $3"#,
+            )
+        );
+    }
+
+    #[test]
+    fn page_does_not_repeat_a_sort_column_in_the_key() {
+        let sort = Sort {
+            column: "id".into(),
+            direction: SortDirection::Descending,
+        };
+        let statement = page_statement(
+            r#""s"."t""#,
+            &[column("id"), column("bucket")],
+            &WhereClause::default(),
+            Some(&sort),
+            &["bucket".into(), "id".into()],
+        )
+        .unwrap();
+        assert!(statement.ends_with(
+            r#" order by "s"."t"."id" desc nulls last, "s"."t"."bucket" asc nulls last limit $1 offset $2"#
+        ));
+    }
+
+    #[test]
+    fn page_rejects_unknown_sort_columns() {
+        let sort = Sort {
+            column: "missing".into(),
+            direction: SortDirection::Ascending,
+        };
+        let error = page_statement(r#""s"."t""#, &[], &WhereClause::default(), Some(&sort), &[])
+            .unwrap_err();
+        assert!(matches!(error, DbError::Failed(message) if message.contains("missing")));
+    }
+
+    #[test]
+    fn page_bounds_reserve_one_extra_row_and_reject_overflow() {
+        assert_eq!(page_bounds(2, 5).unwrap(), (3, 5));
+        assert!(page_bounds(usize::MAX, 0).is_err());
+        if let Ok(too_large) = usize::try_from(i64::MAX as u64 + 1) {
+            assert!(page_bounds(0, too_large).is_err());
+            assert!(page_bounds(too_large - 1, 0).is_err());
+        }
     }
 
     #[test]

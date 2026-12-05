@@ -2,8 +2,12 @@
 //! a run bar, and the last result below.
 //!
 //! ⌘↵ runs the selection if there is one, otherwise the statement under the
-//! caret; ⇧⌘↵ runs every statement. Each statement runs read-only (see
-//! `db/query.rs`), so the database refuses writes.
+//! caret; ⇧⌘↵ runs every statement. Each statement runs alone (see
+//! `db/query.rs`). How writes go depends on the connection's environment
+//! (design.md §10, [`WriteGuard`]): on local and development databases they
+//! commit; elsewhere a run starts read-only, and a statement the server
+//! refuses as a write waits for confirmation (staging, unlocked production)
+//! or is refused (production, locked).
 //!
 //! ⌘S saves the query: the first time it asks for a name in the run bar, after
 //! that it updates the saved SQL. The workspace owns the saved queries; this
@@ -18,12 +22,13 @@ use std::rc::Rc;
 
 use super::components::{Button, Cancelled, CodeEditor, Submitted, TextField};
 use super::grid::{ResultGrid, ROW_LIMIT};
-use crate::db::{self, Connection};
+use crate::db::{self, Access, Connection};
+use crate::profiles::{Environment, WriteGuard};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
 use crate::theme::Theme;
 
-actions!(query, [RunCurrent, RunAll, Save]);
+actions!(query, [RunCurrent, RunAll, CancelRun, Save]);
 
 const CONTEXT: &str = "QueryView";
 
@@ -31,6 +36,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-enter", RunCurrent, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-enter", RunAll, Some(CONTEXT)),
+        KeyBinding::new("secondary-.", CancelRun, Some(CONTEXT)),
         KeyBinding::new("secondary-s", Save, Some(CONTEXT)),
     ]);
 }
@@ -79,11 +85,22 @@ fn completion_source(catalog: Rc<Catalog>) -> super::components::CompletionSourc
 }
 
 /// The run bar's account of a finished run.
-pub fn outcome_text(rows: Option<(usize, bool)>, statements: usize, elapsed_ms: u128) -> String {
+/// `changed` is the rows the last statement reported as affected, for one
+/// that returned no rows (an `update`, a `delete`).
+pub fn outcome_text(
+    rows: Option<(usize, bool)>,
+    statements: usize,
+    changed: u64,
+    elapsed_ms: u128,
+) -> String {
     let what = match rows {
         Some((count, true)) => format!("First {} rows", super::grid::thousands(count)),
         Some((1, false)) => "1 row".to_string(),
         Some((count, false)) => format!("{} rows", super::grid::thousands(count)),
+        None if statements == 1 && changed == 1 => "1 row changed".to_string(),
+        None if statements == 1 && changed > 1 => {
+            format!("{} rows changed", super::grid::thousands(changed as usize))
+        }
         None if statements == 1 => "Statement ran".to_string(),
         None => format!("{statements} statements ran"),
     };
@@ -144,26 +161,98 @@ struct NameField {
 enum Status {
     Idle,
     Running,
+    Cancelling,
+    Cancelled,
     Done(String),
     Failed(String),
+    /// A statement writes; it and the rest wait for the person to confirm.
+    Confirm(PendingWrite),
+    /// A statement writes, and the window's production lock is closed.
+    Locked {
+        statement: usize,
+        total: usize,
+    },
+    /// The person chose not to run a write.
+    NotRun,
+}
+
+/// A run held back at a statement that writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWrite {
+    /// The statement that writes and those after it.
+    pub pieces: Vec<String>,
+    /// 1-based, among the statements of the run.
+    pub statement: usize,
+    pub total: usize,
+    /// The whole run, for the history.
+    pub sql: String,
+}
+
+/// "This statement writes to app", or "Statement 2 of 3 writes to app".
+pub fn writes_heading(statement: usize, total: usize, database: &str) -> String {
+    if total > 1 {
+        format!("Statement {statement} of {total} writes to {database}")
+    } else {
+        format!("This statement writes to {database}")
+    }
+}
+
+/// Why the confirmation asks, and what confirming does.
+pub fn confirm_text(environment: Environment, database: &str, after_others: bool) -> String {
+    let what = match environment {
+        Environment::Production => {
+            format!("{database} is a production database, unlocked in this window.")
+        }
+        other => format!("{database} is a {} database.", other.label().to_lowercase()),
+    };
+    let before = if after_others {
+        " The statements before it ran read-only."
+    } else {
+        ""
+    };
+    format!(
+        "{what}{before} Nothing has been written yet. Running it commits it, \
+         and the statements after it run with writes too."
+    )
+}
+
+/// The transaction mode a run starts in under `guard`.
+pub fn first_access(guard: WriteGuard) -> Access {
+    match guard {
+        WriteGuard::Allowed => Access::ReadWrite,
+        WriteGuard::Confirm | WriteGuard::Locked => Access::ReadOnly,
+    }
 }
 
 pub struct QueryView {
     connection: Connection,
+    /// The connection's environment and whether this window's production
+    /// lock is open: together, how writes are guarded. The workspace keeps
+    /// `unlocked` current.
+    environment: Environment,
+    unlocked: bool,
+    /// The database's name, for the confirmation.
+    database: String,
     editor: Entity<CodeEditor>,
     results: Entity<ResultGrid>,
     status: Status,
     saved: Option<Saved>,
     /// Shown in the run bar while asking for a name.
     name_field: Option<NameField>,
-    /// Starting another run drops this one, so an older result can't land
-    /// after a newer one.
+    run_handle: Option<db::ReadHandle>,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl QueryView {
-    pub fn new(connection: Connection, catalog: Rc<Catalog>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        connection: Connection,
+        catalog: Rc<Catalog>,
+        environment: Environment,
+        unlocked: bool,
+        database: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let editor = cx.new(|cx| {
             CodeEditor::new(
                 "Write SQL here. ⌘↵ runs the statement under the caret, ⇧⌘↵ runs them all.",
@@ -185,11 +274,15 @@ impl QueryView {
 
         Self {
             connection,
+            environment,
+            unlocked,
+            database,
             editor,
             results,
             status: Status::Idle,
             saved: None,
             name_field: None,
+            run_handle: None,
             _run: None,
             _subscriptions,
         }
@@ -207,6 +300,30 @@ impl QueryView {
         self.editor.update(cx, |editor, cx| {
             editor.set_completion_source(completion_source(catalog), cx)
         });
+    }
+
+    fn guard(&self) -> WriteGuard {
+        self.environment.write_guard(self.unlocked)
+    }
+
+    /// The window's production lock opened or closed. Locking withdraws a
+    /// write waiting for confirmation.
+    pub fn set_unlocked(&mut self, unlocked: bool, cx: &mut Context<Self>) {
+        self.unlocked = unlocked;
+        match (&self.status, self.guard()) {
+            (Status::Confirm(pending), WriteGuard::Locked) => {
+                self.status = Status::Locked {
+                    statement: pending.statement,
+                    total: pending.total,
+                };
+            }
+            // "This window is read-only" is no longer true; run it again.
+            (Status::Locked { .. }, guard) if guard != WriteGuard::Locked => {
+                self.status = Status::Idle;
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Links this tab to a saved query, or unlinks it.
@@ -377,7 +494,12 @@ impl QueryView {
         match &self.status {
             Status::Idle => "".into(),
             Status::Running => "Running…".into(),
+            Status::Cancelling => "Cancelling…".into(),
+            Status::Cancelled => "Query cancelled".into(),
             Status::Failed(_) => "The query failed".into(),
+            Status::Confirm(_) => "Waiting for confirmation".into(),
+            Status::Locked { .. } => "Read-only: nothing was written".into(),
+            Status::NotRun => "Not run: nothing was written".into(),
             Status::Done(text) => self
                 .results
                 .read(cx)
@@ -387,7 +509,18 @@ impl QueryView {
         }
     }
 
+    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.run_handle.take() {
+            handle.cancel();
+            self.status = Status::Cancelling;
+            cx.notify();
+        }
+    }
+
     pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Running | Status::Cancelling) {
+            return;
+        }
         let editor = self.editor.read(cx);
         let pieces = pieces_to_run(editor.text(), editor.selected_range(), editor.cursor(), all);
         if pieces.is_empty() {
@@ -396,17 +529,73 @@ impl QueryView {
             return;
         }
 
+        let sql = sent_text(&pieces);
+        self.start(pieces, sql, 1, first_access(self.guard()), cx);
+    }
+
+    /// Runs the write waiting for confirmation, and the statements after it.
+    fn confirm_write(&mut self, cx: &mut Context<Self>) {
+        let Status::Confirm(pending) = &self.status else {
+            return;
+        };
+        let pending = pending.clone();
+        self.start(
+            pending.pieces,
+            pending.sql,
+            pending.statement,
+            Access::ReadWrite,
+            cx,
+        );
+    }
+
+    fn decline_write(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Confirm(_)) {
+            self.status = Status::NotRun;
+            cx.notify();
+        }
+    }
+
+    /// Sends `pieces`, which start at statement `first` (1-based) of the run
+    /// recorded as `sql`.
+    fn start(
+        &mut self,
+        pieces: Vec<String>,
+        sql: String,
+        first: usize,
+        access: Access,
+        cx: &mut Context<Self>,
+    ) {
         self.status = Status::Running;
         cx.notify();
 
         let connection = self.connection.clone();
-        let sql = sent_text(&pieces);
+        let sent = pieces.clone();
+        let total = first - 1 + pieces.len();
+        let (handle, cancellation) = db::cancellable_read();
+        self.run_handle = Some(handle);
         self._run = Some(cx.spawn(async move |this, cx| {
             let started = std::time::Instant::now();
-            let result =
-                db::run(async move { connection.run_statements(&pieces, ROW_LIMIT).await }).await;
+            let result = db::run(async move {
+                connection
+                    .run_cancellable(&pieces, ROW_LIMIT, cancellation, access)
+                    .await
+            })
+            .await;
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let _ = this.update(cx, |view, cx| {
+                view.run_handle = None;
+                // Statement numbers count from the start of the whole run.
+                let result = result.map_err(|mut error| {
+                    error.statement += first - 1;
+                    error.total = total;
+                    error
+                });
+                if let Err(error) = &result {
+                    if error.writes {
+                        view.hold_write(sent, first, error.statement, total, sql, cx);
+                        return;
+                    }
+                }
                 cx.emit(QueryRan {
                     sql,
                     elapsed_ms,
@@ -426,6 +615,7 @@ impl QueryView {
                         view.status = Status::Done(outcome_text(
                             rows,
                             outcome.statements,
+                            outcome.rows_affected,
                             outcome.elapsed.as_millis(),
                         ));
                         view.results.update(cx, |grid, cx| match outcome.result {
@@ -433,11 +623,118 @@ impl QueryView {
                             None => grid.clear(cx),
                         });
                     }
+                    Err(error) if error.cancelled => view.status = Status::Cancelled,
                     Err(error) => view.status = Status::Failed(error.to_string()),
                 }
                 cx.notify();
             });
         }));
+    }
+}
+
+impl QueryView {
+    /// The server refused statement `statement` as a write in a read-only
+    /// run: ask, or say the window is locked. Nothing was written, so the
+    /// history records nothing yet.
+    fn hold_write(
+        &mut self,
+        sent: Vec<String>,
+        first: usize,
+        statement: usize,
+        total: usize,
+        sql: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.results.update(cx, |grid, cx| grid.clear(cx));
+        self.status = match self.guard() {
+            WriteGuard::Locked => Status::Locked { statement, total },
+            WriteGuard::Confirm | WriteGuard::Allowed => Status::Confirm(PendingWrite {
+                pieces: sent[statement - first..].to_vec(),
+                statement,
+                total,
+                sql,
+            }),
+        };
+        cx.notify();
+    }
+
+    /// The results area while a write waits, or after a locked window refused one.
+    fn write_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let database = self.database.clone();
+        let (heading, body, pending) = match &self.status {
+            Status::Confirm(pending) => (
+                writes_heading(pending.statement, pending.total, &database),
+                confirm_text(self.environment, &database, pending.statement > 1),
+                Some(pending),
+            ),
+            Status::Locked { statement, total } => (
+                writes_heading(*statement, *total, &database),
+                format!(
+                    "{database} is a production database, and this window is read-only. \
+                     Nothing was written. Unlock writes with the lock in the toolbar, then run it again."
+                ),
+                None,
+            ),
+            _ => return None,
+        };
+
+        let mut panel = div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .max_w(px(560.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child(body),
+            );
+        if let Some(pending) = pending {
+            let statement: SharedString = pending.pieces[0].trim().to_string().into();
+            panel = panel
+                .child(
+                    div()
+                        .max_w(px(560.0))
+                        .max_h(px(96.0))
+                        .overflow_hidden()
+                        .p_2()
+                        .rounded(px(4.0))
+                        .bg(theme.surface_muted)
+                        .border_1()
+                        .border_color(theme.border)
+                        .font_family("Menlo")
+                        .text_size(px(12.0))
+                        .text_color(theme.text)
+                        .child(statement),
+                )
+                .child(
+                    // Neither button takes focus by itself: an Enter meant for
+                    // the editor must never confirm a write.
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("confirm-write", format!("Run on {database}"))
+                                .danger()
+                                .on_click(cx.listener(|view, _, _, cx| view.confirm_write(cx))),
+                        )
+                        .child(
+                            Button::new("decline-write", "Don't run")
+                                .on_click(cx.listener(|view, _, _, cx| view.decline_write(cx))),
+                        ),
+                );
+        }
+        Some(panel.into_any_element())
     }
 }
 
@@ -448,13 +745,18 @@ impl Render for QueryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
         let (line, column) = self.editor.read(cx).position();
-        let running = matches!(self.status, Status::Running);
+        let running = matches!(self.status, Status::Running | Status::Cancelling);
 
         let status = match &self.status {
             Status::Idle => None,
             Status::Running => Some(("Running…".to_string(), theme.text_muted)),
+            Status::Cancelling => Some(("Cancelling…".to_string(), theme.text_muted)),
+            Status::Cancelled => Some(("Query cancelled".to_string(), theme.text_muted)),
             Status::Done(text) => Some((text.clone(), theme.text_muted)),
             Status::Failed(_) => Some(("Failed".to_string(), theme.danger)),
+            Status::Confirm(_) => Some(("Waiting for confirmation".to_string(), theme.text)),
+            Status::Locked { .. } => Some(("Read-only".to_string(), theme.danger)),
+            Status::NotRun => Some(("Not run".to_string(), theme.text_muted)),
         };
 
         let bar = div()
@@ -476,14 +778,20 @@ impl Render for QueryView {
                 .disabled(running)
                 .on_click(cx.listener(|view, _, _, cx| view.run(false, cx))),
             )
-            .child(
+            .child(if running {
+                Button::new(
+                    "cancel-run",
+                    format!("Cancel  {}", shortcut("⌘.", "Ctrl+.")),
+                )
+                .disabled(matches!(self.status, Status::Cancelling))
+                .on_click(cx.listener(|view, _, _, cx| view.cancel_run(cx)))
+            } else {
                 Button::new(
                     "run-all",
                     format!("Run all  {}", shortcut("⇧⌘↵", "Ctrl+Shift+Enter")),
                 )
-                .disabled(running)
-                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx))),
-            )
+                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx)))
+            })
             .child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
             .child(self.save_controls(theme, cx))
             .child(div().flex_1())
@@ -499,6 +807,9 @@ impl Render for QueryView {
             );
 
         let results = match &self.status {
+            Status::Confirm(_) | Status::Locked { .. } => self
+                .write_panel(theme, cx)
+                .unwrap_or_else(|| div().into_any_element()),
             Status::Failed(error) => div()
                 .size_full()
                 .p_4()
@@ -530,7 +841,10 @@ impl Render for QueryView {
                 .text_color(theme.text_muted)
                 .child(match &self.status {
                     Status::Running => "Running…",
+                    Status::Cancelling => "Cancelling…",
+                    Status::Cancelled => "Query cancelled.",
                     Status::Done(_) => "The statement returned no rows.",
+                    Status::NotRun => "Not run. Nothing was written.",
                     _ => "Run a statement to see its rows here.",
                 })
                 .into_any_element(),
@@ -543,6 +857,7 @@ impl Render for QueryView {
             .key_context(CONTEXT)
             .on_action(cx.listener(|view, _: &RunCurrent, _, cx| view.run(false, cx)))
             .on_action(cx.listener(|view, _: &RunAll, _, cx| view.run(true, cx)))
+            .on_action(cx.listener(|view, _: &CancelRun, _, cx| view.cancel_run(cx)))
             .on_action(cx.listener(|view, _: &Save, window, cx| view.save(window, cx)))
             .child(
                 div()
@@ -596,14 +911,41 @@ mod tests {
     }
 
     #[test]
-    fn outcome_text_says_what_happened() {
-        assert_eq!(outcome_text(Some((42, false)), 1, 12), "42 rows · 12 ms");
-        assert_eq!(outcome_text(Some((1, false)), 1, 3), "1 row · 3 ms");
+    fn guarded_runs_start_read_only() {
+        assert_eq!(first_access(WriteGuard::Allowed), Access::ReadWrite);
+        assert_eq!(first_access(WriteGuard::Confirm), Access::ReadOnly);
+        assert_eq!(first_access(WriteGuard::Locked), Access::ReadOnly);
+    }
+
+    #[test]
+    fn the_confirmation_names_the_database_and_the_statement() {
         assert_eq!(
-            outcome_text(Some((1000, true)), 1, 9),
+            writes_heading(1, 1, "billing"),
+            "This statement writes to billing"
+        );
+        assert_eq!(
+            writes_heading(2, 3, "billing"),
+            "Statement 2 of 3 writes to billing"
+        );
+        let staging = confirm_text(Environment::Staging, "billing", true);
+        assert!(staging
+            .starts_with("billing is a staging database. The statements before it ran read-only."));
+        let production = confirm_text(Environment::Production, "billing", false);
+        assert!(production
+            .starts_with("billing is a production database, unlocked in this window. Nothing"));
+    }
+
+    #[test]
+    fn outcome_text_says_what_happened() {
+        assert_eq!(outcome_text(Some((42, false)), 1, 0, 12), "42 rows · 12 ms");
+        assert_eq!(outcome_text(Some((1, false)), 1, 0, 3), "1 row · 3 ms");
+        assert_eq!(
+            outcome_text(Some((1000, true)), 1, 0, 9),
             "First 1,000 rows · 9 ms"
         );
-        assert_eq!(outcome_text(None, 1, 2), "Statement ran · 2 ms");
-        assert_eq!(outcome_text(None, 3, 2), "3 statements ran · 2 ms");
+        assert_eq!(outcome_text(None, 1, 0, 2), "Statement ran · 2 ms");
+        assert_eq!(outcome_text(None, 1, 1, 2), "1 row changed · 2 ms");
+        assert_eq!(outcome_text(None, 1, 1_500, 2), "1,500 rows changed · 2 ms");
+        assert_eq!(outcome_text(None, 3, 4, 2), "3 statements ran · 2 ms");
     }
 }

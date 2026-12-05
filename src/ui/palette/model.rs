@@ -20,6 +20,9 @@ pub enum Action {
     ShowItems,
     ShowQueries,
     ShowHistory,
+    /// Production only: let this window write, or stop it writing.
+    UnlockWrites,
+    LockWrites,
     Disconnect,
 }
 
@@ -40,6 +43,8 @@ impl Action {
             Self::ShowItems => "Show Items",
             Self::ShowQueries => "Show Saved Queries",
             Self::ShowHistory => "Show Query History",
+            Self::UnlockWrites => "Unlock Writes in This Window",
+            Self::LockWrites => "Lock Writes (Read-Only)",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -58,7 +63,12 @@ impl Action {
             Self::RunCurrent => pick(mac, "⌘↵", "Ctrl+Enter"),
             Self::RunAll => pick(mac, "⇧⌘↵", "Ctrl+Shift+Enter"),
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
-            Self::ShowItems | Self::ShowQueries | Self::ShowHistory | Self::Disconnect => "",
+            Self::ShowItems
+            | Self::ShowQueries
+            | Self::ShowHistory
+            | Self::UnlockWrites
+            | Self::LockWrites
+            | Self::Disconnect => "",
         }
     }
 }

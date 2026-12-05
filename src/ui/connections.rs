@@ -1,15 +1,23 @@
-//! The PostgreSQL connection form.
+//! The welcome window and its connection sheet (design.md §3).
 //!
-//! Owns the draft settings, the connection itself, and the in-flight connect
-//! task. All database work goes through [`crate::db::run`], so the UI thread
-//! only ever awaits state updates.
+//! The welcome root owns the profiles and credentials. A successful connection
+//! is handed to a workspace; the welcome window never retains a pool.
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Task, Window};
+use gpui::{
+    actions, anchored, deferred, div, img, point, prelude::*, px, rgba, svg, App, Context,
+    ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, Rgba,
+    ScrollHandle, Subscription, Window,
+};
 
-use super::components::{Button, Panel, Submitted, TextField};
-use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError};
+use super::components::{Button, Cancelled, FocusNext, FocusPrevious, Submitted, TextField};
+use crate::app::{focus_workspace, open_workspace};
+use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
+use crate::icons::{IconKind, IconTone, APP_ICON};
+use crate::profiles::{Draft, Environment, Profile, Profiles};
+use crate::secrets::{self, Secrets};
 use crate::theme::Theme;
 
 /// The disposable test database's settings, the same ones the integration
@@ -24,11 +32,74 @@ const DEV_PASSWORD: &str = "db_connect";
 /// How long a connection attempt may take before it is reported as timed out.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+const TLS_MODES: [TlsMode; 4] = [
+    TlsMode::Disable,
+    TlsMode::Prefer,
+    TlsMode::Require,
+    TlsMode::VerifyFull,
+];
+
+fn tls_label(mode: TlsMode) -> &'static str {
+    match mode {
+        TlsMode::Disable => "Disable — no encryption",
+        TlsMode::Prefer => "Prefer — unverified TLS, allows plaintext",
+        TlsMode::Require => "Require — encrypted, server not verified",
+        TlsMode::VerifyFull => "Verify full — encrypted, certificate and host verified",
+    }
+}
+
+/// Where saved passwords go, as the checkbox names it.
+const STORE_NAME: &str = if cfg!(target_os = "macos") {
+    "Keychain"
+} else if cfg!(windows) {
+    "Credential Manager"
+} else {
+    "the system keyring"
+};
+
+/// design.md §5: the colour that goes with an environment's word. Development
+/// shares local's green; the word tells them apart.
+pub fn environment_color(theme: Theme, environment: Environment) -> Rgba {
+    match environment {
+        Environment::Local | Environment::Development => theme.env_local,
+        Environment::Staging => theme.env_staging,
+        Environment::Production => theme.env_prod,
+    }
+}
+
+actions!(
+    connections,
+    [NewConnection, OpenSelected, MoveUp, MoveDown, DismissSheet]
+);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-n", NewConnection, Some("Welcome")),
+        KeyBinding::new("enter", OpenSelected, Some("WelcomeProfiles")),
+        KeyBinding::new("up", MoveUp, Some("WelcomeProfiles")),
+        KeyBinding::new("down", MoveDown, Some("WelcomeProfiles")),
+        KeyBinding::new("escape", DismissSheet, Some("ConnectionSheet")),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sheet {
+    New,
+    Edit(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    Test,
+    Connect,
+    /// The sheet went away; don't act on the eventual result.
+    Cancelled,
+}
+
+/// A line below the sheet or welcome actions.
 #[derive(Clone, PartialEq, Eq)]
-enum Status {
-    Idle,
-    Connecting,
-    Connected,
+enum Notice {
+    Info(String),
     Error(String),
 }
 
@@ -40,15 +111,22 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub database: String,
+    pub tls_mode: TlsMode,
+    pub environment: Environment,
+    /// The saved profile's name, when connected through one.
+    pub name: Option<String>,
 }
 
 impl Target {
-    fn from_config(config: &ConnectionConfig) -> Self {
+    fn new(config: &ConnectionConfig, environment: Environment, name: Option<String>) -> Self {
         Self {
             user: config.user.clone(),
             host: config.host.clone(),
             port: config.port,
             database: config.database.clone(),
+            tls_mode: config.tls_mode,
+            environment,
+            name,
         }
     }
 
@@ -58,86 +136,297 @@ impl Target {
     }
 }
 
+/// A pool not yet handed to the workspace must close on the DB runtime, even
+/// if the welcome window has closed or its connect was cancelled.
+struct UnclaimedConnection(Option<Connection>);
+
+impl Drop for UnclaimedConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            db::spawn(async move { connection.close().await });
+        }
+    }
+}
+
 pub struct ConnectionForm {
+    search: Entity<TextField>,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    sheet: Option<Sheet>,
+    sheet_focus: FocusHandle,
+    sheet_return: Option<FocusHandle>,
+    sheet_scroll: ScrollHandle,
+    row_focus: [FocusHandle; 6],
+    focus_field: Option<FocusHandle>,
+    _sheet_listeners: Vec<Subscription>,
+    name: Entity<TextField>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     database: Entity<TextField>,
     user: Entity<TextField>,
     password: Entity<TextField>,
-    status: Status,
-    connection: Option<Connection>,
-    /// Set together with `connection`.
-    target: Option<Target>,
-    /// Held so an in-flight connect is cancelled only when the form is dropped.
-    _task: Option<Task<()>>,
-    /// Enter in any field connects; dropped with the form.
-    _submits: Vec<Subscription>,
+    environment: Environment,
+    tls_mode: TlsMode,
+    /// Highlighted option while the TLS menu is open.
+    tls_picker: Option<usize>,
+    tls_focus: FocusHandle,
+    save_password: bool,
+    password_unavailable: bool,
+    profiles: Profiles,
+    secrets: Rc<dyn Secrets>,
+    selected: Option<u64>,
+    confirming_delete: bool,
+    notice: Option<Notice>,
+    pending: Option<Pending>,
+    _field_listeners: Vec<Subscription>,
+    #[cfg(debug_assertions)]
+    dev_fields: [Option<String>; 5],
 }
 
 impl ConnectionForm {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_stores(Profiles::open_default(), secrets::default_store(), cx)
+    }
+
+    pub fn with_stores(
+        profiles: Profiles,
+        secrets: Rc<dyn Secrets>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| TextField::new("Search connections", cx));
+        let name = cx.new(|cx| TextField::new("database on host", cx));
         let host = cx.new(|cx| TextField::new("localhost", cx).with_text("localhost"));
         let port = cx.new(|cx| TextField::new("5432", cx).with_text("5432"));
         let database = cx.new(|cx| TextField::new("database", cx));
         let user = cx.new(|cx| TextField::new("user", cx));
         let password = cx.new(|cx| TextField::new("password (optional)", cx).masked());
 
-        // Enter in any field acts like the Connect button. `connect` already
-        // ignores it while connecting or connected, so no extra guard is needed.
-        let _submits = [&host, &port, &database, &user, &password]
-            .into_iter()
-            .map(|field| cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)))
-            .collect();
+        let mut field_listeners = vec![
+            cx.observe(&search, |form, _, cx| {
+                if let Some(id) = form.visible_selection(&form.visible_groups(cx)) {
+                    form.reveal_profile(id, cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&search, |form, _, _: &Submitted, cx| form.open_selected(cx)),
+        ];
+        for field in [&name, &host, &port, &database, &user, &password] {
+            field_listeners.extend([
+                cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)),
+                cx.subscribe(field, |form, _, _: &Cancelled, cx| form.dismiss_sheet(cx)),
+            ]);
+        }
 
-        Self {
+        let selected = profiles.last_used().map(|profile| profile.id);
+        let form = Self {
+            search,
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
+            sheet: None,
+            sheet_focus: cx.focus_handle(),
+            sheet_return: None,
+            sheet_scroll: ScrollHandle::new(),
+            row_focus: std::array::from_fn(|_| cx.focus_handle()),
+            focus_field: None,
+            _sheet_listeners: Vec::new(),
+            name,
             host,
             port,
             database,
             user,
             password,
-            status: Status::Idle,
-            connection: None,
-            target: None,
-            _task: None,
-            _submits,
+            environment: Environment::Local,
+            tls_mode: TlsMode::default(),
+            tls_picker: None,
+            tls_focus: cx.focus_handle().tab_stop(true),
+            save_password: true,
+            password_unavailable: false,
+            profiles,
+            secrets,
+            selected,
+            confirming_delete: false,
+            notice: None,
+            pending: None,
+            _field_listeners: field_listeners,
+            #[cfg(debug_assertions)]
+            dev_fields: Default::default(),
+        };
+        if let Some(id) = selected {
+            form.reveal_profile(id, cx);
         }
+        form
     }
 
-    /// The open connection, if the form is connected.
-    pub fn connection(&self) -> Option<&Connection> {
-        self.connection.as_ref()
-    }
-
-    /// Where the open connection points, if the form is connected.
-    pub fn target(&self) -> Option<&Target> {
-        self.target.as_ref()
-    }
-
-    /// Fills the form with the local test database's settings, so a debug
-    /// build is one Enter away from connected. `DB_CONNECT_*` variables
-    /// override any field, and `DB_CONNECT_AUTOCONNECT` also connects.
-    ///
-    /// Debug builds only: release builds start with an empty form and never
-    /// read these variables, so no credentials ship or arrive this way.
+    /// Prefills new drafts in debug builds. Autoconnect also honors overrides
+    /// when it starts from the last saved profile.
     #[cfg(debug_assertions)]
-    pub(crate) fn prepare_for_development(&mut self, cx: &mut Context<Self>) {
-        for (field, variable, fallback) in [
-            (&self.host, "DB_CONNECT_HOST", None),
-            (&self.port, "DB_CONNECT_PORT", None),
-            (&self.database, "DB_CONNECT_DATABASE", Some(DEV_DATABASE)),
-            (&self.user, "DB_CONNECT_USER", Some(DEV_USER)),
-            (&self.password, "DB_CONNECT_PASSWORD", Some(DEV_PASSWORD)),
-        ] {
-            let value = std::env::var(variable)
-                .ok()
-                .or_else(|| fallback.map(str::to_string));
-            if let Some(value) = value {
+    pub(crate) fn prepare_for_development(&mut self, launch: bool, cx: &mut Context<Self>) {
+        self.dev_fields = [
+            "DB_CONNECT_HOST",
+            "DB_CONNECT_PORT",
+            "DB_CONNECT_DATABASE",
+            "DB_CONNECT_USER",
+            "DB_CONNECT_PASSWORD",
+        ]
+        .map(|variable| std::env::var(variable).ok());
+
+        if !launch || std::env::var_os("DB_CONNECT_AUTOCONNECT").is_none() {
+            return;
+        }
+        if let Some(id) = self
+            .selected
+            .filter(|_| self.dev_fields.iter().all(Option::is_none))
+        {
+            self.open_profile(id, cx);
+            return;
+        }
+        let sheet = self.selected.map_or(Sheet::New, Sheet::Edit);
+        self.load_draft(sheet, cx);
+        if matches!(sheet, Sheet::Edit(_)) {
+            self.apply_dev_fields(false, cx);
+        }
+        match self.config(cx) {
+            Ok(config) => self.open_config(config, None, cx),
+            Err(error) => self.report(Notice::Error(error.to_string()), cx),
+        }
+        self.password.update(cx, |field, cx| field.set_text("", cx));
+    }
+
+    #[cfg(debug_assertions)]
+    fn apply_dev_fields(&self, new: bool, cx: &mut Context<Self>) {
+        let fields = [
+            &self.host,
+            &self.port,
+            &self.database,
+            &self.user,
+            &self.password,
+        ];
+        let defaults = [
+            None,
+            None,
+            Some(DEV_DATABASE),
+            Some(DEV_USER),
+            Some(DEV_PASSWORD),
+        ];
+        for ((field, value), fallback) in fields.into_iter().zip(&self.dev_fields).zip(defaults) {
+            if let Some(value) = value.as_deref().or(fallback.filter(|_| new)) {
                 field.update(cx, |field, cx| field.set_text(value, cx));
             }
         }
+    }
 
-        if std::env::var_os("DB_CONNECT_AUTOCONNECT").is_some() {
-            self.connect(cx);
+    fn saved_password(&self, profile: &Profile) -> Result<String, Notice> {
+        if !profile.save_password {
+            return Ok(String::new());
+        }
+        self.secrets
+            .get(&profile.secret_account())
+            .map(Option::unwrap_or_default)
+            .map_err(|error| {
+                Notice::Error(format!(
+                    "Couldn't read the saved password from {STORE_NAME}: {error}"
+                ))
+            })
+    }
+
+    fn load_draft(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+        let profile = match sheet {
+            Sheet::New => None,
+            Sheet::Edit(id) => self.profiles.get(id),
+        };
+        self.notice = None;
+        self.confirming_delete = false;
+        self.tls_picker = None;
+        self.password_unavailable = false;
+        let (name, host, port, database, user, password) = if let Some(profile) = profile {
+            self.environment = profile.environment;
+            self.tls_mode = profile.tls_mode;
+            self.save_password = profile.save_password;
+            let password = match self.saved_password(profile) {
+                Ok(password) => password,
+                Err(notice) => {
+                    self.notice = Some(notice);
+                    self.password_unavailable = true;
+                    String::new()
+                }
+            };
+            (
+                profile.name.as_str(),
+                profile.host.as_str(),
+                profile.port,
+                profile.database.as_str(),
+                profile.user.as_str(),
+                password,
+            )
+        } else {
+            self.environment = Environment::Local;
+            self.tls_mode = TlsMode::default();
+            self.save_password = true;
+            ("", "localhost", 5432, "", "", String::new())
+        };
+        for (field, value) in [
+            (&self.name, name),
+            (&self.host, host),
+            (&self.port, &port.to_string()),
+            (&self.database, database),
+            (&self.user, user),
+            (&self.password, &password),
+        ] {
+            field.update(cx, |field, cx| field.set_text(value, cx));
+        }
+        #[cfg(debug_assertions)]
+        if sheet == Sheet::New {
+            self.apply_dev_fields(true, cx);
+        }
+    }
+
+    fn show_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.sheet.is_some() {
+            return;
+        }
+        self.load_draft(sheet, cx);
+        self.sheet = Some(sheet);
+        self.sheet_return = window.focused(cx);
+        self.sheet_scroll.set_offset(point(px(0.0), px(0.0)));
+        window.focus(&self.name.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn dismiss_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.sheet.take().is_none() {
+            return;
+        }
+        if self.pending.is_some() {
+            self.pending = Some(Pending::Cancelled);
+            self.sheet_return = Some(self.search.focus_handle(cx));
+        }
+        self.focus_field = None;
+        self.tls_picker = None;
+        self.notice = None;
+        self.password.update(cx, |field, cx| field.set_text("", cx));
+        cx.notify();
+    }
+
+    fn report(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
+        cx.notify();
+    }
+
+    fn validated_config(&mut self, cx: &mut Context<Self>) -> Option<ConnectionConfig> {
+        match self.config(cx) {
+            Ok(config) => Some(config),
+            Err(error) => {
+                let (field, row) = match error {
+                    ConfigError::MissingHost => (&self.host, 2),
+                    ConfigError::InvalidPort => (&self.port, 2),
+                    ConfigError::MissingDatabase => (&self.database, 0),
+                    ConfigError::MissingUser => (&self.user, 3),
+                };
+                self.sheet_scroll.scroll_to_item(row);
+                self.focus_field = Some(field.focus_handle(cx));
+                self.report(Notice::Error(error.to_string()), cx);
+                None
+            }
         }
     }
 
@@ -149,72 +438,304 @@ impl ConnectionForm {
             self.database.read(cx).text(),
             self.user.read(cx).text(),
             self.password.read(cx).text(),
+            self.tls_mode,
         )
     }
 
-    pub fn connect(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, Status::Connecting | Status::Connected) {
+    /// Saves the form as a profile (new or the selected one), and its password
+    /// to the credential store when asked to — or removes it from there.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet.filter(|_| self.pending.is_none()) else {
+            return;
+        };
+        let Some(config) = self.validated_config(cx) else {
+            return;
+        };
+        let draft = Draft {
+            name: self.name.read(cx).text().to_string(),
+            environment: self.environment,
+            host: config.host.clone(),
+            port: config.port,
+            database: config.database.clone(),
+            user: config.user.clone(),
+            tls_mode: config.tls_mode,
+            save_password: self.save_password,
+        };
+        let id = match sheet {
+            Sheet::Edit(id) if self.profiles.update(id, draft.clone()) => id,
+            _ => self.profiles.add(draft),
+        };
+        self.sheet = Some(Sheet::Edit(id));
+        self.selected = Some(id);
+        self.reveal_profile(id, cx);
+        self.confirming_delete = false;
+
+        let account = crate::profiles::secret_account(id);
+        self.notice = Some(
+            if self.password_unavailable && self.save_password && config.password.is_empty() {
+                // A failed read is not evidence the user cleared their password.
+                Notice::Info("Saved. The existing password wasn't changed.".to_string())
+            } else {
+                let keep = self.save_password && !config.password.is_empty();
+                let stored = if keep {
+                    self.secrets.set(&account, &config.password)
+                } else {
+                    self.secrets.delete(&account)
+                };
+                if stored.is_ok() {
+                    self.password_unavailable = false;
+                }
+                match stored {
+                    Ok(()) if keep => {
+                        Notice::Info(format!("Saved, with the password in {STORE_NAME}."))
+                    }
+                    Ok(()) => Notice::Info("Saved. The password isn't kept.".to_string()),
+                    Err(error) => Notice::Error(format!(
+                        "Saved, but the password couldn't be stored in {STORE_NAME}: {error}"
+                    )),
+                }
+            },
+        );
+        // The name field shows the name the profile got (a blank one is filled).
+        if let Some(name) = self.profiles.get(id).map(|profile| profile.name.clone()) {
+            self.name.update(cx, |field, cx| field.set_text(name, cx));
+        }
+        cx.notify();
+    }
+
+    /// The first press asks; the second deletes the profile and its password.
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::Edit(id)) = self.sheet.filter(|_| self.pending.is_none()) else {
+            return;
+        };
+        if !self.confirming_delete {
+            self.confirming_delete = true;
+            cx.notify();
             return;
         }
+        let name = self.profiles.get(id).map(|profile| profile.name.clone());
+        self.profiles.remove(id);
+        let forgotten = self.secrets.delete(&crate::profiles::secret_account(id));
+        if self.selected == Some(id) {
+            self.selected = self.profiles.last_used().map(|profile| profile.id);
+        }
+        self.sheet_return = Some(self.search.focus_handle(cx));
+        self.dismiss_sheet(cx);
+        self.report(
+            match forgotten {
+                Ok(()) => Notice::Info(format!("Deleted {}.", name.unwrap_or_default())),
+                Err(error) => Notice::Error(format!(
+                    "Deleted, but its password is still in {STORE_NAME}: {error}"
+                )),
+            },
+            cx,
+        );
+    }
 
-        let config = match self.config(cx) {
-            Ok(config) => config,
-            Err(error) => {
-                self.status = Status::Error(error.to_string());
-                cx.notify();
-                return;
-            }
+    /// Connects and disconnects straight away, to check the settings.
+    fn test(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.sheet.is_none() {
+            return;
+        }
+        let Some(config) = self.validated_config(cx) else {
+            return;
         };
-
-        let had_password = !config.password.is_empty();
-        let target = Target::from_config(&config);
-
-        self.status = Status::Connecting;
+        let attempted = config.clone();
+        self.pending = Some(Pending::Test);
+        self.focus_field = Some(self.sheet_focus.clone());
+        self.notice = None;
         cx.notify();
-
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let result = db::run(Connection::connect(config, CONNECT_TIMEOUT)).await;
-
+        cx.spawn(async move |this, cx| {
+            let result = db::run(async move {
+                let connection = Connection::connect(config, CONNECT_TIMEOUT).await?;
+                connection.close().await;
+                Ok::<_, DbError>(())
+            })
+            .await;
             let _ = this.update(cx, |form, cx| {
-                match result {
-                    Ok(connection) => {
-                        form.connection = Some(connection);
-                        form.target = Some(target);
-                        form.status = Status::Connected;
-                    }
-                    Err(error) => {
-                        form.status = Status::Error(describe(error, had_password));
-                    }
+                if form.pending.take() == Some(Pending::Test) {
+                    form.notice = Some(if form.config(cx).as_ref() != Ok(&attempted) {
+                        Notice::Info("Settings changed. Run Test again to check them.".to_string())
+                    } else {
+                        match result {
+                            Ok(()) => Notice::Info("The connection works.".to_string()),
+                            Err(error) => {
+                                Notice::Error(describe(error, !attempted.password.is_empty()))
+                            }
+                        }
+                    });
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 
-    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.take() else {
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet.filter(|_| self.pending.is_none()) else {
             return;
         };
-        self.target = None;
-
-        self.status = Status::Idle;
-        cx.notify();
-
-        self._task = Some(cx.spawn(async move |_this, _cx| {
-            db::run(async move { connection.close().await }).await;
-        }));
+        let Some(config) = self.validated_config(cx) else {
+            return;
+        };
+        let id = match sheet {
+            Sheet::New => None,
+            Sheet::Edit(id) => self
+                .profiles
+                .get(id)
+                .filter(|profile| {
+                    profile.host == config.host
+                        && profile.port == config.port
+                        && profile.database == config.database
+                        && profile.user == config.user
+                        && profile.environment == self.environment
+                        && profile.tls_mode == config.tls_mode
+                        && self
+                            .saved_password(profile)
+                            .is_ok_and(|password| password == config.password)
+                })
+                .map(|profile| profile.id),
+        };
+        self.open_config(config, id, cx);
     }
-}
 
-impl Drop for ConnectionForm {
-    fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            // The pool must be closed on the database runtime: dropping it here
-            // would try to spawn Tokio tasks from the UI thread.
-            db::spawn(async move {
-                connection.close().await;
-            });
+    fn open_config(&mut self, config: ConnectionConfig, id: Option<u64>, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).text().trim();
+        let target = Target::new(
+            &config,
+            self.environment,
+            (!name.is_empty()).then(|| name.to_string()),
+        );
+        if !self.reuse_workspace(&target, id, cx) {
+            self.start_connect(config, target, id, cx);
         }
+    }
+
+    /// True if an existing workspace fulfilled or blocked the request.
+    fn reuse_workspace(
+        &mut self,
+        target: &Target,
+        id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match focus_workspace(target, cx) {
+            Ok(false) => false,
+            Ok(true) => {
+                self.opened(id, cx);
+                true
+            }
+            Err(error) => {
+                self.report(Notice::Error(error.to_string()), cx);
+                true
+            }
+        }
+    }
+
+    fn open_profile(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.sheet.is_some() {
+            return;
+        }
+        let Some(profile) = self.profiles.get(id) else {
+            return;
+        };
+        let mut config = ConnectionConfig {
+            host: profile.host.clone(),
+            port: profile.port,
+            database: profile.database.clone(),
+            user: profile.user.clone(),
+            tls_mode: profile.tls_mode,
+            password: String::new(),
+        };
+        if let Err(error) = config.validate() {
+            self.report(Notice::Error(error.to_string()), cx);
+            return;
+        }
+        let target = Target::new(&config, profile.environment, Some(profile.name.clone()));
+        if self.reuse_workspace(&target, Some(id), cx) {
+            return;
+        }
+        let Some(profile) = self.profiles.get(id) else {
+            return;
+        };
+        match self.saved_password(profile) {
+            Ok(password) => config.password = password,
+            Err(notice) => {
+                self.report(notice, cx);
+                return;
+            }
+        }
+        self.start_connect(config, target, Some(id), cx);
+    }
+
+    fn opened(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        if let Some(id) = id {
+            self.profiles.set_last_used(Some(id));
+            self.selected = Some(id);
+            self.reveal_profile(id, cx);
+        }
+        self.notice = None;
+        self.dismiss_sheet(cx);
+        cx.notify();
+    }
+
+    fn start_connect(
+        &mut self,
+        config: ConnectionConfig,
+        target: Target,
+        id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let attempted = self.sheet.map(|_| config.clone());
+        self.pending = Some(Pending::Connect);
+        if self.sheet.is_some() {
+            self.focus_field = Some(self.sheet_focus.clone());
+        }
+        self.notice = None;
+        cx.notify();
+        let had_password = !config.password.is_empty();
+        cx.spawn(async move |this, cx| {
+            let result = db::run(async move {
+                Connection::connect(config, CONNECT_TIMEOUT)
+                    .await
+                    .map(|pool| UnclaimedConnection(Some(pool)))
+            })
+            .await;
+
+            // The guard closes the pool on the DB runtime even if the welcome
+            // went away or the sheet was cancelled before the attempt finished.
+            let _ = this.update(cx, move |form, cx| {
+                if form.pending.take() != Some(Pending::Connect) {
+                    cx.notify();
+                    return;
+                }
+                if attempted.as_ref().is_some_and(|config| {
+                    form.config(cx).as_ref() != Ok(config)
+                        || form.environment != target.environment
+                        || form.name.read(cx).text().trim() != target.name.as_deref().unwrap_or("")
+                }) {
+                    form.report(
+                        Notice::Info("Settings changed. Connect again to use them.".to_string()),
+                        cx,
+                    );
+                    return;
+                }
+                match result {
+                    Ok(mut pool) => {
+                        if let Some(connection) = pool.0.take() {
+                            match open_workspace(target, connection, cx) {
+                                Ok(()) => form.opened(id, cx),
+                                Err(error) => form.report(
+                                    Notice::Error(format!("Couldn't open the workspace: {error}")),
+                                    cx,
+                                ),
+                            }
+                        }
+                    }
+                    Err(error) => form.report(Notice::Error(describe(error, had_password)), cx),
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -243,6 +764,7 @@ fn config_from_fields(
     database: &str,
     user: &str,
     password: &str,
+    tls_mode: TlsMode,
 ) -> Result<ConnectionConfig, ConfigError> {
     let port = port
         .trim()
@@ -255,6 +777,7 @@ fn config_from_fields(
         database: database.trim().to_string(),
         user: user.trim().to_string(),
         password: password.to_string(),
+        tls_mode,
     };
 
     config.validate()?;
@@ -273,116 +796,1036 @@ fn field(label: &'static str, input: &Entity<TextField>) -> impl IntoElement {
         .child(input.clone())
 }
 
-impl Render for ConnectionForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::default();
-        let connecting = matches!(self.status, Status::Connecting);
+fn matches_search(profile: &Profile, query: &str) -> bool {
+    [
+        profile.name.as_str(),
+        &profile.host,
+        &profile.database,
+        &profile.user,
+        profile.environment.label(),
+        profile.environment.word(),
+        "PostgreSQL",
+        "PG",
+    ]
+    .into_iter()
+    .any(|part| part.to_lowercase().contains(query))
+}
 
-        let (status_text, status_color) = match &self.status {
-            Status::Idle => ("Not connected".to_string(), theme.text_muted),
-            Status::Connecting => ("Connecting…".to_string(), theme.text_muted),
-            Status::Connected => ("Connected".to_string(), theme.env_local),
-            Status::Error(message) => (message.clone(), theme.danger),
-        };
+impl ConnectionForm {
+    fn visible_groups(&self, cx: &App) -> Vec<(Environment, Vec<&Profile>)> {
+        let query = self.search.read(cx).text().trim().to_lowercase();
+        self.profiles
+            .grouped()
+            .into_iter()
+            .filter_map(|(environment, mut profiles)| {
+                profiles.retain(|profile| matches_search(profile, &query));
+                (!profiles.is_empty()).then_some((environment, profiles))
+            })
+            .collect()
+    }
 
-        let action = if matches!(self.status, Status::Connected) {
-            Button::new("connection-action", "Disconnect")
-                .on_click(cx.listener(|form, _, _, cx| form.disconnect(cx)))
-        } else {
-            Button::new(
-                "connection-action",
-                if connecting {
-                    "Connecting…"
-                } else {
-                    "Connect"
-                },
+    fn visible_selection(&self, groups: &[(Environment, Vec<&Profile>)]) -> Option<u64> {
+        self.selected
+            .filter(|id| {
+                groups
+                    .iter()
+                    .any(|(_, profiles)| profiles.iter().any(|profile| profile.id == *id))
+            })
+            .or_else(|| {
+                groups
+                    .first()
+                    .and_then(|(_, profiles)| profiles.first().map(|profile| profile.id))
+            })
+    }
+
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.visible_selection(&self.visible_groups(cx)) {
+            self.open_profile(id, cx);
+        }
+    }
+
+    fn reveal_profile(&self, id: u64, cx: &App) {
+        let mut index = 1; // Each group has a heading before its first row.
+        for (_, profiles) in self.visible_groups(cx) {
+            if let Some(position) = profiles.iter().position(|profile| profile.id == id) {
+                self.list_scroll.scroll_to_item(index + position);
+                return;
+            }
+            index += profiles.len() + 1;
+        }
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.sheet.is_some() {
+            return;
+        }
+        let groups = self.visible_groups(cx);
+        let ids: Vec<_> = groups
+            .iter()
+            .flat_map(|(_, profiles)| profiles.iter().map(|profile| profile.id))
+            .collect();
+        if let Some(index) = self
+            .visible_selection(&groups)
+            .and_then(|id| ids.iter().position(|item| *item == id))
+        {
+            let id = ids[index.saturating_add_signed(delta).min(ids.len() - 1)];
+            self.selected = Some(id);
+            self.reveal_profile(id, cx);
+            cx.notify();
+        }
+    }
+
+    /// design.md §3: grouped by environment, with a word as well as a dot.
+    fn profile_list(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut list = div()
+            .id("profile-list")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .key_context("WelcomeProfiles")
+            .track_focus(&self.list_focus)
+            .on_action(cx.listener(|form, _: &MoveUp, _, cx| form.step(-1, cx)))
+            .on_action(cx.listener(|form, _: &MoveDown, _, cx| form.step(1, cx)))
+            .on_action(cx.listener(|form, _: &OpenSelected, _, cx| form.open_selected(cx)))
+            .px(px(8.0))
+            .pb(px(8.0))
+            .flex()
+            .flex_col();
+
+        let groups = self.visible_groups(cx);
+        let selected = self.visible_selection(&groups);
+        let focused = self.list_focus.is_focused(window);
+        if groups.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.sidebar_text)
+                            .child(if self.profiles.is_empty() {
+                                "No saved connections"
+                            } else {
+                                "No matching connections"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.sidebar_text_muted)
+                            .child(if self.profiles.is_empty() {
+                                "Create a connection and save it to see it here."
+                            } else {
+                                "Try another search."
+                            }),
+                    ),
+            );
+        }
+
+        for (environment, profiles) in groups {
+            let color = environment_color(theme, environment);
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .pt(px(10.0))
+                    .pb(px(4.0))
+                    .px(px(8.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.sidebar_text_muted)
+                    .child(environment.word()),
+            );
+            for profile in profiles {
+                let id = profile.id;
+                let selected = selected == Some(id);
+                let active = selected && focused;
+                list = list.child(
+                    div()
+                        .id(ElementId::Name(format!("profile-{id}").into()))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .when(active, |row| row.bg(theme.selection))
+                        .when(selected && !active, |row| row.bg(theme.selection_muted))
+                        .when(!selected, |row| {
+                            row.hover(move |style| style.bg(theme.sidebar_hover))
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |form, _, window, cx| {
+                                if form.pending.is_none() && form.sheet.is_none() {
+                                    form.selected = Some(id);
+                                    window.focus(&form.list_focus);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .on_click(cx.listener(move |form, event: &gpui::ClickEvent, _, cx| {
+                            if event.click_count() == 2 {
+                                form.open_profile(id, cx);
+                            }
+                        }))
+                        .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .font_family("Menlo")
+                                .text_size(px(12.0))
+                                .text_color(if active {
+                                    theme.selection_text
+                                } else {
+                                    theme.sidebar_text
+                                })
+                                .child(profile.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(if active {
+                                    theme.selection_text
+                                } else {
+                                    theme.sidebar_text_muted
+                                })
+                                .child("PG"),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .w(px(264.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .p_2()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        svg()
+                            .path(IconKind::MagnifyingGlass.path(IconTone::Muted))
+                            .size(px(16.0))
+                            .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(self.search.clone())),
             )
-            .primary()
-            .disabled(connecting)
-            .on_click(cx.listener(|form, _, _, cx| form.connect(cx)))
-        };
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .p_2()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        Button::new("new-profile", "New")
+                            .disabled(self.pending.is_some())
+                            .on_click(cx.listener(|form, _, window, cx| {
+                                form.show_sheet(Sheet::New, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("edit-profile", "Edit")
+                            .disabled(selected.is_none() || self.pending.is_some())
+                            .on_click(cx.listener(move |form, _, window, cx| {
+                                if let Some(id) = selected {
+                                    form.selected = Some(id);
+                                    form.show_sheet(Sheet::Edit(id), window, cx);
+                                }
+                            })),
+                    ),
+            )
+    }
 
+    /// Local / Development / Staging / Production, each with its colour.
+    fn environment_picker(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text_muted)
+                    .child("Environment"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(theme.surface_muted)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(Environment::ALL.into_iter().map(|environment| {
+                        let chosen = environment == self.environment;
+                        div()
+                            .id(ElementId::Name(
+                                format!("environment-{}", environment.word()).into(),
+                            ))
+                            .flex_1()
+                            .h(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .rounded(px(4.0))
+                            .border_2()
+                            .border_color(rgba(0x00000000))
+                            .tab_index(0)
+                            .focus(move |style| style.border_color(theme.focus_ring))
+                            .text_size(px(12.0))
+                            .when(chosen, |segment| {
+                                segment
+                                    .bg(theme.surface)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                            })
+                            .when(!chosen, |segment| {
+                                segment
+                                    .text_color(theme.text_muted)
+                                    .hover(move |style| style.text_color(theme.text))
+                            })
+                            .on_click(cx.listener(move |form, _, _, cx| {
+                                form.environment = environment;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(environment_color(theme, environment)),
+                            )
+                            .child(environment.label())
+                    })),
+            )
+    }
+
+    fn select_tls_mode(&mut self, mode: TlsMode) {
+        if self.tls_mode != mode {
+            self.tls_mode = mode;
+            self.notice = None;
+        }
+    }
+
+    fn tls_select(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.tls_picker.is_some();
+        let current = TLS_MODES
+            .iter()
+            .position(|&mode| mode == self.tls_mode)
+            .unwrap_or(0);
+
+        let menu = self.tls_picker.map(|highlighted| {
+            let list = div()
+                .id("tls-mode-list")
+                .w(px(340.0))
+                .py(px(4.0))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(6.0))
+                .occlude()
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|form, _, _, cx| {
+                        form.tls_picker = None;
+                        cx.notify();
+                    }),
+                )
+                .children(TLS_MODES.into_iter().enumerate().map(|(index, mode)| {
+                    div()
+                        .id(index)
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .text_color(theme.text)
+                        .when(index == current, |item| {
+                            item.font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(index == highlighted, |item| {
+                            item.bg(theme.accent).text_color(theme.accent_text)
+                        })
+                        .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                        .on_click(cx.listener(move |form, _, _, cx| {
+                            form.select_tls_mode(mode);
+                            form.tls_picker = None;
+                            cx.notify();
+                        }))
+                        .child(tls_label(mode))
+                }));
+
+            div().absolute().top(px(34.0)).left_0().child(
+                deferred(anchored().snap_to_window_with_margin(px(8.0)).child(list))
+                    .with_priority(1),
+            )
+        });
+
+        let trigger = div()
+            .id("tls-mode")
+            .track_focus(&self.tls_focus)
+            .rounded(px(8.0))
+            .border_2()
+            .border_color(rgba(0x00000000))
+            .focus(move |style| style.border_color(theme.focus_ring))
+            .on_click(cx.listener(move |form, event: &gpui::ClickEvent, _, cx| {
+                if let Some(index) = form.tls_picker.take() {
+                    if event.is_keyboard() {
+                        form.select_tls_mode(TLS_MODES[index]);
+                    }
+                } else if !open {
+                    // An outside mouse-up may already have closed the menu.
+                    form.tls_picker = Some(current);
+                }
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |form, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                form.tls_picker = match (event.keystroke.key.as_str(), form.tls_picker) {
+                    ("up", Some(index)) => Some(index.saturating_sub(1)),
+                    ("down", Some(index)) => Some((index + 1).min(TLS_MODES.len() - 1)),
+                    ("up" | "down", None) => Some(current),
+                    ("escape", Some(_)) => None,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if open { theme.accent } else { theme.border })
+                    .bg(theme.surface)
+                    .hover(move |style| style.bg(theme.hover))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .truncate()
+                            .child(tls_label(self.tls_mode)),
+                    )
+                    .child(
+                        svg()
+                            .path(IconKind::ChevronDown.path(IconTone::Muted))
+                            .size(px(12.0))
+                            .flex_shrink_0(),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().text_color(theme.text_muted).child("TLS"))
+            .child(div().relative().child(trigger).children(menu))
+    }
+
+    fn save_password_checkbox(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.save_password;
+        div()
+            .id("save-password")
+            .tab_index(0)
+            .rounded(px(4.0))
+            .border_2()
+            .border_color(rgba(0x00000000))
+            .focus(move |style| style.border_color(theme.focus_ring))
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(|form, _, _, cx| {
+                form.save_password = !form.save_password;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(if checked { theme.accent } else { theme.border })
+                    .bg(if checked { theme.accent } else { theme.surface })
+                    .when(checked, |box_| {
+                        box_.child(
+                            svg()
+                                .path(IconKind::Check.path(IconTone::OnAccent))
+                                .size(px(12.0)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text)
+                    .child(format!("Save password in {STORE_NAME}")),
+            )
+    }
+}
+
+impl ConnectionForm {
+    fn status_line(&self, theme: Theme, id: &'static str) -> impl IntoElement {
+        let (text, color) = match (self.pending, &self.notice) {
+            (Some(Pending::Test), _) => ("Testing…", theme.text_muted),
+            (Some(Pending::Connect), _) => ("Connecting…", theme.text_muted),
+            (Some(Pending::Cancelled), _) => (
+                "Waiting for the cancelled attempt to finish…",
+                theme.text_muted,
+            ),
+            (None, Some(Notice::Info(text))) => (text.as_str(), theme.text_muted),
+            (None, Some(Notice::Error(text))) => (text.as_str(), theme.danger),
+            (None, None) => ("", theme.text_muted),
+        };
+        div()
+            .id(id)
+            .max_h(px(60.0))
+            .overflow_y_scroll()
+            .text_size(px(12.0))
+            .text_color(color)
+            .child(text.to_string())
+    }
+
+    fn welcome(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let recent = self.profiles.last_used();
+        let busy = self.pending.is_some();
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘N"
+        } else {
+            "Ctrl+N"
+        };
         div()
             .size_full()
             .flex()
-            .justify_center()
-            .items_center()
-            .p_8()
+            .key_context("Welcome")
+            .on_action(cx.listener(|form, _: &NewConnection, window, cx| {
+                form.show_sheet(Sheet::New, window, cx)
+            }))
+            .child(self.profile_list(theme, window, cx))
             .child(
-                div().w(px(440.0)).child(
-                    Panel::new("Connect to PostgreSQL")
-                        .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(field("Host", &self.host))
-                                .child(field("Port", &self.port)),
-                        )
-                        .child(field("Database", &self.database))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(field("User", &self.user))
-                                .child(field("Password", &self.password)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(div().text_sm().text_color(status_color).child(status_text))
-                                .child(action),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .gap_2()
+                    .child(img(APP_ICON).size(px(96.0)))
+                    .child(
+                        div()
+                            .text_size(px(26.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("DB Connect"),
+                    )
+                    .child(
+                        div()
+                            .w(px(240.0))
+                            .pt_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                Button::new(
+                                    "create-connection",
+                                    format!("Create a connection   {shortcut}"),
+                                )
+                                .primary()
+                                .disabled(busy)
+                                .on_click(cx.listener(
+                                    |form, _, window, cx| form.show_sheet(Sheet::New, window, cx),
+                                )),
+                            )
+                            .child(
+                                Button::new("open-recent", "Open recent…")
+                                    .disabled(busy || recent.is_none())
+                                    .on_click(cx.listener(|form, _, _, cx| {
+                                        if let Some(id) =
+                                            form.profiles.last_used().map(|profile| profile.id)
+                                        {
+                                            form.open_profile(id, cx);
+                                        }
+                                    })),
+                            )
+                            .when_some(recent, |actions, profile| {
+                                actions.child(
+                                    div()
+                                        .text_center()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text_muted)
+                                        .truncate()
+                                        .child(profile.name.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .when(self.sheet.is_none(), |pane| {
+                                pane.child(self.status_line(theme, "welcome-status"))
+                            }),
+                    ),
             )
+    }
+
+    fn cycle_sheet_focus(&self, next: bool, window: &mut Window, cx: &mut App) {
+        // GPUI's tab order is window-wide. Skip the welcome controls without
+        // painting an intermediate focus state beneath the scrim.
+        let start = window.focused(cx);
+        loop {
+            if next {
+                window.focus_next();
+            } else {
+                window.focus_prev();
+            }
+            if self.sheet_focus.contains_focused(window, cx) || window.focused(cx) == start {
+                break;
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    fn render_sheet(&self, sheet: Sheet, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing = matches!(sheet, Sheet::Edit(_));
+        let busy = self.pending.is_some();
+        let title = match sheet {
+            Sheet::Edit(id) => self
+                .profiles
+                .get(id)
+                .map(|profile| format!("Edit {}", profile.name)),
+            Sheet::New => None,
+        }
+        .unwrap_or_else(|| "New connection".to_string());
+
+        let row = |index: usize| {
+            div()
+                .track_focus(&self.row_focus[index])
+                .flex()
+                .flex_shrink_0()
+        };
+        let fields = div()
+            .id("connection-fields")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.sheet_scroll)
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_2()
+            .gap_1()
+            .child(
+                row(0)
+                    .gap_3()
+                    .child(field("Name", &self.name))
+                    .child(field("Database", &self.database)),
+            )
+            .child(row(1).flex_col().child(self.environment_picker(theme, cx)))
+            .child(
+                row(2)
+                    .gap_3()
+                    .child(field("Host", &self.host))
+                    .child(div().w(px(96.0)).child(field("Port", &self.port))),
+            )
+            .child(
+                row(3)
+                    .gap_3()
+                    .child(field("User", &self.user))
+                    .child(field("Password", &self.password)),
+            )
+            .child(row(4).flex_col().child(self.tls_select(theme, cx)))
+            .child(row(5).child(self.save_password_checkbox(theme, cx)));
+
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .when(editing, |buttons| {
+                buttons.child(
+                    Button::new(
+                        "delete-profile",
+                        if self.confirming_delete {
+                            "Confirm delete"
+                        } else {
+                            "Delete"
+                        },
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(|form, _, _, cx| form.delete(cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("cancel-connection", "Cancel")
+                    .on_click(cx.listener(|form, _, _, cx| form.dismiss_sheet(cx))),
+            )
+            .child(
+                Button::new(
+                    "save-profile",
+                    if editing { "Save changes" } else { "Save" },
+                )
+                .disabled(busy)
+                .on_click(cx.listener(|form, _, _, cx| form.save(cx))),
+            )
+            .child(
+                Button::new("test-connection", "Test")
+                    .disabled(busy)
+                    .on_click(cx.listener(|form, _, _, cx| form.test(cx))),
+            )
+            .child(
+                Button::new("connection-action", "Connect")
+                    .primary()
+                    .disabled(busy)
+                    .on_click(cx.listener(|form, _, _, cx| form.connect(cx))),
+            );
+
+        div()
+            .absolute()
+            .inset_0()
+            .p_4()
+            .bg(theme.overlay_scrim)
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("connection-sheet")
+                    .w(px(540.0))
+                    .max_w_full()
+                    .h_full()
+                    .max_h(px(488.0))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .track_focus(&self.sheet_focus)
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(fields)
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .flex_shrink_0()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .when(busy || self.notice.is_some(), |footer| {
+                                footer.child(self.status_line(theme, "sheet-status"))
+                            })
+                            .child(buttons),
+                    ),
+            )
+    }
+}
+
+impl Render for ConnectionForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._sheet_listeners.is_empty() {
+            self._sheet_listeners = self
+                .row_focus
+                .iter()
+                .enumerate()
+                .map(|(index, handle)| {
+                    cx.on_focus_in(handle, window, move |form, _, cx| {
+                        form.sheet_scroll.scroll_to_item(index);
+                        cx.notify();
+                    })
+                })
+                .collect();
+            self._sheet_listeners
+                .push(cx.on_blur(&self.tls_focus, window, |form, _, cx| {
+                    if form.tls_picker.take().is_some() {
+                        cx.notify();
+                    }
+                }));
+        }
+        if let Some(focus) = self.focus_field.take() {
+            window.focus(&focus);
+        } else if self.sheet.is_none() {
+            if let Some(focus) = self.sheet_return.take() {
+                window.focus(&focus);
+            } else if window.focused(cx).is_none() {
+                let focus = if self.selected.is_some() {
+                    self.list_focus.clone()
+                } else {
+                    self.search.focus_handle(cx)
+                };
+                window.focus(&focus);
+            }
+        } else if !self.sheet_focus.contains_focused(window, cx) {
+            window.focus(&self.name.focus_handle(cx));
+        }
+        let theme = Theme::default();
+        div()
+            .size_full()
+            .relative()
+            .bg(theme.canvas)
+            .text_color(theme.text)
+            .on_action(|_: &FocusNext, window, _| window.focus_next())
+            .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
+            .child(self.welcome(theme, window, cx))
+            .when_some(self.sheet, |root, sheet| {
+                root.key_context("ConnectionSheet")
+                    .capture_action(cx.listener(|form, _: &FocusNext, window, cx| {
+                        form.cycle_sheet_focus(true, window, cx)
+                    }))
+                    .capture_action(cx.listener(|form, _: &FocusPrevious, window, cx| {
+                        form.cycle_sheet_focus(false, window, cx)
+                    }))
+                    .on_action(cx.listener(|form, _: &DismissSheet, _, cx| {
+                        if form.tls_picker.take().is_some() {
+                            cx.notify();
+                        } else {
+                            form.dismiss_sheet(cx);
+                        }
+                    }))
+                    .child(self.render_sheet(sheet, theme, cx))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{config_from_fields, describe};
+    use super::{config_from_fields, describe, matches_search};
     #[cfg(debug_assertions)]
     use super::{DEV_DATABASE, DEV_PASSWORD, DEV_USER};
-    use crate::db::{ConfigError, DbError};
+    use crate::db::{ConfigError, DbError, TlsMode};
+    use crate::profiles::{Environment, Profile};
+
+    #[gpui::test]
+    fn keyboard_opens_and_dismisses_the_sheet_while_connecting(cx: &mut gpui::TestAppContext) {
+        use super::{bind_keys, ConnectionForm, Pending, Profiles, Sheet};
+        use crate::{secrets::MemorySecrets, ui::bind_text_field_keys};
+        use std::rc::Rc;
+
+        cx.update(|cx| {
+            bind_keys(cx);
+            bind_text_field_keys(cx);
+        });
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            ConnectionForm::with_stores(Profiles::default(), Rc::new(MemorySecrets::default()), cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(460.0)));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-n"
+        } else {
+            "ctrl-n"
+        });
+        cx.update(|window, cx| {
+            assert_eq!(form.read(cx).sheet, Some(Sheet::New));
+            assert!(form.read(cx).sheet_focus.contains_focused(window, cx));
+            form.update(cx, |form, cx| {
+                form.pending = Some(Pending::Connect);
+                form.focus_field = Some(form.sheet_focus.clone());
+                cx.notify();
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            let form = form.read(cx);
+            assert!(form.sheet.is_none());
+            assert_eq!(form.pending, Some(Pending::Cancelled));
+            use gpui::Focusable;
+            assert!(form.search.focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn editing_a_profile_does_not_delete_an_unavailable_password(cx: &mut gpui::TestAppContext) {
+        use super::{ConnectionForm, Draft, Notice, Profiles, Secrets, Sheet};
+        use std::{cell::Cell, rc::Rc};
+
+        #[derive(Default)]
+        struct UnavailablePassword(Cell<bool>);
+        impl Secrets for UnavailablePassword {
+            fn get(&self, _: &str) -> Result<Option<String>, String> {
+                Err("Keychain locked".into())
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                self.0.set(true);
+                Ok(())
+            }
+        }
+        let mut profiles = Profiles::default();
+        let id = profiles.add(Draft {
+            name: "Before".into(),
+            environment: Environment::Local,
+            host: "localhost".into(),
+            port: 5432,
+            database: "app".into(),
+            user: "reader".into(),
+            tls_mode: TlsMode::Disable,
+            save_password: true,
+        });
+        let secrets = Rc::new(UnavailablePassword::default());
+        let (form, cx) =
+            cx.add_window_view(|_, cx| ConnectionForm::with_stores(profiles, secrets.clone(), cx));
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.show_sheet(Sheet::Edit(id), window, cx);
+                assert!(matches!(form.notice, Some(Notice::Error(_))));
+                form.name
+                    .update(cx, |field, cx| field.set_text("After", cx));
+                form.save(cx);
+                assert_eq!(form.profiles.get(id).unwrap().name, "After");
+                assert!(!secrets.0.get());
+                form.save_password = false;
+                form.save(cx);
+                assert!(
+                    secrets.0.get(),
+                    "explicitly unchecking Save password removes it"
+                );
+            })
+        });
+    }
+
+    #[test]
+    fn search_matches_profile_and_environment_labels() {
+        let profile = Profile {
+            id: 1,
+            name: "Billing".into(),
+            environment: Environment::Production,
+            host: "db.local".into(),
+            port: 5432,
+            database: "invoices".into(),
+            user: "reader".into(),
+            tls_mode: TlsMode::default(),
+            save_password: false,
+        };
+        assert!(matches_search(&profile, "bill"));
+        assert!(matches_search(&profile, "prod"));
+        assert!(matches_search(&profile, "invoices"));
+        assert!(!matches_search(&profile, "staging"));
+    }
 
     #[test]
     #[cfg(debug_assertions)]
     fn development_defaults_are_a_complete_config() {
-        let config = config_from_fields("localhost", "5432", DEV_DATABASE, DEV_USER, DEV_PASSWORD)
-            .expect("the development defaults should validate");
+        let config = config_from_fields(
+            "localhost",
+            "5432",
+            DEV_DATABASE,
+            DEV_USER,
+            DEV_PASSWORD,
+            TlsMode::default(),
+        )
+        .expect("the development defaults should validate");
         assert_eq!(config.database, "db_connect_test");
         assert_eq!(config.user, "db_connect");
     }
 
     #[test]
     fn builds_settings_from_form_text() {
-        let config =
-            config_from_fields("db.local", "5433", "analytics", "analyst", "hunter2").unwrap();
+        let config = config_from_fields(
+            "db.local",
+            "5433",
+            "analytics",
+            "analyst",
+            "hunter2",
+            TlsMode::VerifyFull,
+        )
+        .unwrap();
 
         assert_eq!(config.host, "db.local");
         assert_eq!(config.port, 5433);
         assert_eq!(config.database, "analytics");
         assert_eq!(config.user, "analyst");
         assert_eq!(config.password, "hunter2");
+        assert_eq!(config.tls_mode, TlsMode::VerifyFull);
     }
 
     #[test]
     fn rejects_a_non_numeric_port() {
-        let error = config_from_fields("db.local", "abcd", "analytics", "analyst", "").unwrap_err();
+        let error = config_from_fields(
+            "db.local",
+            "abcd",
+            "analytics",
+            "analyst",
+            "",
+            TlsMode::Disable,
+        )
+        .unwrap_err();
         assert_eq!(error, ConfigError::InvalidPort);
     }
 
     #[test]
     fn rejects_a_port_above_the_u16_range() {
-        let error =
-            config_from_fields("db.local", "70000", "analytics", "analyst", "").unwrap_err();
+        let error = config_from_fields(
+            "db.local",
+            "70000",
+            "analytics",
+            "analyst",
+            "",
+            TlsMode::Disable,
+        )
+        .unwrap_err();
         assert_eq!(error, ConfigError::InvalidPort);
     }
 
     #[test]
     fn rejects_a_blank_port() {
-        let error = config_from_fields("db.local", "  ", "analytics", "analyst", "").unwrap_err();
+        let error = config_from_fields(
+            "db.local",
+            "  ",
+            "analytics",
+            "analyst",
+            "",
+            TlsMode::Disable,
+        )
+        .unwrap_err();
         assert_eq!(error, ConfigError::InvalidPort);
     }
 
@@ -394,6 +1837,7 @@ mod tests {
             " analytics ",
             " analyst ",
             " pass word ",
+            TlsMode::Disable,
         )
         .unwrap();
 
@@ -425,17 +1869,27 @@ mod tests {
 
     #[test]
     fn allows_connecting_without_a_password() {
-        let config = config_from_fields("db.local", "5432", "analytics", "analyst", "").unwrap();
+        let config = config_from_fields(
+            "db.local",
+            "5432",
+            "analytics",
+            "analyst",
+            "",
+            TlsMode::Disable,
+        )
+        .unwrap();
 
         assert_eq!(config.password, "");
     }
 
     #[test]
     fn reports_the_first_blank_field() {
-        let error = config_from_fields("", "5432", "analytics", "analyst", "").unwrap_err();
+        let error = config_from_fields("", "5432", "analytics", "analyst", "", TlsMode::Disable)
+            .unwrap_err();
         assert_eq!(error, ConfigError::MissingHost);
 
-        let error = config_from_fields("db.local", "5432", "", "analyst", "").unwrap_err();
+        let error = config_from_fields("db.local", "5432", "", "analyst", "", TlsMode::Disable)
+            .unwrap_err();
         assert_eq!(error, ConfigError::MissingDatabase);
     }
 }

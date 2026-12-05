@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check all targets
+        run: cargo check --all-targets --locked
+
+      - name: Build the app
+        run: cargo build --locked
+
+      - name: Run offline tests
+        run: cargo test --locked
+
+      - name: Install PostgreSQL 16
+        run: brew install postgresql@16
+
+      - name: Run live PostgreSQL tests
+        shell: bash
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '55432'
+          DB_NAME: db_connect_test
+          DB_USER: db_connect
+          DB_PASSWORD: db_connect
+          LC_ALL: C
+        run: |
+          pg_prefix=$(brew --prefix postgresql@16)
+          export PATH="$pg_prefix/bin:$PATH"
+
+          run_postgres_tests() (
+            auth=$1
+            fixture=$(mktemp -d "$RUNNER_TEMP/db-connect-pg.XXXXXX")
+            cleanup() {
+              if [[ -f "$fixture/data/postmaster.pid" ]]; then
+                pg_ctl -D "$fixture/data" -m immediate -w stop || true
+              fi
+              rm -rf "$fixture"
+            }
+            trap cleanup EXIT
+
+            printf '%s\n' "$DB_PASSWORD" > "$fixture/password"
+            initdb -D "$fixture/data" --username="$DB_USER" --auth="$auth" \
+              --pwfile="$fixture/password" --locale=C --encoding=UTF8
+            pg_ctl -D "$fixture/data" -l "$fixture/postgres.log" -w start \
+              -o "-h $DB_HOST -p $DB_PORT -c unix_socket_directories=" \
+              || { tail -n 50 "$fixture/postgres.log"; exit 1; }
+            PGPASSWORD="$DB_PASSWORD" createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" "$DB_NAME"
+            if [[ "$auth" == trust ]]; then
+              cargo test --locked --test postgres -- --ignored --exact connects_without_a_password
+              exit
+            fi
+
+            cargo test --locked --test postgres -- --ignored --skip connects_without_a_password
+            cargo test --locked --lib two_live_workspaces_keep_their_drafts_separate -- --ignored
+            DB_PLAINTEXT_PORT="$DB_PORT" cargo test --locked --test postgres_tls -- \
+              --ignored --exact only_prefer_can_fall_back_when_tls_is_requested
+
+            openssl="$(brew --prefix openssl@3)/bin/openssl"
+            "$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 \
+              -subj '/CN=DB Connect CI CA' -keyout "$fixture/ca.key" -out "$fixture/ca.pem"
+            "$openssl" req -new -newkey rsa:2048 -nodes \
+              -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' \
+              -keyout "$fixture/server.key" -out "$fixture/server.csr"
+            "$openssl" x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" \
+              -CAkey "$fixture/ca.key" -CAcreateserial -days 1 -sha256 -copy_extensions copy \
+              -out "$fixture/server.crt"
+            chmod 600 "$fixture/server.key"
+            printf "\nssl = on\nssl_cert_file = '%s'\nssl_key_file = '%s'\n" \
+              "$fixture/server.crt" "$fixture/server.key" >> "$fixture/data/postgresql.conf"
+            pg_ctl -D "$fixture/data" -l "$fixture/postgres.log" -w restart \
+              -o "-h $DB_HOST -p $DB_PORT -c unix_socket_directories=" \
+              || { tail -n 50 "$fixture/postgres.log"; exit 1; }
+            DB_TLS_PORT="$DB_PORT" SSL_CERT_FILE="$fixture/ca.pem" \
+              cargo test --locked --test postgres_tls -- \
+                --ignored --skip only_prefer_can_fall_back_when_tls_is_requested
+          )
+
+          run_postgres_tests scram-sha-256
+          run_postgres_tests trust

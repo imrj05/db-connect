@@ -17,6 +17,7 @@ pub use components::{
     bind_code_editor_keys, bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious,
     IconButton, ListRow, Panel, TextField,
 };
+pub(crate) use connections::bind_keys as bind_welcome_keys;
 pub use connections::{ConnectionForm, Target};
 pub use explorer::Explorer;
 pub use gallery::Gallery;
@@ -24,4 +25,5 @@ pub use grid::bind_keys as bind_grid_keys;
 pub use query::bind_keys as bind_query_keys;
 pub use query_history::bind_keys as bind_query_history_keys;
 pub use saved_list::bind_keys as bind_saved_list_keys;
+pub(crate) use workspace::WorkspaceStores;
 pub use workspace::{bind_keys as bind_workspace_keys, Workspace};

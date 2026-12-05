@@ -23,6 +23,8 @@ pub enum ButtonVariant {
     Primary,
     /// A supporting action.
     Secondary,
+    /// An action that changes data, such as running a write on staging.
+    Danger,
 }
 
 #[derive(IntoElement)]
@@ -50,6 +52,11 @@ impl Button {
 
     pub fn primary(mut self) -> Self {
         self.variant = ButtonVariant::Primary;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.variant = ButtonVariant::Danger;
         self
     }
 
@@ -85,6 +92,9 @@ impl RenderOnce for Button {
                     theme.accent_text,
                     theme.accent,
                 ),
+                (ButtonVariant::Danger, false) => {
+                    (theme.danger, theme.danger, theme.accent_text, theme.danger)
+                }
                 (ButtonVariant::Secondary, false) => {
                     (theme.surface, theme.hover, theme.text, theme.border)
                 }

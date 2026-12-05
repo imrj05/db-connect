@@ -13,9 +13,6 @@ use super::grid::{Field, RowDetails};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
-/// design.md §3: the inspector's default width.
-pub const INSPECTOR_WIDTH: f32 = 250.0;
-
 /// A value longer than this is cut, so one huge document cannot stall a frame.
 pub const MAX_VALUE_CHARS: usize = 20_000;
 
@@ -219,9 +216,7 @@ impl RenderOnce for Inspector {
         };
 
         div()
-            .w(px(INSPECTOR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
             .bg(theme.sidebar)

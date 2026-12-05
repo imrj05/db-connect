@@ -6,14 +6,16 @@
 mod metadata;
 mod postgres;
 mod query;
+mod read;
 mod rows;
 mod runtime;
 
 pub use metadata::{Column, Table, TableColumns, TableKind, CATALOG_COLUMN_LIMIT};
-pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError};
+pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome};
+pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};
 pub use rows::{
-    escape_like, quote_ident, select_statement, where_clause, Condition, Operator, RowSet,
-    WhereClause, READ_TIMEOUT,
+    escape_like, quote_ident, select_statement, where_clause, Condition, Operator, RowSet, Sort,
+    SortDirection, TablePage, WhereClause,
 };
 pub use runtime::{run, spawn};

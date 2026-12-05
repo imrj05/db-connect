@@ -36,6 +36,10 @@ pub enum IconKind {
     PanelLeft,
     /// A window outline with its right column marked; toggles the inspector.
     PanelRight,
+    /// A production window that refuses writes.
+    LockClosed,
+    /// A production window with writes unlocked.
+    LockOpen,
 }
 
 /// How much emphasis an icon carries; decides the colour baked into the SVG.
@@ -51,7 +55,7 @@ pub enum IconTone {
     OnAccent,
 }
 
-const ALL: [IconKind; 15] = [
+const ALL: [IconKind; 17] = [
     IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
@@ -67,6 +71,8 @@ const ALL: [IconKind; 15] = [
     IconKind::Bolt,
     IconKind::PanelLeft,
     IconKind::PanelRight,
+    IconKind::LockClosed,
+    IconKind::LockOpen,
 ];
 
 impl IconKind {
@@ -92,6 +98,8 @@ impl IconKind {
             Self::Bolt => "bolt",
             Self::PanelLeft => "panel-left",
             Self::PanelRight => "panel-right",
+            Self::LockClosed => "lock-closed",
+            Self::LockOpen => "lock-open",
         }
     }
 
@@ -118,6 +126,8 @@ impl IconKind {
             // (24 viewBox, 1.5 stroke, round joins) so they sit with the rest.
             Self::PanelLeft => panel("M9 4.5v15"),
             Self::PanelRight => panel("M15 4.5v15"),
+            Self::LockClosed => outline(icon_name::LockClosed),
+            Self::LockOpen => outline(icon_name::LockOpen),
         }
     }
 }
@@ -185,7 +195,10 @@ fn hex(color: Rgba) -> String {
     )
 }
 
-/// The app's assets: Heroicons, tinted per surface.
+/// The embedded welcome window artwork.
+pub(crate) const APP_ICON: &str = "app-icon.png";
+
+/// The app's assets: the app icon and Heroicons tinted per surface.
 pub struct Assets {
     theme: Theme,
 }
@@ -198,6 +211,11 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/app-icon.png"
+            ))));
+        }
         let Some(rest) = path.strip_prefix("icons/") else {
             return Ok(None);
         };
@@ -232,6 +250,15 @@ mod tests {
             .expect("asset should exist");
 
         String::from_utf8(bytes.into_owned()).expect("svg should be utf-8")
+    }
+
+    #[test]
+    fn serves_embedded_welcome_icon() {
+        let bytes = Assets::new(Theme::default())
+            .load(APP_ICON)
+            .expect("asset source should not fail")
+            .expect("welcome icon should exist");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

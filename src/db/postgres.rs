@@ -6,7 +6,23 @@
 use std::fmt;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+
+/// How a PostgreSQL connection uses TLS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    /// Connect without TLS (also the default for profiles saved before TLS support).
+    #[default]
+    Disable,
+    /// Try unverified TLS first; use plaintext if the server does not support TLS.
+    Prefer,
+    /// Require encryption without verifying the server's identity.
+    Require,
+    /// Require encryption and verify the certificate chain and host name.
+    VerifyFull,
+}
 
 /// The settings needed to open a PostgreSQL connection.
 #[derive(Clone, PartialEq, Eq)]
@@ -15,6 +31,7 @@ pub struct ConnectionConfig {
     pub port: u16,
     pub database: String,
     pub user: String,
+    pub tls_mode: TlsMode,
     /// May be empty. Whether an empty password is acceptable is decided by the
     /// server's authentication method, not by the client; an empty value is sent
     /// as-is. Ambient credentials such as `PGPASSWORD` or `~/.pgpass` are never
@@ -47,10 +64,12 @@ impl ConnectionConfig {
             .username(&self.user)
             .password(&self.password)
             .application_name("DB Connect")
-            // TLS support is not compiled in yet. `Prefer` keeps working against
-            // local servers and still fails loudly against servers that require
-            // TLS instead of silently downgrading a required connection.
-            .ssl_mode(PgSslMode::Prefer)
+            .ssl_mode(match self.tls_mode {
+                TlsMode::Disable => PgSslMode::Disable,
+                TlsMode::Prefer => PgSslMode::Prefer,
+                TlsMode::Require => PgSslMode::Require,
+                TlsMode::VerifyFull => PgSslMode::VerifyFull,
+            })
     }
 }
 
@@ -61,18 +80,23 @@ impl fmt::Debug for ConnectionConfig {
             .field("port", &self.port)
             .field("database", &self.database)
             .field("user", &self.user)
+            .field("tls_mode", &self.tls_mode)
             .field("password", &"<redacted>")
             .finish()
     }
 }
 
-/// Why a connection could not be established.
+/// A connection or database operation failed.
 #[derive(Debug)]
 pub enum DbError {
     Config(ConfigError),
     Timeout(Duration),
     Authentication(String),
     Unreachable(String),
+    Cancelled,
+    UnsupportedSort(String),
+    /// The statement would write, and its transaction is read-only (`25006`).
+    ReadOnly(String),
     Failed(String),
 }
 
@@ -84,6 +108,8 @@ impl DbError {
                 match database_error.code().as_deref() {
                     // invalid_password and invalid_authorization_specification.
                     Some("28P01") | Some("28000") => Self::Authentication(message),
+                    // read_only_sql_transaction: the server's word that this writes.
+                    Some("25006") => Self::ReadOnly(message),
                     _ => Self::Failed(message),
                 }
             }
@@ -104,6 +130,12 @@ impl fmt::Display for DbError {
                 write!(f, "PostgreSQL rejected these credentials: {detail}")
             }
             Self::Unreachable(detail) => write!(f, "Could not reach the server: {detail}"),
+            Self::Cancelled => f.write_str("Query cancelled."),
+            Self::UnsupportedSort(column) => write!(
+                f,
+                "PostgreSQL can’t sort the column “{column}”. Choose another column."
+            ),
+            Self::ReadOnly(detail) => f.write_str(detail),
             Self::Failed(detail) => write!(f, "The connection failed: {detail}"),
         }
     }
@@ -187,7 +219,7 @@ impl Connection {
         &self.pool
     }
 
-    /// Closes the pool, waiting for in-flight queries to finish.
+    /// Closes the pool, cancelling in-flight reads and waiting for other work.
     pub async fn close(&self) {
         self.pool.close().await;
     }
@@ -207,7 +239,29 @@ mod tests {
             port: 5432,
             database: "analytics".to_string(),
             user: "analyst".to_string(),
+            tls_mode: TlsMode::default(),
             password: "hunter2".to_string(),
+        }
+    }
+
+    #[test]
+    fn tls_mode_is_set_explicitly_in_driver_options() {
+        for (tls_mode, expected) in [
+            (TlsMode::Disable, PgSslMode::Disable),
+            (TlsMode::Prefer, PgSslMode::Prefer),
+            (TlsMode::Require, PgSslMode::Require),
+            (TlsMode::VerifyFull, PgSslMode::VerifyFull),
+        ] {
+            let settings = ConnectionConfig {
+                tls_mode,
+                ..config()
+            };
+            let actual = settings.connect_options().get_ssl_mode();
+            assert_eq!(
+                std::mem::discriminant(&actual),
+                std::mem::discriminant(&expected),
+                "{tls_mode:?} produced {actual:?}, expected {expected:?}",
+            );
         }
     }
 

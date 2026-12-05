@@ -7,9 +7,9 @@
 use std::ops::Range;
 
 use gpui::{
-    actions, div, prelude::*, px, uniform_list, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, KeyBinding, MouseButton, ScrollStrategy, SharedString, UniformListScrollHandle,
-    Window,
+    actions, div, prelude::*, px, uniform_list, App, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyBinding, MouseButton, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
 
 use super::components::{Button, EmptyState};
@@ -50,15 +50,16 @@ pub fn record_detail(record: &QueryRecord, now: u64) -> String {
 }
 
 pub struct QueryHistory {
-    log: QueryLog,
-    /// `(server, database)` the list shows; `None` shows nothing.
-    scope: Option<(String, String)>,
+    log: Entity<QueryLog>,
+    /// `(server, database)` the list shows.
+    scope: (String, String),
     /// Indices into the log's records that are in scope, newest first.
     visible: Vec<usize>,
-    /// Index into `visible`.
-    selected: Option<usize>,
+    /// Index into `visible` and the selected run, since shared log indices shift.
+    selected: Option<(usize, QueryRecord)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    _observe_log: Subscription,
 }
 
 impl EventEmitter<OpenQuery> for QueryHistory {}
@@ -70,60 +71,48 @@ impl Focusable for QueryHistory {
 }
 
 impl QueryHistory {
-    pub fn new(log: QueryLog, cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(log: Entity<QueryLog>, scope: (String, String), cx: &mut Context<Self>) -> Self {
+        let observe_log = cx.observe(&log, |view, _, cx| view.refilter(cx));
+        let mut view = Self {
             log,
-            scope: None,
+            scope,
             visible: Vec::new(),
             selected: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-        }
-    }
-
-    /// Shows the runs on `server` / `database`, or none when disconnected.
-    pub fn set_scope(&mut self, scope: Option<(String, String)>, cx: &mut Context<Self>) {
-        if self.scope != scope {
-            self.scope = scope;
-            self.selected = None;
-            self.refilter(cx);
-        }
-    }
-
-    pub fn record(&mut self, record: QueryRecord, cx: &mut Context<Self>) {
-        self.log.push(record);
-        // The new run is first; the selection stays on the run it was on.
-        let selected = self.selected.map(|index| self.visible[index]);
-        self.refilter(cx);
-        if let Some(record) = selected {
-            self.selected = self.visible.iter().position(|&index| index == record + 1);
-        }
+            _observe_log: observe_log,
+        };
+        view.refilter(cx);
+        view
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
-        self.log.clear();
-        self.selected = None;
-        self.refilter(cx);
+        let (server, database) = &self.scope;
+        self.log.update(cx, |log, cx| {
+            log.clear_target(server, database);
+            cx.notify();
+        });
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.visible = match &self.scope {
-            None => Vec::new(),
-            Some((server, database)) => self
-                .log
-                .records()
-                .iter()
-                .enumerate()
-                .filter(|(_, record)| &record.server == server && &record.database == database)
-                .map(|(index, _)| index)
-                .collect(),
-        };
+        let (server, database) = &self.scope;
+        let records = self.log.read(cx).records();
+        self.visible = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| &record.server == server && &record.database == database)
+            .map(|(index, _)| index)
+            .collect();
+        self.selected = self.selected.take().and_then(|(_, selected)| {
+            let index = self.visible.iter().position(|&i| records[i] == selected)?;
+            Some((index, selected))
+        });
         cx.notify();
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.visible.len() {
-            self.selected = Some(index);
+        if let Some(&record) = self.visible.get(index) {
+            self.selected = Some((index, self.log.read(cx).records()[record].clone()));
             self.scroll.scroll_to_item(index, ScrollStrategy::Top);
             cx.notify();
         }
@@ -133,18 +122,25 @@ impl QueryHistory {
         if self.visible.is_empty() {
             return;
         }
-        let next = match self.selected {
+        let next = match &self.selected {
             None => 0,
-            Some(index) => index
+            Some((index, _)) => index
                 .saturating_add_signed(delta)
                 .min(self.visible.len() - 1),
         };
         self.select(next, cx);
     }
 
-    fn open(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(&record) = self.visible.get(index) {
-            cx.emit(OpenQuery(self.log.records()[record].sql.clone()));
+    fn index_of(&self, record: &QueryRecord, cx: &App) -> Option<usize> {
+        let records = self.log.read(cx).records();
+        self.visible
+            .iter()
+            .position(|&index| records.get(index) == Some(record))
+    }
+
+    fn open(&self, record: &QueryRecord, cx: &mut Context<Self>) {
+        if self.index_of(record, cx).is_some() {
+            cx.emit(OpenQuery(record.sql.clone()));
         }
     }
 
@@ -157,11 +153,12 @@ impl QueryHistory {
         let theme = Theme::default();
         let focused = self.focus.is_focused(window);
         let now = now();
+        let records = self.log.read(cx).records();
 
         range
             .map(|index| {
-                let record = &self.log.records()[self.visible[index]];
-                let selected = self.selected == Some(index);
+                let record = &records[self.visible[index]];
+                let selected = self.selected.as_ref().is_some_and(|(i, _)| *i == index);
                 // Accent while the list has focus, quieter when it doesn't.
                 let (background, text, muted) = match (selected, focused) {
                     (true, true) => (theme.accent, theme.accent_text, theme.accent_text),
@@ -182,6 +179,10 @@ impl QueryHistory {
                     line => line.to_string().into(),
                 };
 
+                // Another workspace's run can shift the shared history between
+                // painting and clicking. Act on the displayed record, not its old index.
+                let clicked = record.clone();
+                let pressed = clicked.clone();
                 div()
                     .id(ElementId::Name(format!("history-{index}").into()))
                     .h(px(ROW_HEIGHT))
@@ -199,12 +200,14 @@ impl QueryHistory {
                         MouseButton::Left,
                         cx.listener(move |view, _, window, cx| {
                             window.focus(&view.focus);
-                            view.select(index, cx);
+                            if let Some(index) = view.index_of(&pressed, cx) {
+                                view.select(index, cx);
+                            }
                         }),
                     )
                     .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                         if event.click_count() == 2 {
-                            view.open(index, cx);
+                            view.open(&clicked, cx);
                         }
                     }))
                     .child(
@@ -240,19 +243,17 @@ impl Render for QueryHistory {
             .on_action(cx.listener(|view, _: &SelectPrevious, _, cx| view.step(-1, cx)))
             .on_action(cx.listener(|view, _: &SelectNext, _, cx| view.step(1, cx)))
             .on_action(cx.listener(|view, _: &OpenSelected, _, cx| {
-                if let Some(index) = view.selected {
-                    view.open(index, cx);
+                if let Some((_, record)) = &view.selected {
+                    view.open(record, cx);
                 }
             }));
 
         if self.visible.is_empty() {
-            let empty = match self.scope {
-                None => EmptyState::new("Not connected")
-                    .description("Connect to see the queries that ran there."),
-                Some(_) => EmptyState::new("No history yet")
-                    .description("Queries you run on this database are listed here."),
-            };
-            return root.child(empty.on_sidebar());
+            return root.child(
+                EmptyState::new("No history yet")
+                    .description("Queries you run on this database are listed here.")
+                    .on_sidebar(),
+            );
         }
 
         let count = match self.visible.len() {

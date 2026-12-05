@@ -82,7 +82,7 @@ identities — DB Connect keeps its own icon set (Heroicons) and environment sem
 | Grid header | 28 | Sticky under the filter bar |
 | Grid row | 28 | Virtualised; row number gutter is right-aligned, muted |
 | Grid footer | 32 | Left: Data / Structure / Index and `+ Row`. Right: count, filters, columns, pagination |
-| Inspector | 250 default, hidden until toggled | The selected row as a field list with its own search; "No row selected" when empty. Needed once rows are wider than the grid |
+| Inspector | 250 default, hidden until toggled | Resizable; the selected row as a field list with its own search; "No row selected" when empty. Needed once rows are wider than the grid |
 
 There is **no nav rail**: the installed TablePlus has none, and nothing here needs one.
 The sidebar starts at the window edge.
@@ -106,8 +106,8 @@ window that picks one (about 720×460, not resizable below that):
 │   ● db_connect_test  PG    │        DB Connect            │
 │ ▾ PRODUCTION               │                              │
 │   ● billing          PG    │   Create a connection  ⌘N    │
-│                            │   Open recent…               │
-│ + ▾        [Import]        │                              │
+│                            │   Open recent                │
+│ [Open]  [Edit]             │                              │
 └───────────────────────────┴──────────────────────────────┘
 ```
 
@@ -118,8 +118,17 @@ window that picks one (about 720×460, not resizable below that):
   stays open for the next one.
 - **Connection form:** a sheet over the welcome window with an environment picker
   (local / development / staging / production), and **Test** beside **Connect**.
-- **Until saved profiles exist (Phase 4):** the main window shows the connection form
-  in the content area instead, and the left column lists this run's connections only.
+- **Built:** Welcome searches profiles by name, database, server, or environment.
+  **Create a connection** (⌘N) and **Edit** open the sheet; **Open recent** uses
+  the last saved profile opened. The sheet keeps the existing profile fields,
+  TLS selection, credential-store option, Test, Save, and Delete. Esc closes it.
+  Import is not built.
+- **Workspace ownership:** each distinct target gets its own tabs, selection,
+  catalog, and pool. Opening an existing target focuses its window unless the
+  selected environment or TLS mode differs. The toolbar and ⇧⌘K bring Welcome back.
+- **Environment colours:** local and development share `env_local` (the word tells
+  them apart), staging `env_staging`, production `env_prod`. Connected, the
+  environment bar starts with the word in that colour; production fills the bar.
 
 ### Views inside a tab
 
@@ -269,8 +278,14 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   text form (`::text`), column width from the header and the first 200 values
   (72–320px), a key icon on primary-key columns, click to select a cell, `↑↓←→`,
   `⌘↑` / `⌘↓` for the first / last row, `⌘C` copies the value (NULL copies as
-  nothing). Footer: `42 rows`, `First 1,000 rows`, `Row 3 of 42`. Not yet: paging,
-  sorting, column resize, full value on hover, horizontal scroll-into-view.
+  nothing).
+- **Table sorting and paging (2026-12-05):** click or focus a header and press
+  Enter to sort by PostgreSQL's native values (NULLs last); repeat to reverse.
+  The footer shows the page, row count or selection, and Prev/Next for scans
+  covered by a primary key. Row numbers are page-local. Filters and sorts
+  return to page 1; a failed load leaves the last page visible. SQL results
+  keep their original cap and non-sortable headers.
+- **Not yet:** column resize, full value on hover, horizontal cell scroll-into-view.
 - **Editing:** cell enters edit on double-click or Enter; `Esc` reverts, `Enter`/`Tab`
   commits locally; nothing reaches the server until `Commit`.
 - **Pending changes:** with any local edit, a 32px bar sits above the grid footer:
@@ -309,7 +324,7 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
 | Error | connection, query, tree | Human sentence first, detail second, recovery named |
 | Disabled | buttons, inputs | `text_subtle` on `surface_muted`; keep tooltip explaining why |
 | Unsaved | tab, cell, row | Dot on the tab, amber cell, count in the grid footer |
-| Busy | query running | Spinner in the grid footer + `Cancel` (`⌘.`) — the window stays interactive |
+| Busy | query running | Running status in the footer and `Cancel` (`⌘.`) in the run bar — the window stays interactive |
 
 ### Production safety
 
@@ -322,6 +337,18 @@ A connection tagged production is guarded by default, beyond what TablePlus does
   billing`.
 - Staging gets the confirmation modal but not the read-only start; local and
   development get neither.
+
+**Built 2026-12-05** for the SQL editor (table browsing is read-only everywhere).
+Production shows `READ-ONLY` or `WRITES UNLOCKED` in the bar, next to the
+environment word; the toolbar lock (Heroicons `lock-closed` / `lock-open`, active
+when open) and the palette toggle it, per window, never saved. Guarded runs start
+in a `READ ONLY` transaction; a statement PostgreSQL refuses as a write (`25006`)
+stops the run. Locked, the results area says so and names the way out. Otherwise
+the confirmation sits in the results area, not a modal: "Statement 2 of 3 writes
+to billing", why it asks, the statement, then **Run on billing** (the new `danger`
+button) and **Don't run**. Neither button takes focus, so an Enter meant for the
+editor can't confirm a write. A write confirmed or run on local/dev commits per
+statement, and the run bar says "3 rows changed".
 
 ## 11. Keyboard
 
@@ -384,15 +411,16 @@ applied: GPUI 0.2.2 has no letter-spacing style.
 **Shell (built 2026-12-04)** — `src/ui/workspace.rs` draws the toolbar, environment
 bar, navigation bar, tab strip (`src/ui/tabs.rs`), grid footer, and inspector;
 `src/ui/sidebar.rs` the sidebar tabs and footer; `IconButton` the icon-only controls,
-with a tooltip carrying its name. Sizes match §3; the panels are not resizable yet.
+with a tooltip carrying its name. Sizes match §3. Sidebar and inspector widths
+are saved; drag their inner edge or focus it with Tab and use the arrow keys.
 
 **Data grid (built 2026-12-04)** — `src/ui/grid/`: `model.rs` holds the rules
 (widths, movement, display text, footer wording) and `view.rs` the virtualised view;
 rows come from `Connection::rows` in `src/db/rows.rs`.
 
 **Component gaps** — `SearchField`, `Select`, `Checkbox`,
-`SegmentedControl` (the grid footer's is static), `Badge`, `Modal`, `Sheet`,
-the welcome window, and panel resizing.
+`SegmentedControl` (the grid footer's is static), `Badge`, and generic
+`Modal` / `Sheet` primitives. Welcome has a connection-specific sheet.
 
 **Order of work** — ~~shell~~ → ~~grid~~ (read-only,
 virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~~ → ~~SQL editor~~ → ~~completion~~ → overlays
@@ -401,12 +429,14 @@ virtualised) → ~~inspector~~ → ~~filter bar~~ → ~~tabs and navigation bar~
 ## 15. SQL editor and completion
 
 **Built 2026-12-04:** query tabs (⌘T or `+`), the editor with gutter, colours, and
-caret readout, Run current / Run all, read-only execution per statement, results in
+caret readout, Run current / Run all, execution per statement (writes guarded by environment, §10), results in
 the shared grid, errors with the statement number, and the completion popup below
 (rows 24px, 380px wide, a letter mark for columns `c`, functions `ƒ`, and keywords
-`k`; odd names inserted quoted). **Not yet:** the draggable divider (the editor takes 40% of the tab), result tabs for
-several result sets (the last one with rows is shown), cancelling a running query
-(the 30s timeout ends it), and a right-click menu in the editor.
+`k`; odd names inserted quoted). **Built 2026-12-05:** Cancel in the run bar and
+`⌘.` (Ctrl+. outside macOS); the 30s server timeout still applies per statement.
+**Not yet:** the draggable editor divider (the editor takes 40% of the tab),
+result tabs for several result sets (the last one with rows is shown), and a
+right-click menu in the editor.
 
 **Editor** (reference: the `SQL Query` tab): one tab per query, closable; line-number
 gutter; mono 13px on `surface`; keywords and functions in `accent`, strings in the

@@ -1,11 +1,13 @@
 use gpui::{
-    point, px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds,
-    WindowOptions,
+    point, px, size, App, AppContext, Application, Bounds, Result, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 
+use crate::db::{self, Connection};
 use crate::icons::Assets;
+use crate::storage::target_key;
 use crate::theme::Theme;
-use crate::ui::Workspace;
+use crate::ui::{ConnectionForm, Gallery, Target, Workspace, WorkspaceStores};
 use crate::workspace_state::{place_window, Rect, WindowMode, WorkspaceState};
 
 /// design.md §3: the window's minimum size.
@@ -46,6 +48,120 @@ fn window_bounds(state: &WorkspaceState, cx: &App) -> WindowBounds {
     }
 }
 
+/// Focus an existing workspace, but never reuse it under a different TLS
+/// policy or environment, or create a second writer for its tabs and drafts.
+pub(crate) fn focus_workspace(target: &Target, cx: &mut App) -> Result<bool> {
+    let key = target_key(&target.server(), &target.database);
+    for handle in workspaces(cx) {
+        let Ok(workspace) = handle.read(cx) else {
+            continue;
+        };
+        let open = workspace.target();
+        if target_key(&open.server(), &open.database) != key {
+            continue;
+        }
+        check_workspace_reuse(open, target)?;
+        handle.update(cx, |_, window, _| window.activate_window())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn check_workspace_reuse(open: &Target, requested: &Target) -> Result<()> {
+    let same_endpoint = open.user == requested.user
+        && open.host == requested.host
+        && open.port == requested.port
+        && open.database == requested.database;
+    if !same_endpoint
+        || open.tls_mode != requested.tls_mode
+        || open.environment != requested.environment
+    {
+        return Err(std::io::Error::other(
+            "Close the existing workspace for this database before opening it with different settings.",
+        ).into());
+    }
+    Ok(())
+}
+
+fn workspaces(cx: &App) -> impl Iterator<Item = WindowHandle<Workspace>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast())
+}
+
+pub(crate) fn open_workspace(target: Target, connection: Connection, cx: &mut App) -> Result<()> {
+    // Recheck after the async connect, before creating a new writer.
+    match focus_workspace(&target, cx) {
+        Ok(false) => {}
+        existing => {
+            db::spawn(async move { connection.close().await });
+            return existing.map(|_| ());
+        }
+    }
+
+    let stores = WorkspaceStores::open(cx);
+    let bounds = window_bounds(&stores.state.borrow(), cx);
+    let title = format!(
+        "{} — DB Connect",
+        target.name.as_deref().unwrap_or(&target.database)
+    );
+    let result = cx.open_window(workspace_options(bounds, title), |window, cx| {
+        cx.new(|cx| Workspace::new(stores, connection.clone(), target, window, cx))
+    });
+    if result.is_err() {
+        db::spawn(async move { connection.close().await });
+    }
+    result.map(|_| ())
+}
+
+fn workspace_options(bounds: WindowBounds, title: String) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+        // On macOS the toolbar replaces the title bar and holds the traffic lights.
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(16.0), px(15.0))),
+        }),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn show_welcome(cx: &mut App) -> Result<()> {
+    open_welcome(false, cx)
+}
+
+fn open_welcome(launch: bool, cx: &mut App) -> Result<()> {
+    if let Some(handle) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<ConnectionForm>())
+    {
+        return handle.update(cx, |_, window, _| window.activate_window());
+    }
+
+    let welcome_size = size(px(720.0), px(460.0));
+    let bounds = Bounds::centered(None, welcome_size, cx);
+    let handle = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(welcome_size),
+            titlebar: Some(TitlebarOptions {
+                title: Some("DB Connect — Welcome".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |_, cx| cx.new(ConnectionForm::new),
+    )?;
+    #[cfg(debug_assertions)]
+    handle.update(cx, |form, _, cx| form.prepare_for_development(launch, cx))?;
+    #[cfg(not(debug_assertions))]
+    let _ = (handle, launch);
+    Ok(())
+}
+
 pub fn run() {
     Application::new()
         .with_assets(Assets::new(Theme::default()))
@@ -57,6 +173,7 @@ pub fn run() {
             crate::ui::bind_query_keys(cx);
             crate::ui::bind_query_history_keys(cx);
             crate::ui::bind_saved_list_keys(cx);
+            crate::ui::bind_welcome_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -65,25 +182,19 @@ pub fn run() {
             })
             .detach();
 
-            // design.md §3: default 1200×750, minimum 960×600; or as left.
-            let state = WorkspaceState::open_default();
-            let bounds = window_bounds(&state, cx);
-            let result = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(bounds),
-                    window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
-                    // design.md §3: on macOS the toolbar replaces the title bar and
-                    // the traffic lights sit inside it, centred in its 44px.
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("DB Connect".into()),
-                        appears_transparent: cfg!(target_os = "macos"),
-                        traffic_light_position: cfg!(target_os = "macos")
-                            .then(|| point(px(16.0), px(15.0))),
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| Workspace::new(state, window, cx)),
-            );
+            let result = if cfg!(debug_assertions)
+                && std::env::var_os("DB_CONNECT_GALLERY").is_some()
+            {
+                let bounds =
+                    WindowBounds::Windowed(Bounds::centered(None, size(px(1200.0), px(750.0)), cx));
+                cx.open_window(
+                    workspace_options(bounds, "DB Connect — Gallery".into()),
+                    |_, cx| cx.new(Gallery::new),
+                )
+                .map(|_| ())
+            } else {
+                open_welcome(true, cx)
+            };
             match result {
                 Ok(_) => cx.activate(true),
                 Err(error) => {
@@ -92,4 +203,31 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{db::TlsMode, profiles::Environment};
+
+    #[test]
+    fn reusing_a_workspace_never_changes_tls_or_environment() {
+        let open = Target {
+            user: "reader".into(),
+            host: "localhost".into(),
+            port: 5432,
+            database: "app".into(),
+            tls_mode: TlsMode::Disable,
+            environment: Environment::Local,
+            name: Some("Local app".into()),
+        };
+        let mut requested = open.clone();
+        requested.name = Some("Other profile".into());
+        assert!(check_workspace_reuse(&open, &requested).is_ok());
+        requested.tls_mode = TlsMode::VerifyFull;
+        assert!(check_workspace_reuse(&open, &requested).is_err());
+        requested.tls_mode = open.tls_mode;
+        requested.environment = Environment::Production;
+        assert!(check_workspace_reuse(&open, &requested).is_err());
+    }
 }

@@ -7,7 +7,7 @@
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, svg, App, Context, ElementId, Entity, EventEmitter,
-    Focusable, FontWeight, SharedString, Subscription, Window,
+    Focusable, FontWeight, Subscription, Window,
 };
 
 use crate::db::{Column, Condition, Operator};
@@ -15,8 +15,8 @@ use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 use crate::ui::components::{Button, IconButton, Submitted, TextField};
 
-/// The applied filters changed: read the table again with [`FilterBar::applied`].
-pub struct ApplyFilters;
+/// Read the table again with these filters. They become applied on success.
+pub struct ApplyFilters(pub Vec<Condition>);
 
 /// Text-like columns default to "contains"; everything else to "=".
 pub fn default_operator(type_name: &str) -> Operator {
@@ -46,8 +46,7 @@ pub struct FilterBar {
     columns: Vec<Column>,
     rows: Vec<FilterRow>,
     applied: Vec<Condition>,
-    /// The server's answer when the applied filters failed, shown under the rows.
-    error: Option<String>,
+    applying: bool,
     /// The open dropdown: which row and which picker.
     picker: Option<(usize, Picker)>,
 }
@@ -60,18 +59,9 @@ impl FilterBar {
             columns: Vec::new(),
             rows: Vec::new(),
             applied: Vec::new(),
-            error: None,
+            applying: false,
             picker: None,
         }
-    }
-
-    /// How many filters the shown rows were read with.
-    pub fn applied_count(&self) -> usize {
-        self.applied.len()
-    }
-
-    pub fn applied(&self) -> &[Condition] {
-        &self.applied
     }
 
     pub fn set_columns(&mut self, columns: Vec<Column>, cx: &mut Context<Self>) {
@@ -84,8 +74,13 @@ impl FilterBar {
         }
     }
 
-    pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
-        self.error = error;
+    pub fn set_applied(&mut self, applied: Vec<Condition>, cx: &mut Context<Self>) {
+        self.applied = applied;
+        cx.notify();
+    }
+
+    pub fn set_applying(&mut self, applying: bool, cx: &mut Context<Self>) {
+        self.applying = applying;
         cx.notify();
     }
 
@@ -150,10 +145,8 @@ impl FilterBar {
     fn apply(&mut self, cx: &mut Context<Self>) {
         self.picker = None;
         let conditions = self.conditions(cx);
-        if conditions != self.applied || self.error.is_some() {
-            self.applied = conditions;
-            self.error = None;
-            cx.emit(ApplyFilters);
+        if conditions != self.applied || self.applying {
+            cx.emit(ApplyFilters(conditions));
         }
         cx.notify();
     }
@@ -328,7 +321,7 @@ impl Render for FilterBar {
             return div().into_any_element();
         }
 
-        let up_to_date = self.conditions(cx) == self.applied && self.error.is_none();
+        let up_to_date = self.conditions(cx) == self.applied && !self.applying;
         let last = self.rows.len() - 1;
 
         let rows: Vec<_> = (0..self.rows.len())
@@ -437,14 +430,6 @@ impl Render for FilterBar {
             .border_b_1()
             .border_color(theme.border)
             .children(rows)
-            .children(self.error.clone().map(|error| {
-                div()
-                    .px(px(24.0))
-                    .pb(px(2.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(SharedString::from(error))
-            }))
             .into_any_element()
     }
 }

@@ -10,32 +10,33 @@ Update this file in the same change that lands a feature: tick the box, add a li
 to [Progress log](#progress-log), and move anything newly blocked into
 [Known gaps](#known-gaps-and-risks).
 
-## Where things stand — 2026-12-04
+## Where things stand — 2026-12-05
 
-The repository is a **native shell with a working connection form**. It opens a
-window with a sidebar, renders the component kit, and connects to PostgreSQL from
-the UI. It cannot yet browse schemas or run queries.
+DB Connect is a **native PostgreSQL client**. It browses schemas and tables
+read-only, shows filtered rows, and runs SQL with completion, history, drafts, and
+saved queries. SQL that writes is guarded by the connection's environment:
+production opens read-only behind a per-window lock, and staging asks first. Profiles use the OS credential store and can specify TLS.
 
-The window and both connection outcomes were observed on macOS on 2026-12-03 against
-a disposable PostgreSQL 16. Items marked `[x]` are implemented and pass the build,
-the tests, and — where they are user-visible — that inspection.
+The table below distinguishes automated coverage from hands-on UI checks.
 
 | Area | State |
 |---|---|
-| Window, sidebar, connection form | rendered and inspected on macOS (1100×720, before the 2026-12-04 resize to 1200×750) |
+| Welcome and workspace windows | both rendered on macOS with a live PostgreSQL connection; sheet keyboard flow exercised in GPUI's test harness |
 | Theme tokens and component kit | in use by the shell and the dev gallery |
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
-| Table data grid | read-only, first 1,000 rows, observed against PostgreSQL 16 by tests; UI not yet inspected |
-| SQL queries | editor with completion, run current / all, read-only per statement, history, drafts and saved queries kept on disk |
-| CI | not started |
+| Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness |
+| SQL queries | editor with completion, run current / all, one transaction per statement, history, drafts and saved queries kept on disk |
+| Production safety | read-only production with a per-window lock, staging confirmation, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
+| Query cancellation and timeout | live PostgreSQL tests cover Cancel, closing a read handle, disconnect, and the 30s timeout; UI interaction not yet inspected |
+| Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
+| CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification today: `cargo fmt --check` clean, `cargo check --all-targets` clean,
-`cargo test` 199 passed (198 unit + 1 offline integration), 9 ignored integration tests
-that need a database. Against `postgres:16-alpine`,
-the connect, wrong-password, and schema-metadata tests pass; the passwordless test
-needs a `trust` server and fails on a `scram` one by design.
+Verification on macOS: format, all-target check, build, and 238 offline tests passed.
+The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
+GPUI harness test with two live workspaces. The optional Keychain round trip was
+not rerun in this pass.
 
 ## Phase 0 — Foundation
 
@@ -52,7 +53,7 @@ needs a `trust` server and fails on a `scram` one by design.
   can be verified without typing; compiled out of release builds.
 - [x] Run and visually inspect the app (2026-12-03).
 - [x] Establish a first commit.
-- [ ] Add CI for formatting, build, and tests.
+- [x] Add macOS CI for formatting, build, and offline and live tests.
 
 **Acceptance:** a developer can follow the README and open the app on the supported
 development platform. *Met on macOS: the app was built and run from the README steps.*
@@ -152,8 +153,9 @@ behaviour.*
 - [x] Render column names and results (table browsing; SQL results reuse the grid).
 - [x] Handle empty results and distinguish NULL from an empty string.
 - [x] Limit results and display the limit (1,000 rows; "First 1,000 rows" in the footer).
-- [ ] Support timeout and cancellation. *Timeout done for table reads (30s
-  `statement_timeout`); no cancel control yet.*
+- [x] Support timeout and cancellation. Both table reads and editor SQL use a
+  30s per-statement timeout. The editor has Cancel (⌘. on macOS, Ctrl+. elsewhere).
+  Closing a tab or disconnecting also requests cancellation; live-tested.
 - [x] Prevent stale results from appearing in the wrong tab (each tab owns its grid;
   closing a tab drops its read).
 
@@ -162,7 +164,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 ## Phase 4 — Daily-use features
 
-- [ ] Save connection profiles securely (OS credential store).
+- [x] Save connection profiles securely (OS credential store).
 - [x] Add multiple tabs.
 - [x] Add a command palette and keyboard shortcuts.
 - [x] Add SQL highlighting and autocomplete.
@@ -183,23 +185,24 @@ by keyword matching; query errors stay visible and do not crash the app.
 ### Security
 
 - [x] Passwords never appear in logs, errors, or debug output.
-- [ ] TLS support compiled in and made explicit per connection.
-- [ ] Secrets held in the OS credential store.
-- [ ] Read-only enforcement by database role, tested with write attempts.
+- [x] TLS support compiled in and made explicit per connection and saved profile.
+- [x] Secrets held in the OS credential store.
+- [x] Test database-role enforcement with a SELECT-only role and a write attempt
+  outside the app's read-only transaction. Production roles remain server-managed.
 - [ ] Secret redaction covers crash reports and exports.
 
 ### Testing
 
 | Layer | Today |
 |---|---|
-| Unit | 198 tests: no completion after a number, palette fuzzy matching (order, case, word starts, byte offsets, whole names first) and grouping (empty query, schema-qualified tables, per-group caps, best match highlighted), window placement (back where it was, unplugged display, the display holding most of it, too big, hanging off an edge), workspace state (reopen, removal, unreadable file, defaults), sidebar tab keys, saved queries (reopen, unique ids after removal, per-database lists by name, update / rename / remove, suggested names), saved-list rows, schema-qualified table completion (off the search path, no search path, `schema.` lists its tables, quoted schemas), query drafts (reopen, per database, blank tabs, removal, unreadable file, no rewrite when unchanged), replace-by-rename writes, query history file (reopen order, damaged lines, the 500-run limit, clear, failures), history row wording and ages, recorded SQL, completion word start, quoting on insert, statement span for completion, SQL lexer (strings, quoted names, dollar quotes, nested comments) and statement splitting, statement under the caret, editor line movement and indentation, what Run sends, query outcome wording, query error wording, tab kinds, navigation history (back, forward, dropped forward entries, repeat visits, limit), filter `where` clauses (typed casts, literal `like` escaping, NULL checks, unknown columns), default filter operators, inspector field search and value display, grid column widths, cell movement, value display, footer wording, identifier quoting and the select statement, open-tab rules (reuse, close order), shell icon assets, text move/insert/delete for drag-and-drop, edit-menu enabling and keyboard order, settings validation, password redaction, error text, text editing (caret, selection, word movement, undo/redo grouping, graphemes, IME composition, UTF-16, masking, paste), form-to-config mapping, auth-failure wording, icon assets, SQL completion |
-| Integration | 7 tests: offline validation, connect, wrong password, no password, schema metadata, completion from live metadata, table rows (text values, NULL vs empty, quoted names, truncation), filters (numeric and date comparison, literal `%`/`_`, NULL checks, `and`, bad input), typed SQL (text values, empty results keep columns, writes refused even after `commit` or `set transaction read write`, statement numbers in errors), the completion catalog (one query, views, primary keys, quoted names) — rows, filter, query, and catalog tests ran against Homebrew PostgreSQL 16 on 2026-12-04; that server trusts loopback, so `rejects_a_wrong_password` fails there by design |
-| GPUI interaction | none |
+| Library | 237 offline tests passed. One optional Keychain round trip is ignored. |
+| Integration | 1 offline test and 19 live database tests cover authentication, committed writes, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
+| GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
 
 - [x] Run the ignored integration tests against a disposable database (2026-12-03),
   including a `trust` server for the passwordless case.
-- [ ] Add read-only enforcement, timeout, cancellation, and disconnect-during-query tests (Phase 3).
+- [x] Add read-only enforcement, timeout, cancellation, and disconnect-during-query tests (Phase 3).
 
 ### Design
 
@@ -210,12 +213,15 @@ by keyword matching; query errors stay visible and do not crash the app.
   light-first chrome.
 - [x] Build the shell from design.md (toolbar, environment pill, navigation bar,
   sidebar and grid footers, tab strip, inspector).
-- [ ] Welcome window and connection sheet (design.md §3); needs saved profiles.
+- [x] Welcome window and connection sheet (design.md §3); workspaces share
+  in-process persistence without sharing a database connection or tab state.
 - [x] Inspector: the selected row's fields in full, with field search.
 - [x] Back / forward history in the navigation bar.
-- [ ] Resizable sidebar and inspector.
-- [x] Build the read-only data grid to design.md §8 (no editing, filters, paging,
-  sorting, or column resizing yet).
+- [x] Add resizable sidebar and inspector with saved widths (unit-tested).
+- [ ] Verify sidebar and inspector dragging and keyboard resizing in the app.
+- [x] Build the read-only data grid with filters.
+- [x] Add server-side table sorting and paging with a stable primary-key order.
+- [ ] Add grid column resizing. Editing remains a separate feature.
 
 ### Platform and packaging
 
@@ -224,6 +230,49 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [ ] Build on Linux.
 - [ ] Integrate branding assets into platform bundles.
 
+## Remaining work
+
+Audited against the code on 2026-12-05. Phases 0–4 are built. The list below
+collects every open item, including those design.md specifies that have no
+checkbox above.
+
+**Built but not yet observed in the app**
+
+- [ ] Explorer loading, empty and error states, the expand/collapse click, and reconnect.
+- [ ] Connection form: Disconnect returning to Idle, and the unreachable-host message.
+- [ ] Query cancellation from the UI (Cancel button and ⌘.).
+- [ ] Sidebar and inspector dragging and keyboard resizing.
+- [ ] Welcome window and connection sheet driven with the mouse.
+- [ ] Toolbar window drag; other window sizes, displays and high-DPI.
+- [ ] A GitHub-hosted CI run.
+
+**Not built: design.md**
+
+- [x] Production safety (§10): opens read-only, a toolbar lock to unlock writes,
+  `READ-ONLY` in the environment bar, and a confirmation for staging (2026-12-05).
+- [ ] Write-button naming for grid edits (`Commit to billing`), once editing exists.
+- [ ] Grid column resizing.
+- [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV, `⌘Y` for the cell viewer.
+- [ ] `⌘K` to open a database (switch databases on the same server).
+- [ ] Overlays: the confirmation modal and the export sheet (§14 order of work).
+- [ ] Components: `SearchField`, `Select`, `Checkbox`, `SegmentedControl`,
+  `Badge`, and generic `Modal` / `Sheet`.
+- [ ] Inspector for more than one selected row; horizontal arrow-key scrolling in the grid.
+- [ ] Paging for SQL editor results (capped at 1,000 rows today).
+- [ ] A setting to stop recording query history.
+- [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
+- [ ] Open design decisions: fonts, grid density, monospace tree (§16).
+
+**Not built: Phase 5 and platform**
+
+- [ ] MySQL, SQLite; MongoDB and Redis designs.
+- [ ] SSH tunnels with host-key verification.
+- [ ] Editing rows (pending changes, commit with `⌘S`), import/export, schema diff, ER diagrams.
+- [ ] Secret redaction for crash reports and exports (neither exists yet).
+- [ ] Windows and Linux builds and credential stores; platform bundles with icons;
+  packaging, updates and licensing.
+- [ ] Importing data from the Tauri app (open decision).
+
 ## Decisions
 
 | Decision | Status | Note |
@@ -231,34 +280,49 @@ by keyword matching; query errors stay visible and do not crash the app.
 | PostgreSQL before other engines | decided | MySQL next, after the core flow works |
 | Build UI directly on GPUI | decided | revisit if text input or large grids prove insufficient |
 | `sqlx` 0.8.6 on a dedicated Tokio runtime | decided | 0.9.1 requires exactly rustc 1.94.0 and is very new |
-| No TLS in Phase 1 | decided | `ssl_mode(Prefer)`; servers requiring TLS fail loudly. Add `tls-rustls` with the connection form |
-| Credentials in memory only for now | decided | profiles and keychain belong to Phase 4 |
+| Explicit per-profile TLS | decided | Rustls with trusted roots for Verify full; Disable preserves older profiles' plaintext behavior |
+| Saved passwords in the OS credential store only | decided | `keyring` 3 (Keychain, Credential Manager, Secret Service); `profiles.json` records only whether one is kept |
 | Env autoconnect for verification | decided | debug builds only (`cfg(debug_assertions)`), documented in the README |
 | Icons: Heroicons via the `heroicons` crate | decided | type-checked names/variants; colour baked into the SVG per tone because GPUI 0.2.2 does not tint |
-| Read-only first usable release | proposed | aligns with the safety model |
+| Writes guarded by environment | decided (2026-12-05) | replaces "read-only first": local/dev write, staging confirms, production locked per window; the server, not keywords, says what writes |
 | macOS first only | proposed | do not promise parity until each platform builds |
 | Import data from the Tauri app | open | needs a migration design before replacing the old app |
 | Visual fidelity to the existing app | open | principles carried over; exact look undecided |
 
 ## Known gaps and risks
 
-- **Only local, over-privileged servers have been exercised.** A Docker container
-  with `scram` (authentication enforced) and a Homebrew PostgreSQL 16 whose
-  `pg_hba.conf` trusts loopback (any password accepted). The connecting role is a
-  superuser in both, so no read-only role, remote host, TLS, or IPv6-only host has
-  been tried.
+- **Persistence is shared within one process.** Concurrent app processes must
+  use different data folders. Ambiguous legacy keys for targets containing a
+  slash are not reused, to avoid restoring another target's saved SQL.
+- **Only local PostgreSQL instances have been exercised.** SCRAM, trust, a
+  restricted role, and TLS have live coverage; remote and IPv6-only hosts remain untested.
 - **One window size has been inspected.** 1100×720 on one display; the new 1200×750
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
-- **No TLS.** Remote servers that require TLS cannot be used.
-- **The grid reads the first 1,000 rows only.** No paging or sorting yet,
-  Arrow keys scroll rows into view but not columns. The inspector shows one row; it
-  does not compare several selected rows (the grid selects one cell at a time).
+- **Query cancellation needs a spare server connection.** SQLx 0.8 doesn't
+  expose protocol cancellation. The app signs in as the same role to stop its
+  own read backend. A role or server connection limit, restricted activity data,
+  or a proxy routing the control connection elsewhere can prevent confirmation.
+- **Paging is for table scans with a usable primary key.** Views, unkeyed tables,
+  and ordinary inheritance parents are limited to a sortable 1,000-row preview.
+  Very deep offsets can be slow; inserts and deletes can shift rows between pages.
+  SQL editor results still have a 1,000-row cap. Arrow keys scroll selected cells
+  vertically but not horizontally; the inspector shows only one row.
 - **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
   (transparent title bar, traffic lights inside the toolbar). GPUI 0.2.2 has no
   window-drag call on macOS, so dragging relies on AppKit's own title bar strip.
-- **The environment bar has no environment.** Connections carry none until saved
-  profiles exist, so the bar is neutral and never says local, staging, or production.
+- **Write guarding covers the editor's SQL only.** A connection without a saved
+  profile counts as Local and writes freely. On staging and unlocked production
+  the writing statement reaches the server twice: once read-only (refused), once
+  confirmed. Reads before it ran read-only and their rows aren't shown. Statements run in their own
+  transactions, so `begin … commit` typed in the editor doesn't group them, and
+  commands that refuse a transaction block (`vacuum`, `create index
+  concurrently`) fail. A write confirmed and then cancelled may or may not have
+  committed, depending on whether the server finished first.
+- **Debug builds may ask for Keychain access after a rebuild.** A saved password's
+  Keychain item trusts the binary that wrote it; a rebuilt debug binary is a
+  different one, so macOS asks once ("Always Allow" settles it).
+  `DB_CONNECT_SECRETS=memory` keeps a debug run off the Keychain entirely.
 - **`TextField` drag-and-drop is between fields only.** Text cannot be dragged in from
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
 - **Query history, drafts, saved queries and open tabs are plain text on disk.**
@@ -269,23 +333,81 @@ by keyword matching; query errors stay visible and do not crash the app.
   Connect` on macOS), unencrypted, like TablePlus. Literals typed into a query
   (an email, a token in a `where`) are kept with it. Passwords never are. There is
   a Clear button but no setting to turn recording off yet.
-- **Credential model unproven.** The old app's storage and SSH code must not be
-  copied without review.
+- **Credential model only partly proven.** Passwords live in the OS store and a
+  live round trip passed on macOS (2026-12-05); Windows and Linux stores are
+  compiled in but untried. The old app's storage and SSH code must not be copied
+  without review.
 
 ## How to verify
 
 ```sh
 ~/.cargo/bin/cargo fmt --check
-~/.cargo/bin/cargo check --all-targets
-~/.cargo/bin/cargo test
+~/.cargo/bin/cargo check --all-targets --locked
+~/.cargo/bin/cargo build --locked
+~/.cargo/bin/cargo test --locked
 
-# library-level PostgreSQL tests against a throwaway database
-DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=db_connect_test \
+# library-level tests against a throwaway PostgreSQL server with SCRAM
+DB_HOST=127.0.0.1 DB_PORT=55432 DB_NAME=db_connect_test \
 DB_USER=db_connect DB_PASSWORD=db_connect \
-~/.cargo/bin/cargo test --test postgres -- --ignored
+~/.cargo/bin/cargo test --locked --test postgres -- --ignored --skip connects_without_a_password
 ```
 
 ## Progress log
+
+- **2026-12-05** — Production safety, with writes in the SQL editor. Until now every
+  statement ran read-only. Now it depends on the profile's environment: local and
+  development statements run and commit, one transaction each; staging runs start
+  read-only, and when PostgreSQL refuses a statement as a write (`25006`) the run
+  stops there and the results area asks — "Statement 2 of 3 writes to billing",
+  the statement, **Run on billing** or **Don't run**; confirming runs it and the
+  rest with writes. Production windows open read-only: the environment bar says
+  `READ-ONLY`, a write is refused with a note pointing at the new toolbar lock, and
+  the lock (or the palette's Unlock / Lock Writes) opens writes for that window
+  only, never saved; each write then asks as on staging. Locking again withdraws a
+  pending confirmation. The run bar now says "1 row changed" for an update or
+  delete. 4 unit tests and a live test of committed writes (a failure rolls back
+  only its own statement); the existing read-only test now also checks the write
+  flag. Driven on macOS against PostgreSQL 16: locked refusal, unlock, confirm
+  (row changed), staging Don't run (row unchanged) and confirm.
+
+- **2026-12-05** — Added native PostgreSQL table sorting and 1,000-row pages.
+  The primary key establishes order and breaks sort ties; the pager reads one
+  extra row rather than counting the table. Filters and sorts restart at page 1,
+  and a failed read leaves the last successful page visible. Live checks cover
+  native numeric order, NULLs, composite keys, exact boundaries, and preview-only
+  tables. GPUI checks cover keyboard sorting and the unchanged SQL result cap.
+
+- **2026-12-05** — Added Welcome with searchable profiles, recent access, and a
+  connection sheet. Opening a database creates a separate workspace; reopening
+  an already-connected target with the same TLS mode and environment focuses
+  that window. Tabs, drafts, and history stay scoped to their target, and closing
+  a workspace flushes pending saves. Observed Welcome plus a live workspace on
+  macOS. Keyboard sheet flow and two-workspace restore passed in GPUI's test
+  harness; native mouse interaction was not exercised.
+
+- **2026-12-05** — Added macOS CI with disposable SCRAM, trust, and TLS fixtures;
+  added explicit TLS modes to the connection form and saved profiles; added query
+  cancellation and live tests for timeout, disconnect, and a least-privilege role;
+  and added mouse and keyboard pane sizing with workspace persistence. The CI
+  commands and all live fixtures passed locally. Interactive UI checks remain open.
+
+- **2026-12-05** — Saved connection profiles. The connection screen now has a
+  Connections column: saved profiles grouped by environment (LOCAL, DEV, STAGING,
+  PROD headings, a dot in the environment's colour, the name, PG); click to load
+  one into the form, double-click to connect, New for a blank form. The form adds
+  a name, an environment picker (Local / Development / Staging / Production), and
+  "Save password in Keychain"; Test connects and disconnects to check the
+  settings; Save (or Save changes) keeps the profile; Delete asks once more. The
+  password goes only to the OS credential store (`keyring` 3: Keychain on macOS)
+  under `profile-<id>`; `profiles.json` holds the rest and never a password, and
+  ids are never reused so a new profile can't inherit an old Keychain item. The
+  last profile connected to is selected at launch, without connecting. Connected,
+  the environment bar leads with the environment word in its colour and the
+  profile's name; production fills the bar red; the sidebar footer dot follows.
+  The separate welcome window (design.md §3) is still to come; until then this is
+  the main window's connection screen. 7 unit tests and an ignored Keychain round
+  trip (passed); driven in the app with an in-memory store (save, Test, connect
+  to a production profile, relaunch, delete).
 
 - **2026-12-04** — Fix: typing a number in the SQL editor (`limit 25`, `1.5`) opened
   the completion list with every function and keyword, because a number left the

@@ -8,9 +8,9 @@
 use std::ops::Range;
 
 use gpui::{
-    actions, div, prelude::*, px, uniform_list, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, KeyBinding, MouseButton, ScrollStrategy, SharedString, UniformListScrollHandle,
-    Window,
+    actions, div, prelude::*, px, uniform_list, App, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyBinding, MouseButton, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
 
 use super::components::{Button, EmptyState};
@@ -49,9 +49,9 @@ fn first_line(sql: &str) -> &str {
 }
 
 pub struct SavedList {
-    store: SavedQueries,
-    /// `(server, database)` the list shows; `None` shows nothing.
-    scope: Option<(String, String)>,
+    store: Entity<SavedQueries>,
+    /// `(server, database)` the list shows.
+    scope: (String, String),
     /// Ids in scope, in list order.
     visible: Vec<u64>,
     selected: Option<u64>,
@@ -59,6 +59,7 @@ pub struct SavedList {
     confirming_delete: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    _observe_store: Subscription,
 }
 
 impl EventEmitter<SavedListEvent> for SavedList {}
@@ -70,78 +71,88 @@ impl Focusable for SavedList {
 }
 
 impl SavedList {
-    pub fn new(store: SavedQueries, cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(
+        store: Entity<SavedQueries>,
+        scope: (String, String),
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let observe_store = cx.observe(&store, |view, _, cx| view.refresh(cx));
+        let mut view = Self {
             store,
-            scope: None,
+            scope,
             visible: Vec::new(),
             selected: None,
             confirming_delete: false,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-        }
+            _observe_store: observe_store,
+        };
+        view.refresh(cx);
+        view
     }
 
-    pub fn get(&self, id: u64) -> Option<&SavedQuery> {
-        self.store.get(id)
+    pub fn get<'a>(&self, id: u64, cx: &'a App) -> Option<&'a SavedQuery> {
+        let (server, database) = &self.scope;
+        self.store
+            .read(cx)
+            .get(id)
+            .filter(|query| &query.server == server && &query.database == database)
     }
 
     /// The saved queries the list shows, in its order.
-    pub fn in_scope(&self) -> Vec<&SavedQuery> {
-        self.visible
-            .iter()
-            .filter_map(|&id| self.store.get(id))
-            .collect()
+    pub fn in_scope<'a>(&self, cx: &'a App) -> Vec<&'a SavedQuery> {
+        let (server, database) = &self.scope;
+        self.store.read(cx).for_target(server, database)
     }
 
-    /// Shows the queries saved for `server` / `database`.
-    pub fn set_scope(&mut self, scope: Option<(String, String)>, cx: &mut Context<Self>) {
-        if self.scope != scope {
-            self.scope = scope;
-            self.selected = None;
-            self.refresh(cx);
-        }
-    }
-
-    /// Saves new SQL in the current scope and selects it. `None` when not
-    /// connected.
-    pub fn add(&mut self, name: &str, sql: &str, cx: &mut Context<Self>) -> Option<u64> {
-        let (server, database) = self.scope.clone()?;
-        let id = self.store.add(name, sql, &server, &database);
+    /// Saves new SQL in the current scope and selects it.
+    pub fn add(&mut self, name: &str, sql: &str, cx: &mut Context<Self>) -> u64 {
+        let (server, database) = &self.scope;
+        let id = self.store.update(cx, |store, cx| {
+            let id = store.add(name, sql, server, database);
+            cx.notify();
+            id
+        });
         self.selected = Some(id);
-        self.refresh(cx);
-        Some(id)
+        self.confirming_delete = false;
+        id
     }
 
     pub fn update_sql(&mut self, id: u64, sql: &str, cx: &mut Context<Self>) -> bool {
-        let updated = self.store.update_sql(id, sql);
-        self.refresh(cx);
-        updated
+        self.get(id, cx).is_some()
+            && self.store.update(cx, |store, cx| {
+                let updated = store.update_sql(id, sql);
+                if updated {
+                    cx.notify();
+                }
+                updated
+            })
     }
 
     pub fn rename(&mut self, id: u64, name: &str, cx: &mut Context<Self>) -> bool {
-        let renamed = self.store.rename(id, name);
-        self.refresh(cx);
-        renamed
+        self.get(id, cx).is_some()
+            && self.store.update(cx, |store, cx| {
+                let renamed = store.rename(id, name);
+                if renamed {
+                    cx.notify();
+                }
+                renamed
+            })
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.visible = match &self.scope {
-            None => Vec::new(),
-            Some((server, database)) => self
-                .store
-                .for_target(server, database)
-                .iter()
-                .map(|query| query.id)
-                .collect(),
-        };
+        self.visible = self
+            .in_scope(cx)
+            .into_iter()
+            .map(|query| query.id)
+            .collect();
         if self
             .selected
             .is_some_and(|selected| !self.visible.contains(&selected))
         {
             self.selected = None;
+            self.confirming_delete = false;
         }
-        self.confirming_delete = false;
         cx.notify();
     }
 
@@ -190,8 +201,14 @@ impl SavedList {
             cx.notify();
             return;
         }
-        if self.store.remove(id) {
-            self.refresh(cx);
+        let removed = self.store.update(cx, |store, cx| {
+            let removed = store.remove(id);
+            if removed {
+                cx.notify();
+            }
+            removed
+        });
+        if removed {
             cx.emit(SavedListEvent::Deleted(id));
         }
     }
@@ -208,7 +225,7 @@ impl SavedList {
         range
             .filter_map(|index| {
                 let id = self.visible[index];
-                let query = self.store.get(id)?;
+                let query = self.get(id, cx)?;
                 let selected = self.selected == Some(id);
                 // Accent while the list has focus, quieter when it doesn't.
                 let (background, text, muted) = match (selected, focused) {
@@ -288,18 +305,14 @@ impl Render for SavedList {
             .on_action(cx.listener(|view, _: &OpenSelected, _, cx| view.open_selected(cx)));
 
         if self.visible.is_empty() {
-            let empty = match self.scope {
-                None => EmptyState::new("Not connected")
-                    .description("Connect to see the queries saved there."),
-                Some(_) => EmptyState::new("No saved queries").description(format!(
-                    "Press {} in a query tab to save it here.",
-                    if cfg!(target_os = "macos") {
-                        "⌘S"
-                    } else {
-                        "Ctrl+S"
-                    }
-                )),
-            };
+            let empty = EmptyState::new("No saved queries").description(format!(
+                "Press {} in a query tab to save it here.",
+                if cfg!(target_os = "macos") {
+                    "⌘S"
+                } else {
+                    "Ctrl+S"
+                }
+            ));
             return root.child(empty.on_sidebar());
         }
 

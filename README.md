@@ -1,6 +1,6 @@
 # DB Connect GPUI
 
-A ground-up native GPUI rewrite of DB Connect. It currently opens a window with a sidebar and a PostgreSQL connection form that can connect and disconnect. It cannot browse schemas, run queries, or manage data yet.
+A native PostgreSQL client built with GPUI. Browse schemas and tables, filter rows, and run SQL with completion, history, and saved queries. Table browsing is read-only; SQL that writes is guarded by the connection's environment. Connection profiles support TLS and store saved passwords in the operating system's credential store.
 
 [ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions
 behind it. [design.md](design.md) is the interface contract: layout, tokens, components,
@@ -23,10 +23,23 @@ cargo run
 
 If Cargo is not on your PATH, use `~/.cargo/bin/cargo run` instead. Check the project with `cargo fmt --check`, `cargo check`, and `cargo test`.
 
+## Opening a database
+
+The Welcome window lists saved connections. Search or select a profile, then
+double-click it or press Enter to open a separate workspace. Use **Create a
+connection** (⌘N on macOS) to open the connection sheet, or **Edit** to change
+the selected profile. **Test** checks the settings without opening a workspace.
+
+Welcome stays open when a workspace opens. From a connected window, choose
+**Open Connection** (⇧⌘K on macOS) to bring it back. Opening the same database
+focuses its existing workspace. To apply a different TLS mode or environment to
+that database, disconnect the existing workspace first.
+
 ## Layout
 
-- `src/app.rs` — window setup.
-- `src/ui/workspace.rs` — the root view: sidebar plus main content area.
+- `src/app.rs` — Welcome and workspace window setup.
+- `src/ui/connections.rs` — the profile picker and connection sheet.
+- `src/ui/workspace.rs` — one connected database's sidebar, tabs, and inspector.
 - `src/ui/components/` — reusable primitives: `Panel`, `Button`, `EmptyState`, `ListRow`, `TextField`.
 - `src/db/` — PostgreSQL access; SQLx futures run on the Tokio runtime in `src/db/runtime.rs`, never on the UI thread.
 - `src/theme.rs` — color tokens; components never hardcode colors.
@@ -55,10 +68,10 @@ element still sets `text_color` so it is drawn.
 
 ## Development
 
-Debug builds pre-fill the connection form with the local test database
-(`localhost:5432`, database `db_connect_test`, user and password `db_connect`), so
-pressing Enter connects. Any field can be overridden from the environment, and
-`DB_CONNECT_AUTOCONNECT` also connects on launch:
+Debug builds pre-fill new connection sheets with the local test database
+(`localhost:5432`, database `db_connect_test`, user and password `db_connect`).
+These settings can be overridden from the environment.
+`DB_CONNECT_AUTOCONNECT` also opens a connected workspace on launch:
 
 ```sh
 DB_CONNECT_AUTOCONNECT=1 DB_CONNECT_HOST=127.0.0.1 DB_CONNECT_PORT=55432 \
@@ -67,32 +80,90 @@ cargo run
 
 The variables are `DB_CONNECT_HOST`, `DB_CONNECT_PORT`, `DB_CONNECT_DATABASE`,
 `DB_CONNECT_USER`, and `DB_CONNECT_PASSWORD`. All of this is compiled out of release
-builds: a shipped binary starts with an empty form, never reads these variables, and
-does not contain the test values.
+builds: a shipped binary opens Welcome, never reads these variables, and does
+not contain the test credentials.
 
 Query history (`history.jsonl`), the open query tabs' drafts (`drafts.json`), saved
 queries (`saved_queries.json`), and the window, panels and open tabs
 (`workspace.json`) are written to the app's data folder (`~/Library/Application Support/DB Connect` on
-macOS). Set `DB_CONNECT_DATA_DIR` to keep a debug run's files somewhere else:
+macOS). Workspaces share those files in one app process; use a different data
+folder for each concurrently running process. Set `DB_CONNECT_DATA_DIR` to keep
+a debug run's files somewhere else:
 
 ```sh
 DB_CONNECT_DATA_DIR=/tmp/db-connect cargo run
 ```
 
+Saved connection profiles are kept in `profiles.json` in the same folder, without
+passwords. A password you ask to keep goes to the operating system's credential
+store (Keychain on macOS). Because each rebuild is a new binary, macOS may ask a
+debug build for Keychain access once; choose Always Allow, or keep a debug run off
+the Keychain entirely:
+
+```sh
+DB_CONNECT_SECRETS=memory cargo run
+```
+
+## Table browsing
+
+Select a table column header to sort it on the server; select it again to
+reverse the order. Filters and sorting return to page 1. Tables with a primary
+key that covers all their rows have **Prev** and **Next** controls for 1,000-row
+pages. Views and tables without such a key show at most the first 1,000 rows.
+Pages reflect the current database, so edits from another session can shift
+rows between pages. SQL editor results still stop at 1,000 rows.
+
+## PostgreSQL connections and queries
+
+Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it
+requires encryption and verifies the certificate chain against trusted roots and
+the hostname against the Host field. **Require** encrypts without verifying the
+server's identity. **Prefer** also skips identity verification and can fall back
+to plaintext. **Disable** uses plaintext and is the default for new and older profiles.
+
+Use a dedicated database role with only the grants you need. Table reads run in
+read-only transactions, and every statement has a 30-second server timeout.
+
+SQL in the editor runs one statement at a time, each in its own transaction.
+What happens to a statement that writes depends on the profile's environment:
+
+- **Local** and **Development**: it runs and commits.
+- **Staging**: the run starts read-only. If PostgreSQL refuses a statement as a
+  write, the editor stops there and asks; **Run on *database*** runs it and the
+  statements after it with writes, and **Don't run** writes nothing.
+- **Production**: the window opens read-only (`READ-ONLY` in the environment bar),
+  and a statement that writes is refused. The lock in the toolbar (or "Unlock
+  Writes in This Window" in the command palette) unlocks writes for that window
+  until it closes; each write then asks first, as on staging.
+
+The app never decides from keywords whether SQL writes: PostgreSQL does, by
+refusing it in a read-only transaction. A connection with no saved profile counts
+as Local.
+In the editor, use **Cancel** (⌘. on macOS, Ctrl+. elsewhere) to stop a run.
+Cancellation needs an additional connection as the same role and permission to
+signal that role's own backend. If the server rejects that connection or the
+app cannot confirm cancellation, it reports that rather than claiming success.
+
 ## Database tests
 
-The PostgreSQL integration tests are ignored by default. Point them at a disposable database and run:
+[CI](.github/workflows/ci.yml) builds and tests on macOS and runs the PostgreSQL
+suites against disposable PostgreSQL 16 servers. Live tests are ignored by
+default. Never point them at a database that holds data you care about.
 
-A throwaway server, if you have Docker:
+To run the SCRAM suite in Docker:
 
 ```sh
 docker run -d --rm --name db-connect-test \
   -e POSTGRES_PASSWORD=db_connect -e POSTGRES_USER=db_connect -e POSTGRES_DB=db_connect_test \
-  -p 55432:5432 postgres:16-alpine
+  -p 127.0.0.1:55432:5432 postgres:16-alpine
 
 DB_HOST=127.0.0.1 DB_PORT=55432 DB_NAME=db_connect_test \
 DB_USER=db_connect DB_PASSWORD=db_connect \
-cargo test --test postgres -- --ignored
+cargo test --test postgres -- --ignored --skip connects_without_a_password
+
+DB_HOST=127.0.0.1 DB_PORT=55432 DB_NAME=db_connect_test \
+DB_USER=db_connect DB_PASSWORD=db_connect \
+cargo test --lib two_live_workspaces_keep_their_drafts_separate -- --ignored
 
 docker stop db-connect-test
 ```
@@ -102,11 +173,8 @@ whose `pg_hba.conf` trusts `127.0.0.1` (the Homebrew default) accepts any passwo
 that test fails there by design: it asserts what the server does, not what the client
 sends.
 
-These tests connect, close, reject a wrong password, and connect without a password. The password may be left blank for servers that authenticate some other way, such as a `trust` or peer setup; `POSTGRES_HOST_AUTH_METHOD=trust` on the container above simulates that. Never point these tests at a database that holds data you care about.
-
-## Next PostgreSQL milestones
-
-1. Define and validate connection settings, with secure credential storage.
-2. Connect to PostgreSQL asynchronously and surface connection errors and status.
-3. Browse schemas and tables, then add a query editor and read-only results.
-4. Add integration tests against a disposable PostgreSQL instance before supporting data changes.
+For the passwordless case, start a separate disposable instance with
+`POSTGRES_HOST_AUTH_METHOD=trust` and run
+`cargo test --test postgres -- --ignored --exact connects_without_a_password`
+with that instance's connection settings. See [`tests/postgres_tls.rs`](tests/postgres_tls.rs)
+for the TLS fixtures.

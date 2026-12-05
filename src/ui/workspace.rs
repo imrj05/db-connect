@@ -4,16 +4,19 @@
 //! Each open table tab owns a [`TableView`] and each SQL query tab a
 //! [`QueryView`]; both keep their state while another tab is in front.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    actions, div, prelude::*, px, rgba, App, Context, ElementId, Entity, FontWeight, KeyBinding,
-    SharedString, Subscription, Task, Window,
+    actions, canvas, div, prelude::*, px, rgba, App, Context, CursorStyle, ElementId, Entity,
+    FontWeight, Global, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, SharedString, Subscription, Task, Window,
 };
 
 use super::components::{EmptyState, IconButton};
+use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
 use super::grid::TableView;
 use super::history::History;
@@ -24,10 +27,11 @@ use super::query_history::{OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
 use super::tabs::{OpenTabs, Tab, TableRef};
-use super::{Button, ConnectionForm, Explorer, FocusNext, FocusPrevious, Gallery, TextField};
-use crate::db;
+use super::{Button, Explorer, FocusNext, FocusPrevious, TextField};
+use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
 use crate::icons::IconKind;
+use crate::profiles::Environment;
 use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::saved_queries::SavedQueries;
 use crate::sql::Catalog;
@@ -44,7 +48,8 @@ actions!(
         GoBack,
         GoForward,
         NewQuery,
-        OpenPalette
+        OpenPalette,
+        OpenConnection
     ]
 );
 
@@ -59,14 +64,86 @@ const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.
 /// Monospace for anything that is data: names of servers, databases, tables.
 const MONO: &str = "Menlo";
 
+// Leave room for the grid and query editor even at the 960pt minimum window.
+const MIN_CENTER_WIDTH: f32 = 440.0;
+const MIN_PANEL_WIDTH: f32 = 200.0;
+
+fn panel_budget(window_width: f32) -> f32 {
+    (window_width - MIN_CENTER_WIDTH).max(0.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidePanel {
+    Sidebar,
+    Inspector,
+}
+
+impl SidePanel {
+    fn clamp_width(self, requested: f32, available: f32) -> f32 {
+        let max = match self {
+            Self::Sidebar => 360.0, // design.md §3
+            Self::Inspector => 420.0,
+        };
+        requested
+            .clamp(MIN_PANEL_WIDTH, max)
+            .min(available.max(0.0))
+    }
+
+    fn resize_width(self, width: f32, delta_x: f32, other_width: f32, window_width: f32) -> f32 {
+        let delta = match self {
+            Self::Sidebar => delta_x,
+            Self::Inspector => -delta_x,
+        };
+        self.clamp_width(width + delta, panel_budget(window_width) - other_width)
+    }
+
+    fn split(self, width: f32, other_width: f32) -> (f32, f32) {
+        match self {
+            Self::Sidebar => (width, other_width),
+            Self::Inspector => (other_width, width),
+        }
+    }
+}
+
+fn fit_panels(window_width: f32, sidebar: Option<f32>, inspector: Option<f32>) -> (f32, f32) {
+    let budget = panel_budget(window_width);
+    // When the window shrinks, narrow the inspector first, but keep its minimum.
+    let reserve = if inspector.is_some() {
+        MIN_PANEL_WIDTH
+    } else {
+        0.0
+    };
+    let sidebar = sidebar.map_or(0.0, |width| {
+        SidePanel::Sidebar.clamp_width(width, budget - reserve)
+    });
+    let inspector = inspector.map_or(0.0, |width| {
+        SidePanel::Inspector.clamp_width(width, budget - sidebar)
+    });
+    (sidebar, inspector)
+}
+
+struct PanelResize {
+    panel: SidePanel,
+    start_x: Pixels,
+    start_width: f32,
+    other_width: f32,
+    width: f32,
+}
+
+impl PanelResize {
+    fn changed_width(&self) -> Option<f32> {
+        (self.width != self.start_width).then_some(self.width)
+    }
+}
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("alt-secondary-s", ToggleSidebar, Some(CONTEXT)),
         KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
-        // design.md §11: ⌘P opens anything; ⌘K stays for "open database".
         KeyBinding::new("secondary-p", OpenPalette, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
@@ -93,13 +170,6 @@ fn saved_window(window: &Window) -> SavedWindow {
     }
 }
 
-/// Which runs the History tab lists: the connected server and database's.
-fn history_scope(connections: &ConnectionForm) -> Option<(String, String)> {
-    connections
-        .target()
-        .map(|target| (target.server(), target.database.clone()))
-}
-
 /// Picks this platform's keystroke, or how a shortcut is written in a tooltip.
 fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
@@ -109,12 +179,44 @@ fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     }
 }
 
+/// One in-memory copy of each file, shared by all connected windows.
+#[derive(Clone)]
+pub(crate) struct WorkspaceStores {
+    pub(crate) state: Rc<RefCell<WorkspaceState>>,
+    drafts: Rc<RefCell<Drafts>>,
+    saved: Entity<SavedQueries>,
+    log: Entity<QueryLog>,
+}
+
+impl Global for WorkspaceStores {}
+
+impl WorkspaceStores {
+    pub(crate) fn open(cx: &mut App) -> Self {
+        if let Some(stores) = cx.try_global::<Self>() {
+            return stores.clone();
+        }
+        let stores = Self {
+            state: Rc::new(RefCell::new(WorkspaceState::open_default())),
+            drafts: Rc::new(RefCell::new(Drafts::open_default())),
+            saved: cx.new(|_| SavedQueries::open_default()),
+            log: cx.new(|_| QueryLog::open_default()),
+        };
+        cx.set_global(stores.clone());
+        stores
+    }
+}
+
 pub struct Workspace {
-    gallery: Option<Entity<Gallery>>,
-    connections: Entity<ConnectionForm>,
+    stores: WorkspaceStores,
+    connection: Connection,
+    target: Target,
     explorer: Entity<Explorer>,
+    // Preferences initialize new windows. An open window keeps its own panels.
     sidebar_open: bool,
     inspector_open: bool,
+    sidebar_width: f32,
+    inspector_width: f32,
+    panel_resize: Option<PanelResize>,
     sidebar_tab: SidebarTab,
     tabs: OpenTabs,
     /// Tables visited, for the navigation bar's back and forward.
@@ -125,22 +227,14 @@ pub struct Workspace {
     /// One view per open query tab, by query number, with the subscriptions
     /// that redraw the footer, record its runs, and save it.
     queries: HashMap<usize, (Entity<QueryView>, [Subscription; 3])>,
-    /// The sidebar's Queries tab, which owns the saved queries on disk.
     saved_list: Entity<SavedList>,
-    /// The sidebar's History tab, which owns the history on disk.
     query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
     next_query: usize,
-    /// Query tabs' text, kept between launches per server and database.
-    drafts: Drafts,
-    /// The `(server, database)` the open tabs and drafts belong to; set while
-    /// connected. Kept apart from the form, whose target is already gone by
-    /// the time a disconnect is seen.
-    scope: Option<(String, String)>,
-    /// Panels, window, and each database's tabs, as last left.
-    state: WorkspaceState,
+    /// The `(server, database)` the tabs, drafts, saved queries, and runs belong to.
+    scope: (String, String),
     /// The window's latest bounds, written after resizing pauses.
-    window_bounds: Option<SavedWindow>,
+    window_bounds: SavedWindow,
     window_save: Option<Task<()>>,
     /// A pending write, pushed back by each edit.
     draft_save: Option<Task<()>>,
@@ -156,6 +250,9 @@ pub struct Workspace {
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
+    /// design.md §10: a production window opens read-only; the toolbar lock
+    /// opens writes for this window only, until it closes. Never saved.
+    writes_unlocked: bool,
     /// The workspace's own focus, held when no control has it. Shortcuts are
     /// found along the path from the focused element up, so without a focused
     /// element inside the workspace, ⌘P, ⌘T and the rest would do nothing.
@@ -164,25 +261,32 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(state: WorkspaceState, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let connections = cx.new(|cx| ConnectionForm::new(cx));
-
-        #[cfg(debug_assertions)]
-        connections.update(cx, |form, cx| form.prepare_for_development(cx));
-
-        let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
-        // Pick up a connection that already exists, before any notification.
-        let _ = explorer.update(cx, |explorer, cx| explorer.refresh(cx));
-
+    pub(crate) fn new(
+        stores: WorkspaceStores,
+        connection: Connection,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let explorer = cx.new(|cx| Explorer::new(connection.clone(), cx));
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let query_history = cx.new(|cx| QueryHistory::new(QueryLog::open_default(), cx));
-        let scope = history_scope(connections.read(cx));
-        query_history.update(cx, |history, cx| history.set_scope(scope.clone(), cx));
-        let saved_list = cx.new(|cx| SavedList::new(SavedQueries::open_default(), cx));
-        saved_list.update(cx, |list, cx| list.set_scope(scope, cx));
+        let scope = (target.server(), target.database.clone());
+        let query_history = cx.new(|cx| QueryHistory::new(stores.log.clone(), scope.clone(), cx));
+        let saved_list = cx.new(|cx| SavedList::new(stores.saved.clone(), scope.clone(), cx));
 
+        let workspace = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.window_bounds = saved_window(window);
+                workspace.flush(cx);
+                workspace.save_window();
+            });
+            true
+        });
+
+        let handle = window.window_handle();
         let _subscriptions = vec![
             // The field list filters as you type.
             cx.observe(&field_search, |_, _, cx| cx.notify()),
@@ -204,50 +308,23 @@ impl Workspace {
                     SavedListEvent::Deleted(id) => workspace.unlink_saved(*id, cx),
                 },
             ),
-            // Tabs belong to the connection: they close when it does.
-            cx.observe(&connections, |workspace, connections, cx| {
-                let scope = history_scope(connections.read(cx));
-                workspace
-                    .query_history
-                    .update(cx, |history, cx| history.set_scope(scope.clone(), cx));
-                workspace
-                    .saved_list
-                    .update(cx, |list, cx| list.set_scope(scope.clone(), cx));
-                match (&workspace.scope, scope) {
-                    // Just connected: bring this database's tabs back.
-                    (None, Some(scope)) => workspace.restore_tabs(scope, cx),
-                    // Just disconnected: keep the tabs and their text before
-                    // they close.
-                    (Some(_), None) => {
-                        workspace.save_drafts(cx);
-                        workspace.save_layout(cx);
-                        workspace.scope = None;
-                        workspace.draft_save = None;
-                    }
-                    _ => {}
+            cx.on_app_quit(move |workspace, cx| {
+                workspace.flush(cx);
+                // Don't let background windows overwrite the active window's size
+                // and placement merely because their quit callback runs later.
+                if cx.active_window() == Some(handle) {
+                    workspace.save_window();
                 }
-                if connections.read(cx).target().is_none() {
-                    workspace.tabs.clear();
-                    workspace.history.clear();
-                    workspace.catalog = Rc::new(Catalog::new());
-                    // Dropping the task cancels a load for the old connection.
-                    workspace.catalog_load = None;
-                    workspace.catalog_loaded = false;
-                    workspace.tabs_changed(cx);
-                } else if workspace.catalog_load.is_none() {
-                    workspace.load_catalog(cx);
-                }
-                cx.notify();
-            }),
-            // The last keystrokes may still be waiting for the save delay.
-            cx.on_app_quit(|workspace, cx| {
-                workspace.save_drafts(cx);
-                workspace.save_window();
                 async {}
+            }),
+            cx.observe_window_activation(window, |workspace, window, cx| {
+                if !window.is_window_active() {
+                    workspace.finish_panel_resize(cx);
+                }
             }),
             // Moving or resizing is saved once it settles.
             cx.observe_window_bounds(window, |workspace, window, cx| {
-                workspace.window_bounds = Some(saved_window(window));
+                workspace.window_bounds = saved_window(window);
                 workspace.window_save = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
                     let _ = this.update(cx, |workspace, _| workspace.save_window());
@@ -255,24 +332,35 @@ impl Workspace {
             }),
         ];
 
-        Self {
-            gallery: std::env::var_os("DB_CONNECT_GALLERY")
-                .is_some()
-                .then(|| cx.new(|cx| Gallery::new(cx))),
-            connections,
+        let (sidebar_open, inspector_open, sidebar_width, inspector_width, sidebar_tab) = {
+            let state = stores.state.borrow();
+            let layout = state.layout();
+            (
+                layout.sidebar_open,
+                layout.inspector_open,
+                layout.sidebar_width,
+                layout.inspector_width,
+                SidebarTab::from_key(&layout.sidebar_tab),
+            )
+        };
+        let mut workspace = Self {
+            stores,
+            connection,
+            target,
             explorer,
-            sidebar_open: state.layout().sidebar_open,
-            inspector_open: state.layout().inspector_open,
-            sidebar_tab: SidebarTab::from_key(&state.layout().sidebar_tab),
+            sidebar_open,
+            inspector_open,
+            sidebar_width,
+            inspector_width,
+            panel_resize: None,
+            sidebar_tab,
             tabs: OpenTabs::default(),
             history: History::default(),
             grids: HashMap::new(),
             queries: HashMap::new(),
             next_query: 1,
-            drafts: Drafts::open_default(),
-            scope: None,
-            state,
-            window_bounds: None,
+            scope,
+            window_bounds: saved_window(window),
             window_save: None,
             draft_save: None,
             catalog: Rc::new(Catalog::new()),
@@ -283,9 +371,42 @@ impl Workspace {
             query_history,
             saved_list,
             field_search,
+            writes_unlocked: false,
             focus,
             _subscriptions,
+        };
+        workspace.restore_tabs(cx);
+        workspace.load_catalog(cx);
+        workspace
+    }
+
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
+    }
+
+    fn open_connection(cx: &mut App) {
+        if let Err(error) = crate::app::show_welcome(cx) {
+            eprintln!("Failed to open the Welcome window: {error:#}");
         }
+    }
+
+    fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_bounds = saved_window(window);
+        self.flush(cx);
+        self.save_window();
+        // Open the picker before closing this window, so the app can stay open
+        // when this was the last workspace.
+        Self::open_connection(cx);
+        window.remove_window();
+    }
+
+    /// The last keystrokes and window bounds may still be waiting for a save.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.draft_save = None;
+        self.window_save = None;
+        self.finish_panel_resize(cx);
+        self.save_drafts(cx);
+        self.save_tabs(cx);
     }
 
     /// Opens `table` as a visit, recorded for back / forward.
@@ -309,33 +430,26 @@ impl Workspace {
     /// Brings `table` to the front, opening a tab (and reading its rows) if it
     /// has none. Not a visit by itself: back / forward call this directly.
     fn open_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
-        if self.add_table(table.clone(), cx) {
-            self.tabs.open(Tab::Table(table));
-            self.tabs_changed(cx);
-        }
+        self.add_table(table.clone(), cx);
+        self.tabs.open(Tab::Table(table));
+        self.tabs_changed(cx);
     }
 
     /// Makes sure `table` has a view. Its rows are read when its tab first
-    /// comes to the front (`tabs_changed`). False when not connected.
-    fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) -> bool {
-        let Some(connection) = self.connections.read(cx).connection().cloned() else {
-            return false;
-        };
+    /// comes to the front (`tabs_changed`).
+    fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.grids.entry(table.clone()) {
-            let grid = cx.new(|cx| TableView::new(table, connection, cx));
+            let grid = cx.new(|cx| TableView::new(table, self.connection.clone(), cx));
             // The footer shows the grid's count and selection.
             let observing = cx.observe(&grid, |_, _, cx| cx.notify());
             entry.insert((grid, observing));
         }
-        true
     }
 
     /// Reads every table's columns for completion and hands them to the open
     /// query tabs. A failure leaves completion with keywords and functions.
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connections.read(cx).connection().cloned() else {
-            return;
-        };
+        let connection = self.connection.clone();
         self.catalog_load = Some(cx.spawn(async move |this, cx| {
             let loaded = db::run(async move {
                 let tables = connection.catalog().await?;
@@ -367,11 +481,9 @@ impl Workspace {
     /// ⌘T: opens a new SQL query tab, with `sql` from the history if given,
     /// and puts the caret in its editor.
     fn open_query(&mut self, sql: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let number = self.next_query;
-        if let Some(query) = self.add_query(number, sql, cx) {
-            query.read(cx).focus_editor(window, cx);
-            self.tabs_changed(cx);
-        }
+        let query = self.add_query(self.next_query, sql, cx);
+        query.read(cx).focus_editor(window, cx);
+        self.tabs_changed(cx);
     }
 
     /// Opens query tab `number` with `sql` in its editor, in front. The caller
@@ -381,11 +493,17 @@ impl Workspace {
         number: usize,
         sql: Option<String>,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<QueryView>> {
-        let connection = self.connections.read(cx).connection().cloned()?;
+    ) -> Entity<QueryView> {
         self.next_query = self.next_query.max(number + 1);
         let query = cx.new(|cx| {
-            let mut query = QueryView::new(connection, self.catalog.clone(), cx);
+            let mut query = QueryView::new(
+                self.connection.clone(),
+                self.catalog.clone(),
+                self.target.environment,
+                self.writes_unlocked,
+                self.target.database.clone(),
+                cx,
+            );
             if let Some(sql) = sql {
                 query.set_text(sql, cx);
             }
@@ -405,21 +523,23 @@ impl Workspace {
         self.queries
             .insert(number, (query.clone(), [observing, recording, saving]));
         self.tabs.open(Tab::Query(number));
-        Some(query)
+        query
     }
 
-    /// Reopens `scope`'s tabs as they were left, in order, with the same one
+    /// Reopens this target's tabs as they were left, in order, with the same one
     /// in front. Nothing runs; only the front tab, if it is a table, reads
     /// its rows. Query tabs come from the drafts, so one left blank (no
     /// draft) stays closed; drafts the layout doesn't list go at the end.
-    fn restore_tabs(&mut self, scope: (String, String), cx: &mut Context<Self>) {
-        let drafts = self.drafts.get(&scope.0, &scope.1).to_vec();
+    fn restore_tabs(&mut self, cx: &mut Context<Self>) {
+        let (server, database) = &self.scope;
+        let drafts = self.stores.drafts.borrow().get(server, database).to_vec();
         let layout = self
+            .stores
             .state
-            .tabs(&scope.0, &scope.1)
+            .borrow()
+            .tabs(server, database)
             .cloned()
             .unwrap_or_default();
-        self.scope = Some(scope);
 
         let mut queries: Vec<Draft> = Vec::new();
         let mut order: Vec<Tab> = Vec::new();
@@ -446,9 +566,8 @@ impl Workspace {
         for tab in order {
             match tab {
                 Tab::Table(table) => {
-                    if self.add_table(table.clone(), cx) {
-                        self.tabs.open(Tab::Table(table));
-                    }
+                    self.add_table(table.clone(), cx);
+                    self.tabs.open(Tab::Table(table));
                 }
                 Tab::Query(number) => {
                     if let Some(draft) = queries.iter().find(|draft| draft.number == number) {
@@ -474,37 +593,15 @@ impl Workspace {
     /// that still exists.
     fn restore_query(&mut self, draft: Draft, cx: &mut Context<Self>) {
         let Draft { number, sql, saved } = draft;
-        {
-            let Some(query) = self.add_query(number, Some(sql), cx) else {
-                return;
-            };
-            // Linked again only if the saved query still exists; its saved
-            // text is the baseline, so edits made before quitting show as such.
-            let saved = saved.and_then(|id| {
-                self.saved_list.read(cx).get(id).map(|saved| Saved {
-                    id,
-                    name: saved.name.clone(),
-                    sql: saved.sql.clone(),
-                })
-            });
-            query.update(cx, |query, cx| query.set_saved(saved, cx));
-        }
+        let query = self.add_query(number, Some(sql), cx);
+        // Link only if the saved query still exists; compare edits to saved text.
+        let saved = saved.and_then(|id| self.saved_query(id, cx));
+        query.update(cx, |query, cx| query.set_saved(saved, cx));
     }
 
-    /// Writes the panels and, while connected, this database's tabs.
-    fn save_layout(&mut self, cx: &App) {
-        let sidebar_open = self.sidebar_open;
-        let inspector_open = self.inspector_open;
-        let sidebar_tab = self.sidebar_tab.key().to_string();
-        self.state.update(|layout| {
-            layout.sidebar_open = sidebar_open;
-            layout.inspector_open = inspector_open;
-            layout.sidebar_tab = sidebar_tab;
-        });
-
-        let Some((server, database)) = &self.scope else {
-            return;
-        };
+    /// Writes only this database's tabs, leaving other windows' preferences alone.
+    fn save_tabs(&self, cx: &App) {
+        let (server, database) = &self.scope;
         let saved = |tab: &Tab| match tab {
             Tab::Table(table) => Some(SavedTab::Table {
                 schema: table.schema.clone(),
@@ -521,20 +618,20 @@ impl Workspace {
             tabs: self.tabs.iter().filter_map(saved).collect(),
             active: self.tabs.active().and_then(saved),
         };
-        self.state.set_tabs(server, database, tabs);
+        self.stores
+            .state
+            .borrow_mut()
+            .set_tabs(server, database, tabs);
     }
 
-    fn save_window(&mut self) {
-        if let Some(window) = self.window_bounds {
-            self.state.update(|layout| layout.window = Some(window));
-        }
+    fn save_window(&self) {
+        self.stores.state.borrow_mut().update(|layout| {
+            layout.window = Some(self.window_bounds);
+        });
     }
 
     /// Saves the drafts once typing has paused for [`DRAFT_SAVE_DELAY`].
     fn schedule_draft_save(&mut self, cx: &mut Context<Self>) {
-        if self.scope.is_none() {
-            return;
-        }
         // Replacing the task cancels the one before, so only the pause saves.
         self.draft_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
@@ -543,10 +640,8 @@ impl Workspace {
     }
 
     /// Writes the open query tabs' text as this connection's drafts.
-    fn save_drafts(&mut self, cx: &mut Context<Self>) {
-        let Some((server, database)) = &self.scope else {
-            return;
-        };
+    fn save_drafts(&self, cx: &App) {
+        let (server, database) = &self.scope;
         let mut drafts: Vec<Draft> = self
             .queries
             .iter()
@@ -560,7 +655,10 @@ impl Workspace {
             })
             .collect();
         drafts.sort_by_key(|draft| draft.number);
-        self.drafts.set(server, database, drafts);
+        self.stores
+            .drafts
+            .borrow_mut()
+            .set(server, database, drafts);
     }
 
     /// Carries out a query tab's ⌘S or rename against the saved queries.
@@ -572,14 +670,13 @@ impl Workspace {
     ) {
         let current = query.read(cx).saved().cloned();
         let saved = match request {
-            SaveRequest::New { name, sql } => self
-                .saved_list
-                .update(cx, |list, cx| list.add(name, sql, cx))
-                .map(|id| Saved {
-                    id,
-                    name: name.clone(),
-                    sql: sql.clone(),
-                }),
+            SaveRequest::New { name, sql } => Some(Saved {
+                id: self
+                    .saved_list
+                    .update(cx, |list, cx| list.add(name, sql, cx)),
+                name: name.clone(),
+                sql: sql.clone(),
+            }),
             SaveRequest::Update { id, sql } => {
                 let updated = self
                     .saved_list
@@ -593,13 +690,13 @@ impl Workspace {
                     })
                 } else {
                     // Deleted from the sidebar meanwhile: save it again.
-                    self.saved_list
-                        .update(cx, |list, cx| list.add(&name, sql, cx))
-                        .map(|id| Saved {
-                            id,
-                            name,
-                            sql: sql.clone(),
-                        })
+                    Some(Saved {
+                        id: self
+                            .saved_list
+                            .update(cx, |list, cx| list.add(&name, sql, cx)),
+                        name,
+                        sql: sql.clone(),
+                    })
                 }
             }
             SaveRequest::Rename { id, name } => {
@@ -632,19 +729,22 @@ impl Workspace {
             return;
         }
 
-        let Some(saved) = self.saved_list.read(cx).get(id).map(|saved| Saved {
+        let Some(saved) = self.saved_query(id, cx) else {
+            return;
+        };
+        let query = self.add_query(self.next_query, Some(saved.sql.clone()), cx);
+        query.update(cx, |query, cx| query.set_saved(Some(saved), cx));
+        query.read(cx).focus_editor(window, cx);
+        self.tabs_changed(cx);
+    }
+
+    fn saved_query(&self, id: u64, cx: &App) -> Option<Saved> {
+        let saved = self.saved_list.read(cx).get(id, cx)?;
+        Some(Saved {
             id,
             name: saved.name.clone(),
             sql: saved.sql.clone(),
-        }) else {
-            return;
-        };
-        let number = self.next_query;
-        if let Some(query) = self.add_query(number, Some(saved.sql.clone()), cx) {
-            query.update(cx, |query, cx| query.set_saved(Some(saved), cx));
-            query.read(cx).focus_editor(window, cx);
-            self.tabs_changed(cx);
-        }
+        })
     }
 
     /// A saved query was deleted: tabs showing it keep their text, unsaved.
@@ -682,20 +782,20 @@ impl Workspace {
 
     /// Adds a finished run to the history, with the connection it ran on.
     fn record_run(&mut self, ran: &QueryRan, cx: &mut Context<Self>) {
-        let Some(target) = self.connections.read(cx).target() else {
-            return;
-        };
+        let (server, database) = &self.scope;
         let record = QueryRecord {
             sql: ran.sql.clone(),
-            server: target.server(),
-            database: target.database.clone(),
+            server: server.clone(),
+            database: database.clone(),
             ran_at: now(),
             elapsed_ms: ran.elapsed_ms,
             rows: ran.rows,
             error: ran.error.clone(),
         };
-        self.query_history
-            .update(cx, |history, cx| history.record(record, cx));
+        self.stores.log.update(cx, |log, cx| {
+            log.push(record);
+            cx.notify();
+        });
     }
 
     /// Keeps the tree's highlight on the table in front, and drops the views
@@ -708,7 +808,7 @@ impl Workspace {
             .retain(|number, _| tabs.contains(&Tab::Query(*number)));
         // A closed query tab takes its draft with it.
         self.save_drafts(cx);
-        self.save_layout(cx);
+        self.save_tabs(cx);
         // A table's rows are read the first time its tab is in front.
         if let Some(grid) = self.active_grid().cloned() {
             grid.update(cx, |grid, cx| grid.ensure_loaded(cx));
@@ -725,31 +825,22 @@ impl Workspace {
             self.close_palette(window, cx);
             return;
         }
-        let connected = self.connections.read(cx).target().is_some();
-
-        let mut items: Vec<Item> = Vec::new();
-        if connected {
-            items.extend(
-                self.catalog
-                    .tables()
-                    .iter()
-                    .map(|entry| Item::table(TableRef::new(&entry.schema, &entry.name))),
-            );
-            items.extend(
-                self.saved_list
-                    .read(cx)
-                    .in_scope()
-                    .into_iter()
-                    .map(|query| Item::saved(query.id, &query.name, &query.sql)),
-            );
-        }
+        let mut items: Vec<Item> = self
+            .catalog
+            .tables()
+            .iter()
+            .map(|entry| Item::table(TableRef::new(&entry.schema, &entry.name)))
+            .collect();
         items.extend(
-            self.available_actions(connected)
+            self.saved_list
+                .read(cx)
+                .in_scope(cx)
                 .into_iter()
-                .map(Item::action),
+                .map(|query| Item::saved(query.id, &query.name, &query.sql)),
         );
+        items.extend(self.available_actions().into_iter().map(Item::action));
 
-        let tables_loading = connected && !self.catalog_loaded;
+        let tables_loading = !self.catalog_loaded;
         let palette = cx.new(|cx| CommandPalette::new(items, tables_loading, cx));
         let subscription = cx.subscribe_in(
             &palette,
@@ -770,13 +861,10 @@ impl Workspace {
     }
 
     /// Actions that would do something now; the rest aren't offered.
-    fn available_actions(&self, connected: bool) -> Vec<Action> {
+    fn available_actions(&self) -> Vec<Action> {
         let query_tab = self.active_query().is_some();
         let table_tab = self.active_grid().is_some();
-        let mut actions = Vec::new();
-        if connected {
-            actions.push(Action::NewQuery);
-        }
+        let mut actions = vec![Action::NewQuery];
         if query_tab {
             actions.extend([Action::RunCurrent, Action::RunAll, Action::SaveQuery]);
         }
@@ -799,9 +887,14 @@ impl Workspace {
             Action::ShowQueries,
             Action::ShowHistory,
         ]);
-        if connected {
-            actions.push(Action::Disconnect);
+        if self.target.environment == Environment::Production {
+            actions.push(if self.writes_unlocked {
+                Action::LockWrites
+            } else {
+                Action::UnlockWrites
+            });
         }
+        actions.push(Action::Disconnect);
         actions
     }
 
@@ -844,27 +937,114 @@ impl Workspace {
             Action::ShowItems => self.show_sidebar_tab(SidebarTab::Items, cx),
             Action::ShowQueries => self.show_sidebar_tab(SidebarTab::Queries, cx),
             Action::ShowHistory => self.show_sidebar_tab(SidebarTab::History, cx),
-            Action::Disconnect => self.connections.update(cx, |form, cx| form.disconnect(cx)),
+            Action::UnlockWrites => self.set_writes_unlocked(true, cx),
+            Action::LockWrites => self.set_writes_unlocked(false, cx),
+            Action::Disconnect => self.disconnect(window, cx),
         }
     }
 
+    /// Opens or closes this window's production lock, for every query tab.
+    fn set_writes_unlocked(&mut self, unlocked: bool, cx: &mut Context<Self>) {
+        if self.target.environment != Environment::Production {
+            return;
+        }
+        self.writes_unlocked = unlocked;
+        for (query, _) in self.queries.values() {
+            query.update(cx, |query, cx| query.set_unlocked(unlocked, cx));
+        }
+        cx.notify();
+    }
+
     fn show_sidebar_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        let opening = !self.sidebar_open;
+        let switching = self.sidebar_tab != tab;
         self.sidebar_open = true;
         self.sidebar_tab = tab;
-        self.save_layout(cx);
+        self.stores.state.borrow_mut().update(|layout| {
+            if opening {
+                layout.sidebar_open = true;
+            }
+            if switching {
+                layout.sidebar_tab = tab.key().to_string();
+            }
+        });
         cx.notify();
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.finish_panel_resize(cx);
         self.sidebar_open = !self.sidebar_open;
-        self.save_layout(cx);
+        self.stores.state.borrow_mut().update(|layout| {
+            layout.sidebar_open = self.sidebar_open;
+        });
         cx.notify();
     }
 
     fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.finish_panel_resize(cx);
         self.inspector_open = !self.inspector_open;
-        self.save_layout(cx);
+        self.stores.state.borrow_mut().update(|layout| {
+            layout.inspector_open = self.inspector_open;
+        });
         cx.notify();
+    }
+
+    fn panel_widths(&self, window: &Window) -> (f32, f32) {
+        let mut sidebar = self.sidebar_width;
+        let mut inspector = self.inspector_width;
+        if let Some(resize) = &self.panel_resize {
+            if let Some(width) = resize.changed_width() {
+                (sidebar, inspector) = resize.panel.split(width, resize.other_width);
+            }
+        }
+        fit_panels(
+            f32::from(window.viewport_size().width),
+            self.sidebar_open.then_some(sidebar),
+            self.inspector_open.then_some(inspector),
+        )
+    }
+
+    fn move_panel_resize(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        if let Some(resize) = &mut self.panel_resize {
+            let width = resize.panel.resize_width(
+                resize.start_width,
+                f32::from(x - resize.start_x),
+                resize.other_width,
+                f32::from(window.viewport_size().width),
+            );
+            if width != resize.width {
+                resize.width = width;
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_panel_widths(&mut self, panel: SidePanel, width: f32, other_width: f32) {
+        let (sidebar, inspector) = panel.split(width, other_width);
+        // Preserve hidden panes. For visible panes, keep the resulting split so
+        // a previously constrained pane doesn't fill space opened by a drag.
+        let sidebar_changed = self.sidebar_open && self.sidebar_width != sidebar;
+        let inspector_changed = self.inspector_open && self.inspector_width != inspector;
+        self.stores.state.borrow_mut().update(|layout| {
+            if sidebar_changed {
+                self.sidebar_width = sidebar;
+                layout.sidebar_width = sidebar;
+            }
+            if inspector_changed {
+                self.inspector_width = inspector;
+                layout.inspector_width = inspector;
+            }
+        });
+    }
+
+    fn finish_panel_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(resize) = self.panel_resize.take() {
+            // Only persist the completed drag, never every mouse move or a click.
+            if let Some(width) = resize.changed_width() {
+                self.save_panel_widths(resize.panel, width, resize.other_width);
+            }
+            cx.notify();
+        }
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -873,8 +1053,6 @@ impl Workspace {
     }
 
     fn toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = self.connections.read(cx).target().is_some();
-
         let sidebar_toggle = IconButton::new(
             "toggle-sidebar",
             IconKind::PanelLeft,
@@ -919,6 +1097,31 @@ impl Workspace {
                     .min_w(px(0.0))
                     .child(self.environment_bar(theme, cx)),
             )
+            .when(
+                self.target.environment == Environment::Production,
+                |toolbar| {
+                    let unlocked = self.writes_unlocked;
+                    toolbar.child(
+                        IconButton::new(
+                            "production-lock",
+                            if unlocked {
+                                IconKind::LockOpen
+                            } else {
+                                IconKind::LockClosed
+                            },
+                            if unlocked {
+                                "Lock writes in this window"
+                            } else {
+                                "Unlock writes in this window"
+                            },
+                        )
+                        .active(unlocked)
+                        .on_click(cx.listener(
+                            move |workspace, _, _, cx| workspace.set_writes_unlocked(!unlocked, cx),
+                        )),
+                    )
+                },
+            )
             .child(
                 IconButton::new("open-palette", IconKind::MagnifyingGlass, "Open anything")
                     .shortcut(shortcut("⌘P", "Ctrl+P"))
@@ -929,42 +1132,51 @@ impl Workspace {
                         }),
                     ),
             )
-            .when(connected, |toolbar| {
-                toolbar.child(
-                    Button::new("disconnect", "Disconnect").on_click(cx.listener(
-                        |workspace, _, _, cx| {
-                            workspace
-                                .connections
-                                .update(cx, |form, cx| form.disconnect(cx));
-                        },
-                    )),
-                )
-            })
+            .child(
+                IconButton::new("open-connection", IconKind::CircleStack, "Open Connection")
+                    .shortcut(shortcut("⇧⌘K", "Ctrl+Shift+K"))
+                    .on_click(|_, _, cx| Self::open_connection(cx)),
+            )
+            .child(
+                Button::new("disconnect", "Disconnect").on_click(
+                    cx.listener(|workspace, _, window, cx| workspace.disconnect(window, cx)),
+                ),
+            )
             .child(inspector_toggle)
     }
 
-    /// design.md §7 env pill: where this window points, in full.
-    ///
-    /// Connections carry no environment yet (that comes with saved profiles), so
-    /// the bar is neutral and has no environment word rather than guessing one.
+    /// design.md §7 env pill: the environment in a word and a colour, then
+    /// where this window points, in full. Production fills the whole bar
+    /// (design.md §10), so it can't be mistaken for anything else.
     fn environment_bar(&self, theme: Theme, cx: &App) -> impl IntoElement {
-        let target = self.connections.read(cx).target();
-
-        let (dot, text, color): (_, SharedString, _) = match target {
-            None => (theme.text_subtle, "Not connected".into(), theme.text_muted),
-            Some(target) => {
-                let mut parts = vec![
-                    "PostgreSQL".to_string(),
-                    target.server(),
-                    target.database.clone(),
-                ];
-                match self.tabs.active() {
-                    Some(Tab::Table(table)) => parts.push(table.qualified()),
-                    Some(tab @ Tab::Query(_)) => parts.push(self.tab_label(tab, cx)),
-                    None => {}
-                }
-                (theme.env_local, parts.join(" : ").into(), theme.text)
-            }
+        let target = &self.target;
+        let environment = target.environment;
+        let production = environment == Environment::Production;
+        let mut parts = vec![
+            "PostgreSQL".to_string(),
+            // A saved connection goes by its name.
+            target.name.clone().unwrap_or_else(|| target.server()),
+            target.database.clone(),
+        ];
+        match self.tabs.active() {
+            Some(Tab::Table(table)) => parts.push(table.qualified()),
+            Some(tab @ Tab::Query(_)) => parts.push(self.tab_label(tab, cx)),
+            None => {}
+        }
+        let dot = if production {
+            theme.accent_text
+        } else {
+            environment_color(theme, environment)
+        };
+        let color = if production {
+            theme.accent_text
+        } else {
+            theme.text
+        };
+        let (background, border) = if production {
+            (theme.env_prod, theme.env_prod)
+        } else {
+            (theme.surface, theme.border)
         };
 
         div()
@@ -978,9 +1190,45 @@ impl Workspace {
             .gap_2()
             .rounded(px(6.0))
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+            .border_color(border)
+            .bg(background)
+            // The word first: colour is never the only signal (design.md §2).
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().size(px(6.0)).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(dot)
+                            .child(environment.word()),
+                    ),
+            )
+            // Production says whether this window can write, in words.
+            .when(production, |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(theme.accent_text)
+                        .font_family(MONO)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.accent_text)
+                        .child(if self.writes_unlocked {
+                            "WRITES UNLOCKED"
+                        } else {
+                            "READ-ONLY"
+                        }),
+                )
+            })
             .child(
                 div()
                     .min_w(px(0.0))
@@ -988,26 +1236,22 @@ impl Workspace {
                     .font_family(MONO)
                     .text_size(px(12.0))
                     .text_color(color)
-                    .child(text),
+                    .child(parts.join(" : ")),
             )
     }
 
     /// Back / forward and a breadcrumb of the object in front.
     fn navigation_bar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let target = self.connections.read(cx).target();
-
-        let crumb: Vec<(SharedString, bool)> = match (target, self.tabs.active()) {
-            (_, Some(Tab::Table(table))) => vec![
+        let crumb: Vec<(SharedString, bool)> = match self.tabs.active() {
+            Some(Tab::Table(table)) => vec![
                 (table.schema.clone().into(), false),
                 (table.name.clone().into(), true),
             ],
-            (Some(target), Some(tab @ Tab::Query(_))) => vec![
-                (target.database.clone().into(), false),
+            Some(tab @ Tab::Query(_)) => vec![
+                (self.target.database.clone().into(), false),
                 (self.tab_label(tab, cx).into(), true),
             ],
-            (None, Some(tab)) => vec![(self.tab_label(tab, cx).into(), true)],
-            (Some(target), None) => vec![(target.database.clone().into(), true)],
-            (None, None) => vec![("Not connected".into(), false)],
+            None => vec![(self.target.database.clone().into(), true)],
         };
 
         let mut breadcrumb = div()
@@ -1165,31 +1409,18 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .children(tabs)
-            .when(self.connections.read(cx).target().is_some(), |strip| {
-                strip.child(
-                    div().h_full().flex().items_center().px(px(2.0)).child(
-                        IconButton::new("new-query", IconKind::Plus, "New SQL query")
-                            .shortcut(shortcut("⌘T", "Ctrl+T"))
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.open_query(None, window, cx)
-                            })),
-                    ),
-                )
-            })
+            .child(
+                div().h_full().flex().items_center().px(px(2.0)).child(
+                    IconButton::new("new-query", IconKind::Plus, "New SQL query")
+                        .shortcut(shortcut("⌘T", "Ctrl+T"))
+                        .on_click(cx.listener(|workspace, _, window, cx| {
+                            workspace.open_query(None, window, cx)
+                        })),
+                ),
+            )
     }
 
-    fn content(&self, cx: &App) -> impl IntoElement {
-        let connected = self.connections.read(cx).target().is_some();
-
-        if !connected {
-            // Until the welcome window exists (design.md §3), connecting happens here.
-            return div()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(self.connections.clone())
-                .into_any_element();
-        }
-
+    fn content(&self) -> impl IntoElement {
         let view = match self.tabs.active() {
             Some(Tab::Table(table)) => self
                 .grids
@@ -1245,7 +1476,8 @@ impl Workspace {
         let summary = grid
             .map(|grid| grid.read(cx).summary(cx))
             .unwrap_or_default();
-        let filters = grid.map_or(0, |grid| grid.read(cx).filter_count(cx));
+        let filters = grid.map_or(0, |grid| grid.read(cx).filter_count());
+        let pager = grid.and_then(|grid| TableView::pager(grid, cx));
         let filters_label = match filters {
             0 => "Filters".to_string(),
             count => format!("Filters ({count})"),
@@ -1293,14 +1525,18 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .min_w(px(0.0))
                     .items_center()
                     .gap_2()
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .truncate()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
                             .child(summary),
                     )
+                    .children(pager)
                     .child(Button::new("grid-filters", filters_label).on_click(
                         cx.listener(|workspace, _, window, cx| workspace.show_filters(window, cx)),
                     )),
@@ -1359,11 +1595,8 @@ impl Workspace {
             SidebarTab::History => self.query_history.clone().into_any_element(),
         };
 
-        let target = self.connections.read(cx).target();
-        let (dot, label): (_, SharedString) = match target {
-            Some(target) => (theme.env_local, target.database.clone().into()),
-            None => (theme.text_subtle, "Not connected".into()),
-        };
+        let dot = environment_color(theme, self.target.environment);
+        let label = self.target.database.clone();
         let footer = div()
             .flex()
             .items_center()
@@ -1382,9 +1615,7 @@ impl Workspace {
         Sidebar::new(
             self.sidebar_tab,
             cx.listener(|workspace, tab: &SidebarTab, _, cx| {
-                workspace.sidebar_tab = *tab;
-                workspace.save_layout(cx);
-                cx.notify();
+                workspace.show_sidebar_tab(*tab, cx);
             }),
             body,
             footer,
@@ -1393,6 +1624,124 @@ impl Workspace {
 }
 
 impl Workspace {
+    fn side_panel(
+        &self,
+        panel: SidePanel,
+        (width, other_width): (f32, f32),
+        body: impl IntoElement,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = match panel {
+            SidePanel::Sidebar => "resize-sidebar",
+            SidePanel::Inspector => "resize-inspector",
+        };
+        let active = self
+            .panel_resize
+            .as_ref()
+            .is_some_and(|resize| resize.panel == panel);
+        let handle = div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(8.0))
+            .when(panel == SidePanel::Sidebar, |handle| handle.right_0())
+            .when(panel == SidePanel::Inspector, |handle| handle.left_0())
+            .cursor(CursorStyle::ResizeLeftRight)
+            .tab_index(0)
+            .border_2()
+            .border_color(rgba(0x00000000))
+            .hover(move |style| style.bg(theme.selection_muted))
+            .focus(move |style| style.border_color(theme.focus_ring))
+            .when(active, |handle| handle.bg(theme.selection_muted))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    workspace.panel_resize = Some(PanelResize {
+                        panel,
+                        start_x: event.position.x,
+                        start_width: width,
+                        other_width,
+                        width,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_key_down(
+                cx.listener(move |workspace, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() || workspace.panel_resize.is_some() {
+                        return;
+                    }
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" => -16.0,
+                        "right" => 16.0,
+                        _ => return,
+                    };
+                    let resized = panel.resize_width(
+                        width,
+                        delta,
+                        other_width,
+                        f32::from(window.viewport_size().width),
+                    );
+                    if resized != width {
+                        workspace.save_panel_widths(panel, resized, other_width);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            );
+
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .relative()
+            .child(body)
+            .child(handle)
+    }
+
+    // Capture movement and release even when the pointer leaves the divider.
+    // The canvas only registers window listeners; it doesn't paint or hit-test.
+    fn panel_resize_capture(cx: &mut Context<Self>) -> impl IntoElement {
+        let moved = cx.listener(|workspace, event: &MouseMoveEvent, window, cx| {
+            if workspace.panel_resize.is_some() {
+                if event.dragging() {
+                    workspace.move_panel_resize(event.position.x, window, cx);
+                    cx.stop_propagation();
+                } else {
+                    workspace.finish_panel_resize(cx);
+                }
+            }
+        });
+        let released = cx.listener(|workspace, event: &MouseUpEvent, window, cx| {
+            if event.button == MouseButton::Left && workspace.panel_resize.is_some() {
+                workspace.move_panel_resize(event.position.x, window, cx);
+                workspace.finish_panel_resize(cx);
+                cx.stop_propagation();
+            }
+        });
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event, phase, window, cx| {
+                    if phase.capture() {
+                        moved(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event, phase, window, cx| {
+                    if phase.capture() {
+                        released(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// The palette over the window, near the top; a click outside closes it.
     fn palette_overlay(
         &self,
@@ -1419,6 +1768,13 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let connection = self.connection.clone();
+        db::spawn(async move { connection.close().await });
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Focus that went nowhere (a click on a tab, a closed overlay, a
@@ -1435,12 +1791,9 @@ impl Render for Workspace {
             .on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev());
 
-        if let Some(gallery) = self.gallery.clone() {
-            return root.child(gallery);
-        }
-
         let theme = Theme::default();
         let has_tab = self.tabs.active().is_some();
+        let (sidebar_width, inspector_width) = self.panel_widths(window);
 
         let main = div()
             .flex_1()
@@ -1450,7 +1803,7 @@ impl Render for Workspace {
             .flex_col()
             .child(self.navigation_bar(theme, cx))
             .child(self.tab_strip(theme, cx))
-            .child(self.content(cx))
+            .child(self.content())
             .when(has_tab, |main| main.child(self.grid_footer(theme, cx)));
 
         root.flex()
@@ -1471,6 +1824,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &OpenPalette, window, cx| {
                 workspace.toggle_palette(window, cx)
             }))
+            .on_action(|_: &OpenConnection, _, cx| Self::open_connection(cx))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)
             }))
@@ -1478,18 +1832,219 @@ impl Render for Workspace {
                 workspace.tabs.close_active();
                 workspace.tabs_changed(cx);
             }))
+            .child(Self::panel_resize_capture(cx))
             .child(self.toolbar(theme, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.0))
                     .flex()
-                    .when(self.sidebar_open, |row| row.child(self.sidebar(theme, cx)))
+                    .when(self.sidebar_open, |row| {
+                        let sidebar = self.sidebar(theme, cx);
+                        row.child(self.side_panel(
+                            SidePanel::Sidebar,
+                            (sidebar_width, inspector_width),
+                            sidebar,
+                            theme,
+                            cx,
+                        ))
+                    })
                     .child(main)
-                    .when(self.inspector_open, |row| row.child(self.inspector(cx))),
+                    .when(self.inspector_open, |row| {
+                        let inspector = self.inspector(cx);
+                        row.child(self.side_panel(
+                            SidePanel::Inspector,
+                            (inspector_width, sidebar_width),
+                            inspector,
+                            theme,
+                            cx,
+                        ))
+                    }),
             )
             .when_some(self.palette.as_ref(), |root, (palette, _)| {
                 root.child(self.palette_overlay(palette.clone(), cx))
             })
+            .when(self.panel_resize.is_some(), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(CursorStyle::ResizeLeftRight),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::{
+        app::{focus_workspace, open_workspace},
+        db::{ConnectionConfig, TlsMode},
+        profiles::{Environment, Profiles},
+        secrets::MemorySecrets,
+        ui::ConnectionForm,
+    };
+
+    #[gpui::test]
+    #[ignore = "requires the disposable SCRAM PostgreSQL fixture (including the postgres database)"]
+    fn two_live_workspaces_keep_their_drafts_separate(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            let stores = WorkspaceStores {
+                state: Rc::new(RefCell::new(WorkspaceState::open(dir.path()))),
+                drafts: Rc::new(RefCell::new(Drafts::open(dir.path()))),
+                saved: cx.new(|_| SavedQueries::open(dir.path())),
+                log: cx.new(|_| QueryLog::open(dir.path())),
+            };
+            cx.set_global(stores);
+        });
+        cx.add_window(|_, cx| {
+            ConnectionForm::with_stores(Profiles::default(), Rc::new(MemorySecrets::default()), cx)
+        });
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let connect = |config| {
+            runtime
+                .block_on(Connection::connect(config, Duration::from_secs(5)))
+                .unwrap()
+        };
+        let env = |var, default: &str| std::env::var(var).unwrap_or_else(|_| default.into());
+        let mut targets = Vec::new();
+        for (database, sql) in [
+            (env("DB_NAME", "db_connect_test"), "select 'first'"),
+            ("postgres".into(), "select 'second'"),
+        ] {
+            let config = ConnectionConfig {
+                host: env("DB_HOST", "127.0.0.1"),
+                port: env("DB_PORT", "5432").parse().unwrap(),
+                database,
+                user: env("DB_USER", "db_connect"),
+                password: env("DB_PASSWORD", "db_connect"),
+                tls_mode: TlsMode::Disable,
+            };
+            let target = Target {
+                host: config.host.clone(),
+                port: config.port,
+                database: config.database.clone(),
+                user: config.user.clone(),
+                tls_mode: config.tls_mode,
+                environment: Environment::Local,
+                name: None,
+            };
+            let connection = connect(config.clone());
+            cx.update(|cx| {
+                assert!(!focus_workspace(&target, cx).unwrap());
+                open_workspace(target.clone(), connection, cx).unwrap();
+                let count = cx.windows().len();
+                assert!(focus_workspace(&target, cx).unwrap());
+                assert_eq!(cx.windows().len(), count);
+            });
+            let handle = cx.update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<Workspace>())
+                    .find(|handle| handle.read(cx).is_ok_and(|view| view.target == target))
+                    .unwrap()
+            });
+            handle
+                .update(cx, |view, window, cx| {
+                    view.open_query(Some(sql.into()), window, cx)
+                })
+                .unwrap();
+            targets.push((target, handle, sql, config));
+        }
+        assert_eq!(cx.update(|app| app.windows().len()), 3); // Welcome stayed open.
+
+        for (_, handle, _, _) in &targets {
+            handle
+                .update(cx, |view, window, cx| view.disconnect(window, cx))
+                .unwrap();
+        }
+        assert_eq!(cx.update(|app| app.windows().len()), 1);
+        let drafts = Drafts::open(dir.path());
+        let state = WorkspaceState::open(dir.path());
+        for (target, _, sql, config) in targets {
+            let server = target.server();
+            let entries = drafts.get(&server, &target.database);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].sql, sql);
+            assert_eq!(
+                state.tabs(&server, &target.database).unwrap().tabs,
+                [SavedTab::Query { number: 1 }]
+            );
+
+            let connection = connect(config);
+            cx.update(|cx| {
+                open_workspace(target.clone(), connection, cx).unwrap();
+                let handle = cx
+                    .windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<Workspace>())
+                    .find(|handle| handle.read(cx).is_ok_and(|view| view.target == target))
+                    .unwrap();
+                let query = handle.read(cx).unwrap().queries[&1].0.read(cx);
+                assert_eq!(query.text(cx), sql);
+                assert!(
+                    query.summary(cx).is_empty(),
+                    "a restored draft must not run"
+                );
+                handle
+                    .update(cx, |view, window, cx| view.disconnect(window, cx))
+                    .unwrap();
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod panel_sizing_tests {
+    use super::*;
+
+    #[test]
+    fn maximum_panel_widths_leave_reading_room_at_the_minimum_window_size() {
+        let window = 960.0;
+        let (sidebar, inspector) = fit_panels(window, Some(360.0), Some(420.0));
+        assert_eq!((sidebar, inspector), (320.0, 200.0));
+        assert_eq!(window - sidebar - inspector, MIN_CENTER_WIDTH);
+    }
+
+    #[test]
+    fn a_hidden_panel_uses_no_space_and_a_wider_window_recovers_preferred_widths() {
+        assert_eq!(fit_panels(960.0, Some(360.0), None), (360.0, 0.0));
+        assert_eq!(fit_panels(960.0, None, Some(420.0)), (0.0, 420.0));
+        assert_eq!(fit_panels(1220.0, Some(360.0), Some(420.0)), (360.0, 420.0));
+    }
+
+    #[test]
+    fn saved_widths_outside_panel_limits_are_clamped() {
+        assert_eq!(fit_panels(1400.0, Some(-1.0), Some(1000.0)), (200.0, 420.0));
+        assert_eq!(fit_panels(1400.0, Some(1000.0), Some(-1.0)), (360.0, 200.0));
+    }
+
+    #[test]
+    fn opposite_arrow_presses_restore_a_constrained_split() {
+        let window = 960.0;
+        let original = fit_panels(window, Some(360.0), Some(420.0));
+        let (sidebar, inspector) = original;
+        let panel = SidePanel::Sidebar;
+        let left = panel.resize_width(sidebar, -16.0, inspector, window);
+        let (sidebar, inspector) = panel.split(left, inspector);
+        let (sidebar, inspector) = fit_panels(window, Some(sidebar), Some(inspector));
+        assert_eq!(inspector, original.1);
+        let right = panel.resize_width(sidebar, 16.0, inspector, window);
+        assert_eq!(panel.split(right, inspector), original);
+    }
+
+    #[test]
+    fn dragging_respects_each_edge_and_the_other_panels_width() {
+        let resized = |panel: SidePanel, delta| panel.resize_width(250.0, delta, 240.0, 960.0);
+        assert_eq!(resized(SidePanel::Sidebar, 16.0), 266.0);
+        assert_eq!(resized(SidePanel::Inspector, 16.0), 234.0);
+        assert_eq!(resized(SidePanel::Sidebar, 150.0), 280.0);
+        assert_eq!(resized(SidePanel::Inspector, -150.0), 280.0);
+        assert_eq!(resized(SidePanel::Sidebar, -150.0), 200.0);
+        assert_eq!(resized(SidePanel::Inspector, 150.0), 200.0);
     }
 }

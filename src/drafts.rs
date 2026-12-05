@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{data_dir, write_atomically};
+use crate::storage::{data_dir, target_key, write_atomically};
 
 const FILE_NAME: &str = "drafts.json";
 
@@ -36,10 +36,6 @@ pub struct Drafts {
     by_target: BTreeMap<String, Vec<Draft>>,
     /// `None` keeps drafts in memory only (no data folder).
     path: Option<PathBuf>,
-}
-
-fn key(server: &str, database: &str) -> String {
-    format!("{server}/{database}")
 }
 
 impl Drafts {
@@ -65,7 +61,7 @@ impl Drafts {
     /// `server` / `database`'s drafts, in tab order.
     pub fn get(&self, server: &str, database: &str) -> &[Draft] {
         self.by_target
-            .get(&key(server, database))
+            .get(&target_key(server, database))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -77,7 +73,7 @@ impl Drafts {
             .into_iter()
             .filter(|draft| !draft.sql.trim().is_empty())
             .collect();
-        let key = key(server, database);
+        let key = target_key(server, database);
         let current = self.by_target.get(&key).map_or(&[][..], Vec::as_slice);
         if current == drafts.as_slice() {
             return;

@@ -12,7 +12,8 @@
 use std::time::Duration;
 
 use db_connect_gpui::db::{
-    Condition, ConfigError, Connection, ConnectionConfig, DbError, Operator, TableKind,
+    cancellable_read, Access, Condition, ConfigError, Connection, ConnectionConfig, DbError,
+    Operator, Sort, SortDirection, TableKind, TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
@@ -29,6 +30,7 @@ fn from_env(password: &str) -> ConnectionConfig {
             .expect("DB_PORT must be a number"),
         database: variable("DB_NAME", "db_connect_test"),
         user: variable("DB_USER", "db_connect"),
+        tls_mode: TlsMode::Disable,
         password: password.to_string(),
     }
 }
@@ -454,6 +456,8 @@ async fn runs_typed_sql_read_only() {
         .await
         .expect_err("a write must fail");
     assert!(error.message.contains("read-only"), "{error}");
+    // Reported as a write, so the app can ask before running it with writes.
+    assert!(error.writes);
 
     // Ending the transaction first doesn't help: each statement runs alone.
     let error = run(&format!(
@@ -470,12 +474,17 @@ async fn runs_typed_sql_read_only() {
     ))
     .await
     .expect_err("still read-only");
-    assert!(error.message.contains("read-only"), "{error}");
+    assert_eq!(error.statement, 1);
+    assert!(
+        error.message.contains("transaction read-write mode"),
+        "{error}"
+    );
     assert_eq!(count().await, "3");
 
     // A server error names the statement.
     let error = run("select 1; selec 2").await.expect_err("syntax error");
     assert_eq!((error.statement, error.total), (2, 2));
+    assert!(!error.writes);
     assert!(
         error.to_string().starts_with("Statement 2 of 2:"),
         "{error}"
@@ -486,6 +495,500 @@ async fn runs_typed_sql_read_only() {
         .await
         .expect("could not drop the test schema");
     connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn runs_typed_sql_with_writes_and_commits_each_statement() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_writes";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.notes (id int primary key, body text)"),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+    let run = |script: String| {
+        let pieces: Vec<String> = statements(&script)
+            .into_iter()
+            .map(|range| script[range].to_string())
+            .collect();
+        let connection = connection.clone();
+        async move {
+            let (_handle, cancellation) = cancellable_read();
+            connection
+                .run_cancellable(&pieces, 1, cancellation, Access::ReadWrite)
+                .await
+        }
+    };
+    let count = || async {
+        connection
+            .run_statements(&[format!("select count(*) from {schema}.notes")], 1)
+            .await
+            .expect("count")
+            .result
+            .unwrap()
+            .rows[0][0]
+            .clone()
+            .unwrap()
+    };
+
+    // Each statement commits; `returning` rows past the limit still commit.
+    let outcome = run(format!(
+        "insert into {schema}.notes values (1, 'a'); \
+         insert into {schema}.notes values (2, 'b'), (3, 'c') returning id"
+    ))
+    .await
+    .expect("insert");
+    assert_eq!(outcome.statements, 2);
+    assert!(outcome.result.expect("returned rows").truncated);
+    assert_eq!(count().await, "3");
+
+    // A failure stops the run: the statements before it stay committed, the
+    // failing one is rolled back, and it is not reported as a write refusal.
+    let error = run(format!(
+        "delete from {schema}.notes where id = 3; \
+         insert into {schema}.notes values (1, 'duplicate'); \
+         delete from {schema}.notes"
+    ))
+    .await
+    .expect_err("duplicate key");
+    assert_eq!(error.statement, 2);
+    assert!(!error.writes);
+    assert_eq!(count().await, "2");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
+async fn connect_fixture() -> Connection {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".into());
+    Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .expect("fixture connection")
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_page_sorts_native_values_with_nulls_last_and_composite_key_ties() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_paging";
+    let table = "Order Items";
+    let score = r#"Rank "Value""#;
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            r#"create table {schema}."Order Items" (
+                id int, bucket int, "Rank ""Value""" numeric, label text,
+                primary key (bucket, id) include (label)
+            )"#
+        ),
+        format!(
+            r#"insert into {schema}."Order Items" values
+                (6, 2, null, 'keep'), (10, 1, 2, 'keep'), (0, 1, 99, 'omit'),
+                (2, 2, 2, 'keep'), (8, 1, null, 'keep'), (4, 1, 10, 'keep'), (2, 1, 2, 'KEEP')"#
+        ),
+    ] {
+        connection
+            .execute(&sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+
+    let filters = [Condition {
+        column: "label".into(),
+        operator: Operator::StartsWith,
+        value: "keep".into(),
+    }];
+    let mut sort = Sort {
+        column: score.into(),
+        direction: SortDirection::Descending,
+    };
+    for (offset, expected, has_more) in [
+        (0, &[(4, 1), (2, 1)][..], true),
+        (2, &[(10, 1), (2, 2)][..], true),
+        (4, &[(8, 1), (6, 2)][..], false),
+        (6, &[][..], false),
+    ] {
+        let (_handle, cancellation) = cancellable_read();
+        let page = connection
+            .table_page(
+                schema,
+                table,
+                &filters,
+                Some(&sort),
+                offset,
+                2,
+                cancellation,
+            )
+            .await
+            .expect("descending filtered page");
+        assert!(page.pageable);
+        assert_eq!(page_ids(&page), expected, "offset {offset}");
+        assert_eq!(page.rows.truncated, has_more, "offset {offset}");
+    }
+
+    sort.direction = SortDirection::Ascending;
+    let (_handle, cancellation) = cancellable_read();
+    let page = connection
+        .table_page(schema, table, &filters, Some(&sort), 0, 6, cancellation)
+        .await
+        .expect("ascending filtered page");
+    assert_eq!(
+        page_ids(&page),
+        [(2, 1), (10, 1), (2, 2), (4, 1), (8, 1), (6, 2)]
+    );
+
+    let (_handle, cancellation) = cancellable_read();
+    let page = connection
+        .table_page(schema, table, &[], None, 0, 7, cancellation)
+        .await
+        .expect("default key order");
+    assert_eq!(
+        page_ids(&page),
+        [(0, 1), (2, 1), (4, 1), (8, 1), (10, 1), (2, 2), (6, 2)]
+    );
+    assert!(!page.rows.truncated);
+    let columns = connection.columns(schema, table).await.unwrap();
+    let entries = connection.catalog().await.unwrap();
+    let catalog = entries
+        .iter()
+        .find(|entry| entry.schema == schema && entry.table == table)
+        .expect("catalog table");
+    for columns in [&page.rows.columns, &columns, &catalog.columns] {
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.primary_key)
+                .collect::<Vec<_>>(),
+            [true, true, false, false],
+            "INCLUDE columns are not part of the primary key"
+        );
+    }
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+    connection.close().await;
+}
+
+fn page_ids(page: &TablePage) -> Vec<(i32, i32)> {
+    page.rows
+        .rows
+        .iter()
+        .map(|row| {
+            let id = |index: usize| row[index].as_deref().unwrap().parse().unwrap();
+            (id(0), id(1))
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_page_requires_a_key_covering_the_scan() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_page_keys";
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.no_pk (id int unique not null)"),
+        format!("insert into {schema}.no_pk values (2), (1)"),
+        format!("create view {schema}.preview as select id from {schema}.no_pk"),
+        format!("create view {schema}.unsortable as select id, to_json(id) as payload from {schema}.no_pk"),
+        format!("create table {schema}.parent (id int primary key)"),
+        format!("create table {schema}.child (primary key (id)) inherits ({schema}.parent)"),
+        format!("insert into {schema}.parent values (1), (3)"),
+        format!("insert into {schema}.child values (1), (2)"),
+        format!("create table {schema}.partitioned (id int primary key) partition by list (id)"),
+        format!(
+            "create table {schema}.part_10 partition of {schema}.partitioned for values in (10)"
+        ),
+        format!("create table {schema}.part_2 partition of {schema}.partitioned for values in (2)"),
+        format!("insert into {schema}.partitioned values (10), (2)"),
+    ] {
+        connection
+            .execute(&sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+
+    let sort = Sort {
+        column: "id".into(),
+        direction: SortDirection::Ascending,
+    };
+    for (table, expected, has_more) in [
+        ("no_pk", ["1", "2"], false),
+        ("preview", ["1", "2"], false),
+        ("parent", ["1", "1"], true),
+    ] {
+        let (_handle, cancellation) = cancellable_read();
+        let page = connection
+            .table_page(schema, table, &[], Some(&sort), 20, 2, cancellation)
+            .await
+            .expect("preview ignores the offset");
+        assert!(!page.pageable, "{table}");
+        let ids: Vec<_> = page
+            .rows
+            .rows
+            .iter()
+            .map(|row| row[0].as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{table}");
+        assert_eq!(page.rows.truncated, has_more, "{table}");
+    }
+
+    let (_handle, cancellation) = cancellable_read();
+    let unsupported = connection
+        .table_page(
+            schema,
+            "unsortable",
+            &[],
+            Some(&Sort {
+                column: "payload".into(),
+                ..sort
+            }),
+            0,
+            2,
+            cancellation,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&unsupported, DbError::UnsupportedSort(column) if column == "payload"),
+        "{unsupported}"
+    );
+
+    for (table, offset, expected) in [
+        ("child", 1, "2"),
+        ("partitioned", 1, "10"),
+        ("part_2", 0, "2"),
+    ] {
+        let (_handle, cancellation) = cancellable_read();
+        let page = connection
+            .table_page(schema, table, &[], None, offset, 1, cancellation)
+            .await
+            .expect("key covers scan");
+        assert!(page.pageable, "{table}");
+        assert_eq!(page.rows.rows, [vec![Some(expected.into())]], "{table}");
+        assert!(!page.rows.truncated, "{table}");
+    }
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+    connection.close().await;
+}
+
+async fn wait_for_sleep(observer: &Connection, tag: &str, active: bool) {
+    let query = format!(
+        "select 1 from pg_catalog.pg_stat_activity
+         where wait_event = 'PgSleep' and strpos(query, '{tag}') > 0"
+    );
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if (observer
+                .execute(&query)
+                .await
+                .expect("inspect sleeping backend")
+                != 0)
+                == active
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{tag} did not become active={active}"));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn cancels_one_read_when_both_pool_slots_are_busy_and_disconnects_the_other() {
+    let observer = connect_fixture().await;
+    let connection = connect_fixture().await;
+    let (handle, cancellation) = cancellable_read();
+    let cancelled = tokio::spawn({
+        let connection = connection.clone();
+        async move {
+            connection
+                .run_cancellable(
+                    &[
+                        "select pg_sleep(60) /* explicit cancel */".into(),
+                        "select 1/0".into(),
+                    ],
+                    1,
+                    cancellation,
+                    Access::ReadOnly,
+                )
+                .await
+        }
+    });
+    let disconnected = tokio::spawn({
+        let connection = connection.clone();
+        async move {
+            connection
+                .run_statements(&["select pg_sleep(60) /* disconnect read */".into()], 1)
+                .await
+        }
+    });
+
+    wait_for_sleep(&observer, "explicit cancel", true).await;
+    wait_for_sleep(&observer, "disconnect read", true).await;
+    handle.cancel();
+    let error = tokio::time::timeout(TIMEOUT, cancelled)
+        .await
+        .expect("cancel did not finish")
+        .expect("join cancel")
+        .expect_err("read was cancelled");
+    assert!(error.cancelled, "{error}");
+    assert_eq!(error.statement, 1);
+    wait_for_sleep(&observer, "explicit cancel", false).await;
+    assert!(
+        !disconnected.is_finished(),
+        "cancel affected a different read"
+    );
+    assert_eq!(connection.execute("select 1").await.unwrap(), 1);
+
+    tokio::time::timeout(TIMEOUT, connection.close())
+        .await
+        .expect("close did not finish");
+    let error = disconnected
+        .await
+        .expect("join disconnected read")
+        .expect_err("pool closed");
+    assert!(error.cancelled, "{error}");
+    wait_for_sleep(&observer, "disconnect read", false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn dropping_a_table_read_handle_stops_the_grid_query() {
+    let observer = connect_fixture().await;
+    observer
+        .execute("create view public.db_connect_grid_cancel as select 1 as id from pg_sleep(60)")
+        .await
+        .expect("fixture view");
+    let connection = connect_fixture().await;
+    let (handle, cancellation) = cancellable_read();
+    let pending = tokio::spawn(async move {
+        connection
+            .table_page(
+                "public",
+                "db_connect_grid_cancel",
+                &[],
+                None,
+                0,
+                1,
+                cancellation,
+            )
+            .await
+    });
+    wait_for_sleep(&observer, "db_connect_grid_cancel", true).await;
+    drop(handle);
+    let result = tokio::time::timeout(TIMEOUT, pending)
+        .await
+        .expect("grid read did not stop")
+        .unwrap();
+    assert!(matches!(result, Err(DbError::Cancelled)), "{result:?}");
+    wait_for_sleep(&observer, "db_connect_grid_cancel", false).await;
+    observer
+        .execute("drop view public.db_connect_grid_cancel")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance and takes about 30 seconds"]
+async fn times_out_a_read_and_keeps_the_connection_usable() {
+    let connection = connect_fixture().await;
+    let error = tokio::time::timeout(
+        db_connect_gpui::db::READ_TIMEOUT + TIMEOUT,
+        connection.run_statements(&["select pg_sleep(60)".into()], 1),
+    )
+    .await
+    .expect("no server timeout")
+    .expect_err("statement must time out");
+    assert!(error.message.contains("statement timeout"), "{error}");
+    assert_eq!(connection.execute("select 1").await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance with CREATEROLE privileges"]
+async fn a_restricted_role_can_read_and_cancel_but_cannot_write() {
+    let admin = connect_fixture().await;
+    for sql in [
+        "create role db_connect_read_only login password 'fixture-password'",
+        "create schema db_connect_role_test",
+        "create table db_connect_role_test.items (id int)",
+        "insert into db_connect_role_test.items values (1)",
+        "grant usage on schema db_connect_role_test to db_connect_read_only",
+        "grant select on db_connect_role_test.items to db_connect_read_only",
+    ] {
+        admin.execute(sql).await.expect("create restricted fixture");
+    }
+    let mut config = from_env("fixture-password");
+    config.user = "db_connect_read_only".into();
+    let reader = Connection::connect(config, TIMEOUT)
+        .await
+        .expect("connect as restricted role");
+    assert_eq!(
+        reader
+            .execute("select id from db_connect_role_test.items")
+            .await
+            .unwrap(),
+        1
+    );
+    // Use execute(), which doesn't start an app-enforced read-only transaction.
+    let error = reader
+        .execute("insert into db_connect_role_test.items values (2)")
+        .await
+        .expect_err("database role must reject the write");
+    assert!(error.to_string().contains("permission denied"), "{error}");
+
+    let (handle, cancellation) = cancellable_read();
+    let pending = tokio::spawn({
+        let reader = reader.clone();
+        async move {
+            reader
+                .run_cancellable(
+                    &["select pg_sleep(60) /* restricted cancel */".into()],
+                    1,
+                    cancellation,
+                    Access::ReadOnly,
+                )
+                .await
+        }
+    });
+    wait_for_sleep(&admin, "restricted cancel", true).await;
+    drop(handle); // Closing its tab also cancels the read.
+    let error = tokio::time::timeout(TIMEOUT, pending)
+        .await
+        .expect("cancel did not finish")
+        .unwrap()
+        .expect_err("read was cancelled");
+    assert!(error.cancelled, "{error}");
+    wait_for_sleep(&admin, "restricted cancel", false).await;
+    reader.close().await;
+
+    admin
+        .execute("drop schema db_connect_role_test cascade")
+        .await
+        .unwrap();
+    admin
+        .execute("drop role db_connect_read_only")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

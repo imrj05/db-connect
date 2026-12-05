@@ -21,6 +21,18 @@ pub fn data_dir() -> Option<PathBuf> {
     }
 }
 
+/// The shared on-disk key for tabs and drafts. Keep unambiguous legacy keys.
+pub(crate) fn target_key(server: &str, database: &str) -> String {
+    if !server.contains('/') && !database.contains('/') {
+        return format!("{server}/{database}");
+    }
+    // A '/' in either component made the old keys ambiguous. The new form
+    // has no slash so it can't read an old entry belonging to another target.
+    let escape = |value: &str| value.replace('%', "%25").replace('/', "%2f");
+    let server = escape(server);
+    format!("{}:{server}{}", server.len(), escape(database))
+}
+
 /// Replaces `path`'s contents with `text`: written beside it, then renamed
 /// over it, so a crash mid-write leaves the old file whole.
 pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
@@ -36,6 +48,19 @@ pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_keys_keep_regular_entries_and_separate_ambiguous_legacy_pairs() {
+        assert_eq!(
+            target_key("me@localhost:5432", "app"),
+            "me@localhost:5432/app"
+        );
+        let first = target_key("alice@localhost:5432", "x/bob@localhost:5432/y");
+        let second = target_key("alice@localhost:5432/x/bob@localhost:5432", "y");
+        assert_ne!(first, second);
+        assert!(!first.contains('/'));
+        assert!(!second.contains('/'));
+    }
 
     #[test]
     fn writes_replace_the_file_and_create_its_folder() {

@@ -1,16 +1,13 @@
 //! The schema tree shown in the sidebar.
 //!
-//! Holds a clone of the form's connection, so it can load metadata without
-//! owning the connection's lifecycle: the form closes the pool, and this view
-//! only mirrors what is reachable.
+//! Uses the workspace's connection to load metadata; the workspace closes the pool.
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{div, prelude::*, px, Context, ElementId, Entity, EventEmitter, Window};
+use gpui::{div, prelude::*, px, Context, ElementId, EventEmitter, Task, Window};
 
 use super::components::{EmptyState, ListRow};
 use super::tabs::TableRef;
-use super::ConnectionForm;
 use crate::db::{self, Connection, Table, TableKind};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
@@ -20,22 +17,17 @@ pub struct OpenTable(pub TableRef);
 
 /// A value that arrives asynchronously.
 enum Load<T> {
-    Idle,
     Loading,
     Ready(T),
     Failed(String),
 }
 
 pub struct Explorer {
-    form: Entity<ConnectionForm>,
-    connection: Option<Connection>,
+    connection: Connection,
     schemas: Load<Vec<String>>,
+    _schemas_load: Task<()>,
     expanded: HashSet<String>,
     tables: HashMap<String, Load<Vec<Table>>>,
-    /// Bumped whenever the connection attaches or detaches. A load started under
-    /// an older generation belongs to a connection that is gone, so its result
-    /// is dropped instead of overwriting the current tree.
-    generation: u64,
     /// The table in front in the tab strip, highlighted in the tree.
     selected: Option<TableRef>,
 }
@@ -43,17 +35,26 @@ pub struct Explorer {
 impl EventEmitter<OpenTable> for Explorer {}
 
 impl Explorer {
-    pub fn new(form: Entity<ConnectionForm>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&form, |explorer, _, cx| explorer.refresh(cx))
-            .detach();
+    pub fn new(connection: Connection, cx: &mut Context<Self>) -> Self {
+        let pool = connection.clone();
+        let schemas_load = cx.spawn(async move |this, cx| {
+            let result = db::run(async move { pool.schemas().await }).await;
+
+            let _ = this.update(cx, |explorer, cx| {
+                explorer.schemas = match result {
+                    Ok(schemas) => Load::Ready(schemas),
+                    Err(error) => Load::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        });
 
         Self {
-            form,
-            connection: None,
-            schemas: Load::Idle,
+            connection,
+            schemas: Load::Loading,
+            _schemas_load: schemas_load,
             expanded: HashSet::new(),
             tables: HashMap::new(),
-            generation: 0,
             selected: None,
         }
     }
@@ -66,54 +67,6 @@ impl Explorer {
         }
     }
 
-    /// Mirrors the form: attaches when it connects, clears when it disconnects.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let connection = self.form.read(cx).connection().cloned();
-
-        match (connection, self.connection.is_some()) {
-            (Some(connection), false) => {
-                self.generation += 1;
-                self.connection = Some(connection);
-                self.load_schemas(cx);
-            }
-            (None, true) => {
-                self.generation += 1;
-                self.connection = None;
-                self.schemas = Load::Idle;
-                self.expanded.clear();
-                self.tables.clear();
-                cx.notify();
-            }
-            _ => {}
-        }
-    }
-
-    fn load_schemas(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-
-        let generation = self.generation;
-        self.schemas = Load::Loading;
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let result = db::run(async move { connection.schemas().await }).await;
-
-            let _ = this.update(cx, |explorer, cx| {
-                if explorer.generation != generation {
-                    return;
-                }
-                explorer.schemas = match result {
-                    Ok(schemas) => Load::Ready(schemas),
-                    Err(error) => Load::Failed(error.to_string()),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn toggle(&mut self, schema: &str, cx: &mut Context<Self>) {
         if self.expanded.remove(schema) {
             cx.notify();
@@ -121,30 +74,25 @@ impl Explorer {
         }
 
         self.expanded.insert(schema.to_string());
-        if !matches!(self.tables.get(schema), Some(Load::Ready(_))) {
+        if !matches!(
+            self.tables.get(schema),
+            Some(Load::Ready(_) | Load::Loading)
+        ) {
             self.load_tables(schema, cx);
         }
         cx.notify();
     }
 
     fn load_tables(&mut self, schema: &str, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-
+        let connection = self.connection.clone();
         let name = schema.to_string();
         let lookup = name.clone();
-        let generation = self.generation;
         self.tables.insert(name.clone(), Load::Loading);
-        cx.notify();
 
         cx.spawn(async move |this, cx| {
             let result = db::run(async move { connection.tables(&name).await }).await;
 
             let _ = this.update(cx, move |explorer, cx| {
-                if explorer.generation != generation {
-                    return;
-                }
                 explorer.tables.insert(
                     lookup,
                     match result {
@@ -232,13 +180,6 @@ impl Render for Explorer {
         let mut column = div().flex().flex_col();
 
         match &self.schemas {
-            Load::Idle => {
-                column = column.child(
-                    EmptyState::new("Not connected")
-                        .description("Connect to browse schemas.")
-                        .on_sidebar(),
-                );
-            }
             Load::Loading => {
                 column = column.child(note("Loading schemas…", theme.sidebar_text_muted));
             }

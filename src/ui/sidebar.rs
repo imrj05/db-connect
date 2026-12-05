@@ -7,9 +7,6 @@ use gpui::{div, prelude::*, px, AnyElement, App, ElementId, FontWeight, Window};
 
 use crate::theme::Theme;
 
-/// design.md §3: the sidebar's default width.
-pub const SIDEBAR_WIDTH: f32 = 240.0;
-
 /// Which list the sidebar shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -121,9 +118,7 @@ impl RenderOnce for Sidebar {
             }));
 
         div()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
             .bg(theme.sidebar)

@@ -1,15 +1,19 @@
 //! Running SQL typed in the editor.
 //!
-//! Every statement runs alone, in its own `READ ONLY` transaction with a
-//! statement timeout, and that transaction is always rolled back. Alone
+//! Every statement runs alone, in its own transaction with a statement
+//! timeout. Read-only runs use `READ ONLY` transactions that are always rolled
+//! back; read-write runs (a window that allows writes, see
+//! [`crate::profiles::WriteGuard`]) commit each statement that succeeds. Alone
 //! matters: in one shared transaction, `commit; insert …` would end the
 //! read-only transaction and run the insert outside it. Statements are split
 //! by [`crate::sql::statements`], and each piece is first described (prepared)
 //! by the server, which refuses more than one command per prepared statement,
 //! so a piece the splitter got wrong cannot smuggle a second command through.
 //!
-//! Writes are therefore refused by the database ("cannot execute INSERT in a
-//! read-only transaction"), never by matching keywords here.
+//! In a read-only run, writes are therefore refused by the database ("cannot
+//! execute INSERT in a read-only transaction"), never by matching keywords
+//! here. [`QueryError::writes`] reports that refusal, so the caller can ask
+//! before running the statement again with writes.
 //!
 //! Rows are read with the simple query protocol, which returns every value in
 //! PostgreSQL's text form: any type shows as `psql` prints it, as in the grid.
@@ -19,7 +23,7 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use sqlx::{Column as _, Either, Executor, Row, TypeInfo, ValueRef};
 
-use super::{Column, Connection, DbError, RowSet, READ_TIMEOUT};
+use super::{Access, Column, Connection, DbError, ReadCancellation, RowSet};
 
 /// What a run produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,11 +45,15 @@ pub struct QueryError {
     pub statement: usize,
     pub total: usize,
     pub message: String,
+    pub cancelled: bool,
+    /// The server refused the statement because it writes and the run was
+    /// read-only. The statements before it ran; it and the rest did not.
+    pub writes: bool,
 }
 
 impl std::fmt::Display for QueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.total > 1 {
+        if self.total > 1 && !self.cancelled {
             write!(
                 f,
                 "Statement {} of {}: {}",
@@ -65,6 +73,30 @@ impl Connection {
         statements: &[String],
         limit: usize,
     ) -> Result<QueryOutcome, QueryError> {
+        self.run_read(statements, limit, None, Access::ReadOnly)
+            .await
+    }
+
+    /// Like [`Self::run_statements`], with a handle that can stop the whole
+    /// run, and `access` saying whether statements may write and commit.
+    pub async fn run_cancellable(
+        &self,
+        statements: &[String],
+        limit: usize,
+        cancellation: ReadCancellation,
+        access: Access,
+    ) -> Result<QueryOutcome, QueryError> {
+        self.run_read(statements, limit, Some(cancellation), access)
+            .await
+    }
+
+    async fn run_read(
+        &self,
+        statements: &[String],
+        limit: usize,
+        mut cancellation: Option<ReadCancellation>,
+        access: Access,
+    ) -> Result<QueryOutcome, QueryError> {
         let started = Instant::now();
         let mut outcome = QueryOutcome {
             result: None,
@@ -74,12 +106,18 @@ impl Connection {
         };
 
         for (index, statement) in statements.iter().enumerate() {
-            let fail = |error: DbError| QueryError {
-                statement: index + 1,
-                total: statements.len(),
-                message: describe_error(error),
-            };
-            let (result, rows_affected) = self.run_one(statement, limit).await.map_err(fail)?;
+            let (result, rows_affected) = self
+                .read_transaction(access, cancellation.as_mut(), async |tx| {
+                    read(tx, statement, limit).await
+                })
+                .await
+                .map_err(|error| QueryError {
+                    statement: index + 1,
+                    total: statements.len(),
+                    cancelled: matches!(error, DbError::Cancelled),
+                    writes: access == Access::ReadOnly && matches!(error, DbError::ReadOnly(_)),
+                    message: describe_error(error),
+                })?;
             if result.is_some() {
                 outcome.result = result;
             }
@@ -89,29 +127,6 @@ impl Connection {
 
         outcome.elapsed = started.elapsed();
         Ok(outcome)
-    }
-
-    async fn run_one(
-        &self,
-        statement: &str,
-        limit: usize,
-    ) -> Result<(Option<RowSet>, u64), DbError> {
-        let mut transaction = self.pool().begin().await.map_err(DbError::from_sqlx)?;
-        sqlx::query("set transaction read only")
-            .execute(&mut *transaction)
-            .await
-            .map_err(DbError::from_sqlx)?;
-        sqlx::query(&format!(
-            "set local statement_timeout = {}",
-            READ_TIMEOUT.as_millis()
-        ))
-        .execute(&mut *transaction)
-        .await
-        .map_err(DbError::from_sqlx)?;
-
-        let result = read(&mut transaction, statement, limit).await;
-        let _ = transaction.rollback().await;
-        result
     }
 }
 
@@ -149,7 +164,8 @@ async fn read(
                 Either::Left(done) => rows_affected = done.rows_affected(),
                 Either::Right(row) => {
                     if rows.len() == limit {
-                        // More than the limit: stop reading; the rollback ends it.
+                        // More than the limit: stop reading. The server has run
+                        // the statement whole; the rollback or commit ends it.
                         truncated = true;
                         break;
                     }
@@ -183,7 +199,7 @@ async fn read(
 /// here, since the connection is fine and the statement is what failed.
 fn describe_error(error: DbError) -> String {
     match error {
-        DbError::Failed(message) => message,
+        DbError::Failed(message) | DbError::ReadOnly(message) => message,
         other => other.to_string(),
     }
 }
@@ -197,6 +213,8 @@ mod tests {
         let error = QueryError {
             statement: 2,
             total: 3,
+            cancelled: false,
+            writes: false,
             message: "syntax error at or near \"selec\"".to_string(),
         };
         assert_eq!(
@@ -210,6 +228,8 @@ mod tests {
         let error = QueryError {
             statement: 1,
             total: 1,
+            cancelled: false,
+            writes: false,
             message: "relation \"nope\" does not exist".to_string(),
         };
         assert_eq!(error.to_string(), "relation \"nope\" does not exist");

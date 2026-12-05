@@ -129,11 +129,6 @@ impl<T: PartialEq> OpenTabs<T> {
     pub fn contains(&self, table: &T) -> bool {
         self.tabs.contains(table)
     }
-
-    pub fn clear(&mut self) {
-        self.tabs.clear();
-        self.active = None;
-    }
 }
 
 #[cfg(test)]
