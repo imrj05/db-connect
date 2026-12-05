@@ -285,7 +285,14 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   covered by a primary key. Row numbers are page-local. Filters and sorts
   return to page 1; a failed load leaves the last page visible. SQL results
   keep their original cap and non-sortable headers.
-- **Not yet:** column resize, full value on hover, horizontal cell scroll-into-view.
+- **Column resizing (2026-12-05):** a 6px handle on each header's right edge
+  (resize cursor, `selection_muted` on hover, `accent` while dragging) drags the
+  width between 40 and 1,200px; a double-click fits the column to its header and
+  sampled values, past the 320px default cap. `⌥⌘←` / `⌥⌘→` step 16px and `⌥⌘0`
+  fits, on the selected cell's column or the focused header's. A press on the
+  handle never sorts. Widths are kept by column name for the grid's life (new
+  pages, sorts, filters, reruns), not saved between launches.
+- **Not yet:** full value on hover, horizontal cell scroll-into-view, saved column widths.
 - **Editing:** cell enters edit on double-click or Enter; `Esc` reverts, `Enter`/`Tab`
   commits locally; nothing reaches the server until `Commit`.
 - **Pending changes:** with any local edit, a 32px bar sits above the grid footer:

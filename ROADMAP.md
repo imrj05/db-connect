@@ -26,14 +26,14 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
-| Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness |
+| Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness; columns resize by drag, double-click fit and keyboard, driven on macOS |
 | SQL queries | editor with completion, run current / all, one transaction per statement, history, drafts and saved queries kept on disk |
 | Production safety | read-only production with a per-window lock, staging confirmation, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
 | Query cancellation and timeout | live PostgreSQL tests cover Cancel, closing a read handle, disconnect, and the 30s timeout; UI interaction not yet inspected |
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 238 offline tests passed.
+Verification on macOS: format, all-target check, build, and 242 offline tests passed.
 The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
@@ -195,7 +195,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 237 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 241 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 19 live database tests cover authentication, committed writes, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -221,7 +221,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [ ] Verify sidebar and inspector dragging and keyboard resizing in the app.
 - [x] Build the read-only data grid with filters.
 - [x] Add server-side table sorting and paging with a stable primary-key order.
-- [ ] Add grid column resizing. Editing remains a separate feature.
+- [x] Add grid column resizing (drag, double-click to fit, keyboard). Editing remains a separate feature.
 
 ### Platform and packaging
 
@@ -251,7 +251,8 @@ checkbox above.
 - [x] Production safety (§10): opens read-only, a toolbar lock to unlock writes,
   `READ-ONLY` in the environment bar, and a confirmation for staging (2026-12-05).
 - [ ] Write-button naming for grid edits (`Commit to billing`), once editing exists.
-- [ ] Grid column resizing.
+- [x] Grid column resizing (2026-12-05).
+- [ ] Save column widths between launches.
 - [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV, `⌘Y` for the cell viewer.
 - [ ] `⌘K` to open a database (switch databases on the same server).
 - [ ] Overlays: the confirmation modal and the export sheet (§14 order of work).
@@ -353,6 +354,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-05** — Grid column resizing. Each header has a grab strip on its
+  right edge: drag it to set the width (40–1,200px), double-click it to fit the
+  column to its header and values, past the usual 320px cap. ⌥⌘← / ⌥⌘→ narrow or
+  widen the selected cell's column (or the focused header's) by 16px, and ⌥⌘0
+  fits it. Pressing the edge never sorts the column. Widths are kept by column
+  name while the tab is open, so a sort, filter, new page, or rerun keeps them;
+  they aren't saved between launches. Works for table tabs and SQL results. 2 unit
+  tests and 2 GPUI harness tests (a simulated drag that must not sort, widths
+  surviving new rows, double-press fit, keyboard steps). Driven on macOS: drag,
+  double-click fit, header sort afterwards, and ⌥⌘→ on a focused header.
 
 - **2026-12-05** — Production safety, with writes in the SQL editor. Until now every
   statement ran read-only. Now it depends on the profile's environment: local and

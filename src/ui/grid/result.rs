@@ -7,10 +7,18 @@
 //! cells. The row list scrolls vertically and only builds the rows in view.
 //! Both are restricted to their own axis, so a trackpad swipe moves one or
 //! the other, never the list down when you meant sideways.
+//!
+//! Columns resize by dragging a header's right edge (double-click fits the
+//! column to its values) or with ⌥⌘← / ⌥⌘→ (⌥⌘0 fits) on the selected cell's or
+//! focused header's column. A resized width is kept by column name while the
+//! grid lives, so sorting, filtering, paging, or running the query again keeps it.
+
+use std::collections::HashMap;
 
 use gpui::{
-    actions, div, prelude::*, px, svg, uniform_list, App, ClipboardItem, Context, ElementId,
-    EventEmitter, FocusHandle, FontWeight, KeyBinding, MouseButton, ScrollHandle, ScrollStrategy,
+    actions, canvas, div, prelude::*, px, svg, uniform_list, App, ClipboardItem, Context,
+    CursorStyle, ElementId, EventEmitter, FocusHandle, FontWeight, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, ScrollStrategy,
     SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
@@ -28,7 +36,10 @@ actions!(
         MoveRight,
         MoveToTop,
         MoveToBottom,
-        CopyCell
+        CopyCell,
+        NarrowColumn,
+        WidenColumn,
+        FitColumn
     ]
 );
 
@@ -37,6 +48,15 @@ const CONTEXT: &str = "DataGrid";
 const ROW_HEIGHT: f32 = 28.0;
 const MONO: &str = "Menlo";
 const SORT_INDICATOR_WIDTH: f32 = 14.0;
+/// The grab area at a header's right edge.
+const RESIZE_HANDLE_WIDTH: f32 = 6.0;
+
+/// A column edge being dragged.
+struct ColumnResize {
+    column: usize,
+    start_x: Pixels,
+    start_width: f32,
+}
 
 pub(super) struct SortColumn(pub String);
 
@@ -49,6 +69,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-up", MoveToTop, Some(CONTEXT)),
         KeyBinding::new("secondary-down", MoveToBottom, Some(CONTEXT)),
         KeyBinding::new("secondary-c", CopyCell, Some(CONTEXT)),
+        KeyBinding::new("alt-secondary-left", NarrowColumn, Some(CONTEXT)),
+        KeyBinding::new("alt-secondary-right", WidenColumn, Some(CONTEXT)),
+        KeyBinding::new("alt-secondary-0", FitColumn, Some(CONTEXT)),
     ]);
 }
 
@@ -75,12 +98,16 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(set: RowSet, sortable: bool) -> Self {
+    /// `resized` holds widths the person chose, by column name.
+    fn new(set: RowSet, sortable: bool, resized: &HashMap<String, f32>) -> Self {
         let widths = set
             .columns
             .iter()
             .enumerate()
             .map(|(index, column)| {
+                if let Some(&width) = resized.get(&column.name) {
+                    return width;
+                }
                 let width = model::column_width(
                     &column.name,
                     &column.type_name,
@@ -106,6 +133,21 @@ impl Grid {
         self.gutter + self.widths.iter().sum::<f32>()
     }
 
+    /// Column `index` sized to its header and sampled values.
+    fn fitted(&self, index: usize, sortable: bool) -> f32 {
+        let column = &self.set.columns[index];
+        let width = model::fitted_width(
+            &column.name,
+            &column.type_name,
+            self.set.rows.iter().map(|row| row[index].as_deref()),
+        );
+        if sortable {
+            model::resized_width(width + SORT_INDICATOR_WIDTH)
+        } else {
+            width
+        }
+    }
+
     fn shape(&self) -> (usize, usize) {
         (self.set.rows.len(), self.set.columns.len())
     }
@@ -127,6 +169,9 @@ pub struct ResultGrid {
     scroll: UniformListScrollHandle,
     /// Shown under the header when there are no rows.
     empty_text: SharedString,
+    /// Widths the person chose, by column name.
+    resized: HashMap<String, f32>,
+    column_resize: Option<ColumnResize>,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
@@ -140,12 +185,15 @@ impl ResultGrid {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             empty_text: "No rows.".into(),
+            resized: HashMap::new(),
+            column_resize: None,
         }
     }
 
     /// Shows `set`, with the selection cleared and the list at the top.
     pub fn set_rows(&mut self, set: RowSet, cx: &mut Context<Self>) {
-        self.grid = Some(Grid::new(set, self.table_header.is_some()));
+        self.grid = Some(Grid::new(set, self.table_header.is_some(), &self.resized));
+        self.column_resize = None;
         self.selected = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -253,6 +301,107 @@ impl ResultGrid {
         };
         self.scroll.scroll_to_item(cell.row, strategy);
         self.select(cell, cx);
+    }
+
+    /// Column `index`'s width, or `None` past the last column.
+    pub fn column_width(&self, index: usize) -> Option<f32> {
+        self.grid.as_ref()?.widths.get(index).copied()
+    }
+
+    /// Sets column `index` to `width` (clamped) and remembers it by name.
+    pub fn resize_column(&mut self, index: usize, width: f32, cx: &mut Context<Self>) {
+        let Some(grid) = &mut self.grid else {
+            return;
+        };
+        let (Some(current), Some(column)) =
+            (grid.widths.get_mut(index), grid.set.columns.get(index))
+        else {
+            return;
+        };
+        let width = model::resized_width(width);
+        if *current != width {
+            *current = width;
+            self.resized.insert(column.name.clone(), width);
+            cx.notify();
+        }
+    }
+
+    /// Sizes column `index` to its header and sampled values.
+    pub fn fit_column(&mut self, index: usize, cx: &mut Context<Self>) {
+        let sortable = self.table_header.is_some();
+        if let Some(width) = self
+            .grid
+            .as_ref()
+            .filter(|grid| index < grid.widths.len())
+            .map(|grid| grid.fitted(index, sortable))
+        {
+            self.resize_column(index, width, cx);
+        }
+    }
+
+    /// The column the keyboard resizes: a focused header's, else the selected cell's.
+    fn keyboard_column(&self, window: &Window) -> Option<usize> {
+        self.table_header
+            .as_ref()
+            .and_then(|header| {
+                header
+                    .columns
+                    .iter()
+                    .position(|(focus, _)| focus.is_focused(window))
+            })
+            .or(self.selected.map(|cell| cell.column))
+    }
+
+    fn step_column(&mut self, delta: f32, window: &Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.keyboard_column(window) {
+            if let Some(width) = self.column_width(index) {
+                self.resize_column(index, width + delta, cx);
+            }
+        }
+    }
+
+    // Movement and release are captured window-wide while dragging, so the
+    // drag keeps going when the pointer leaves the narrow handle.
+    fn column_resize_capture(cx: &mut Context<Self>) -> impl IntoElement {
+        let moved = cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            let Some(resize) = &view.column_resize else {
+                return;
+            };
+            if !event.dragging() {
+                view.column_resize = None;
+                cx.notify();
+                return;
+            }
+            let (column, width) = (
+                resize.column,
+                resize.start_width + f32::from(event.position.x - resize.start_x),
+            );
+            view.resize_column(column, width, cx);
+            cx.stop_propagation();
+        });
+        let released = cx.listener(|view, event: &MouseUpEvent, _, cx| {
+            if event.button == MouseButton::Left && view.column_resize.take().is_some() {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        });
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event, phase, window, cx| {
+                    if phase.capture() {
+                        moved(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event, phase, window, cx| {
+                    if phase.capture() {
+                        released(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -398,13 +547,49 @@ impl ResultGrid {
         }
     }
 
-    fn header(&self, grid: &Grid, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn header(&self, grid: &Grid, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let cells = grid.set.columns.iter().zip(&grid.widths).enumerate().map(
             |(index, (column, width))| {
+                let width = *width;
+                let dragging = self
+                    .column_resize
+                    .as_ref()
+                    .is_some_and(|resize| resize.column == index);
+                // The edge to drag. A press here starts a resize (a double
+                // press fits the column) and never reaches the header's sort.
+                let handle = div()
+                    .id(("resize-column", index))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(RESIZE_HANDLE_WIDTH))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .hover(move |style| style.bg(theme.selection_muted))
+                    .when(dragging, |handle| handle.bg(theme.accent))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if event.click_count >= 2 {
+                                view.column_resize = None;
+                                view.fit_column(index, cx);
+                            } else {
+                                view.column_resize = Some(ColumnResize {
+                                    column: index,
+                                    start_x: event.position.x,
+                                    start_width: width,
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    );
                 let cell = div()
-                    .w(px(*width))
+                    .w(px(width))
                     .h_full()
                     .flex_shrink_0()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -458,6 +643,7 @@ impl ResultGrid {
                             .text_color(theme.text_subtle)
                             .child(column.type_name.clone()),
                     );
+                let cell = cell.child(handle);
                 if let Some(header) = &self.table_header {
                     let name = column.name.clone();
                     cell.id(("table-column", index))
@@ -516,7 +702,18 @@ impl Render for ResultGrid {
             .on_action(
                 cx.listener(|view, _: &MoveToBottom, _, cx| view.step(isize::MAX / 2, 0, cx)),
             )
-            .on_action(cx.listener(|view, _: &CopyCell, _, cx| view.copy(cx)));
+            .on_action(cx.listener(|view, _: &CopyCell, _, cx| view.copy(cx)))
+            .on_action(cx.listener(|view, _: &NarrowColumn, window, cx| {
+                view.step_column(-model::RESIZE_STEP, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &WidenColumn, window, cx| {
+                view.step_column(model::RESIZE_STEP, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &FitColumn, window, cx| {
+                if let Some(index) = view.keyboard_column(window) {
+                    view.fit_column(index, cx);
+                }
+            }));
 
         let Some(grid) = &self.grid else {
             return root;
@@ -587,7 +784,17 @@ impl Render for ResultGrid {
             );
         sideways.style().restrict_scroll_to_axis = Some(true);
 
-        root.child(sideways)
+        let resizing = self.column_resize.is_some();
+        root.relative().child(sideways).when(resizing, |root| {
+            // The resize cursor everywhere while dragging, not only over
+            // the thin handle the pointer has left.
+            root.child(Self::column_resize_capture(cx)).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::ResizeLeftRight),
+            )
+        })
     }
 }
 
@@ -686,6 +893,111 @@ mod tests {
                 "right={right:?} viewport={viewport:?}"
             );
         });
+    }
+
+    #[gpui::test]
+    fn dragging_a_header_edge_resizes_the_column_without_sorting(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(900.0), px(300.0)));
+        let sorted = Rc::new(RefCell::new(Vec::new()));
+        let subscription = cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_table_rows(rows(), None, cx));
+            let sorted = sorted.clone();
+            cx.subscribe(&grid, move |_, event: &SortColumn, _| {
+                sorted.borrow_mut().push(event.0.clone());
+            })
+        });
+        cx.run_until_parked();
+
+        let (gutter, first) = cx.update(|_, cx| {
+            let view = grid.read(cx);
+            (
+                view.grid.as_ref().unwrap().gutter,
+                view.column_width(0).unwrap(),
+            )
+        });
+        // Inside the first column's right-edge handle, in the header row.
+        let edge = gpui::point(px(gutter + first - 2.0), px(ROW_HEIGHT / 2.0));
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(
+            edge - gpui::point(px(100.0), px(0.0)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_up(
+            edge - gpui::point(px(100.0), px(0.0)),
+            MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert_eq!(view.column_width(0), Some(first - 100.0));
+            assert!(view.column_resize.is_none());
+        });
+        assert!(sorted.borrow().is_empty(), "a resize must not sort");
+
+        // New rows for the same columns (a sort, filter, or page) keep the width.
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.set_table_rows(rows(), None, cx)));
+        cx.update(|_, cx| assert_eq!(grid.read(cx).column_width(0), Some(first - 100.0)));
+
+        // A double press on the edge fits the column, past the usual cap.
+        let edge = gpui::point(px(gutter + first - 100.0 - 2.0), px(ROW_HEIGHT / 2.0));
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: edge,
+            modifiers: none,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(edge, MouseButton::Left, none);
+        cx.run_until_parked();
+        let fitted =
+            model::fitted_width("first", "text", [Some("a".repeat(50).as_str())].into_iter())
+                + SORT_INDICATOR_WIDTH;
+        cx.update(|_, cx| assert_eq!(grid.read(cx).column_width(0), Some(fitted)));
+        assert!(sorted.borrow().is_empty());
+        drop(subscription);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_resizes_the_selected_cells_column(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.update(|window, cx| {
+            grid.update(cx, |grid, cx| {
+                grid.set_rows(rows(), cx);
+                grid.select(Cell { row: 0, column: 1 }, cx);
+            });
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| grid.read(cx).column_width(1).unwrap());
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(NarrowColumn), cx);
+            window.dispatch_action(Box::new(NarrowColumn), cx);
+        });
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert_eq!(
+                view.column_width(1),
+                Some(before - 2.0 * model::RESIZE_STEP)
+            );
+            assert_eq!(
+                view.column_width(0),
+                Some(before),
+                "only the selected column"
+            );
+        });
+        cx.update(|window, cx| window.dispatch_action(Box::new(FitColumn), cx));
+        let fitted = model::fitted_width(
+            "second",
+            "text",
+            [Some("b".repeat(50).as_str())].into_iter(),
+        );
+        cx.update(|_, cx| assert_eq!(grid.read(cx).column_width(1), Some(fitted)));
     }
 
     #[gpui::test]

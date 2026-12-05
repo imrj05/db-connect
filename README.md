@@ -113,6 +113,12 @@ pages. Views and tables without such a key show at most the first 1,000 rows.
 Pages reflect the current database, so edits from another session can shift
 rows between pages. SQL editor results still stop at 1,000 rows.
 
+Drag a column header's right edge to resize the column, or double-click the
+edge to fit it to its values. From the keyboard, ⌥⌘← and ⌥⌘→ narrow and widen
+the selected cell's column (or the focused header's), and ⌥⌘0 fits it. A
+resized column keeps its width through sorting, filtering, paging, and rerunning
+a query, until the tab closes.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

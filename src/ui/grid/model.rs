@@ -11,6 +11,13 @@ pub const MIN_COLUMN_WIDTH: f32 = 72.0;
 pub const MAX_COLUMN_WIDTH: f32 = 320.0;
 /// How many rows are sampled to size a column.
 pub const WIDTH_SAMPLE_ROWS: usize = 200;
+/// A column the person resized: narrower than a fitted one is fine (they
+/// asked), but never so narrow it can't be grabbed again.
+pub const MIN_RESIZED_WIDTH: f32 = 40.0;
+/// Resizing and fitting can go past [`MAX_COLUMN_WIDTH`], up to this.
+pub const MAX_RESIZED_WIDTH: f32 = 1200.0;
+/// How far one key press resizes a column.
+pub const RESIZE_STEP: f32 = 16.0;
 /// Values are cut before shaping, so one huge JSON value cannot stall a frame.
 pub const MAX_DISPLAY_CHARS: usize = 500;
 
@@ -21,18 +28,43 @@ pub fn column_width<'a>(
     type_name: &str,
     values: impl Iterator<Item = Option<&'a str>>,
 ) -> f32 {
+    content_width(name, type_name, values, MAX_COLUMN_WIDTH)
+}
+
+/// A double-click on a column's edge: wide enough for its header and widest
+/// sampled value, past the usual cap, up to [`MAX_RESIZED_WIDTH`].
+pub fn fitted_width<'a>(
+    name: &str,
+    type_name: &str,
+    values: impl Iterator<Item = Option<&'a str>>,
+) -> f32 {
+    content_width(name, type_name, values, MAX_RESIZED_WIDTH)
+}
+
+fn content_width<'a>(
+    name: &str,
+    type_name: &str,
+    values: impl Iterator<Item = Option<&'a str>>,
+    max: f32,
+) -> f32 {
+    // Counting stops where the width would pass `max` anyway.
+    let cap = ((max - CELL_PADDING) / CHAR_WIDTH).ceil() as usize;
     // Name, a gap of two, and the type in the header's smaller size (~0.85).
     let header = name.chars().count() as f32 + 2.0 + type_name.chars().count() as f32 * 0.85;
     let widest = values
         .take(WIDTH_SAMPLE_ROWS)
         .map(|value| match value {
-            // Counting stops at the cap: past it the column is at its widest.
-            Some(text) => text.chars().take(60).count() as f32,
+            Some(text) => text.chars().take(cap).count() as f32,
             None => 4.0, // "NULL"
         })
         .fold(0.0, f32::max);
 
-    (header.max(widest) * CHAR_WIDTH + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
+    (header.max(widest) * CHAR_WIDTH + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, max)
+}
+
+/// A dragged or stepped width, kept where it can still be grabbed and read.
+pub fn resized_width(width: f32) -> f32 {
+    width.clamp(MIN_RESIZED_WIDTH, MAX_RESIZED_WIDTH)
 }
 
 /// The row-number gutter: wide enough for the largest number, never narrower
@@ -135,6 +167,29 @@ mod tests {
         let long = "x".repeat(10_000);
         let width = column_width("note", "text", [Some(long.as_str())].into_iter());
         assert_eq!(width, MAX_COLUMN_WIDTH);
+    }
+
+    #[test]
+    fn fitting_goes_past_the_usual_cap_but_not_forever() {
+        let long = "x".repeat(100);
+        let fitted = fitted_width("note", "text", [Some(long.as_str())].into_iter());
+        assert_eq!(fitted, 100.0 * CHAR_WIDTH + CELL_PADDING);
+        assert!(fitted > MAX_COLUMN_WIDTH);
+        let huge = "x".repeat(MAX_DISPLAY_CHARS);
+        let fitted = fitted_width("note", "text", [Some(huge.as_str())].into_iter());
+        assert_eq!(fitted, MAX_RESIZED_WIDTH);
+        // Short values fit like the default.
+        assert_eq!(
+            fitted_width("id", "int4", [Some("1")].into_iter()),
+            column_width("id", "int4", [Some("1")].into_iter())
+        );
+    }
+
+    #[test]
+    fn resizing_keeps_a_column_grabbable() {
+        assert_eq!(resized_width(5.0), MIN_RESIZED_WIDTH);
+        assert_eq!(resized_width(150.0), 150.0);
+        assert_eq!(resized_width(5_000.0), MAX_RESIZED_WIDTH);
     }
 
     #[test]
