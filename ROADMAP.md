@@ -33,7 +33,7 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
 | CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
 
-Verification on macOS: format, all-target check, build, and 245 offline tests passed.
+Verification on macOS: format, all-target check, build, and 250 offline tests passed.
 The 15 SCRAM live tests passed again on 2026-12-05 after production safety; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
 GPUI harness test with two live workspaces. The optional Keychain round trip was
 not rerun in this pass.
@@ -195,7 +195,7 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 | Layer | Today |
 |---|---|
-| Library | 244 offline tests passed. One optional Keychain round trip is ignored. |
+| Library | 249 offline tests passed. One optional Keychain round trip is ignored. |
 | Integration | 1 offline test and 19 live database tests cover authentication, committed writes, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
@@ -253,7 +253,8 @@ checkbox above.
 - [ ] Write-button naming for grid edits (`Commit to billing`), once editing exists.
 - [x] Grid column resizing (2026-12-05).
 - [x] Save column widths between launches (table tabs, 2026-12-05).
-- [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV, `⌘Y` for the cell viewer.
+- [x] Cell viewer: `⌘Y`, double-click, or the palette (2026-12-05).
+- [ ] Grid keyboard: `Space` to select rows, `⌘⇧C` to copy as CSV.
 - [ ] `⌘K` to open a database (switch databases on the same server).
 - [ ] Overlays: the confirmation modal and the export sheet (§14 order of work).
 - [ ] Components: `SearchField`, `Select`, `Checkbox`, `SegmentedControl`,
@@ -354,6 +355,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-05** — Cell viewer. ⌘Y, a double-click, or "Show Cell Value" in the
+  palette opens a popover under the selected cell with its whole value: JSON
+  pretty-printed (keys in the server's order), long text wrapped and scrollable,
+  a heading with the column, type, and line and character counts, and Copy for
+  the full value. It follows the selection as the arrows move it; ⌘Y again or
+  Esc closes it (Esc does its usual job when no viewer is open), and new rows
+  close it. Values past 20,000 characters are cut, with a note. 3 unit tests and
+  2 GPUI harness tests; driven on macOS on a `jsonb` and a long `text` column.
 
 - **2026-12-05** — Column widths are saved between launches. When a resize
   finishes (a drag released, a key step, a fit), the table's chosen widths go into

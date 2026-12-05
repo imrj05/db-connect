@@ -306,6 +306,16 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   cell with the value pretty-printed in mono, scrollable, with **Copy**. `Esc` or
   `⌘Y` again closes it. (`⌘Y` is Quick Look's other key in Finder; `Space` already
   toggles row selection here.)
+  **Built 2026-12-05** for every cell, not only JSON and long text: `⌘Y`, a
+  double-click, or "Show Cell Value" in the palette. A 480px popover under the
+  cell (snapped inside the window), heading `column  type · JSON · 12 lines ·
+  1,234 characters`, **Copy** and a close button, then the value in 12px mono,
+  wrapping, scrolling past 320px. JSON (a `json`/`jsonb` column, or text that
+  parses as an object or array) is pretty-printed in the server's key order.
+  Values past 20,000 characters are cut with a note; Copy copies the full value.
+  NULL says so, with Copy off. It follows the selection like Quick Look, takes
+  no focus (the arrows keep moving cells), and closes on new rows. It shows
+  while its row is on screen.
 
 ## 9. Overlays
 

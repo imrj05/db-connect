@@ -18,7 +18,7 @@ use gpui::{
 use super::components::{EmptyState, IconButton};
 use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
-use super::grid::{ColumnsResized, TableView};
+use super::grid::{ColumnsResized, ResultGrid, TableView};
 use super::history::History;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Item, PaletteEvent};
@@ -865,7 +865,7 @@ impl Workspace {
                 .into_iter()
                 .map(|query| Item::saved(query.id, &query.name, &query.sql)),
         );
-        items.extend(self.available_actions().into_iter().map(Item::action));
+        items.extend(self.available_actions(cx).into_iter().map(Item::action));
 
         let tables_loading = !self.catalog_loaded;
         let palette = cx.new(|cx| CommandPalette::new(items, tables_loading, cx));
@@ -888,7 +888,7 @@ impl Workspace {
     }
 
     /// Actions that would do something now; the rest aren't offered.
-    fn available_actions(&self) -> Vec<Action> {
+    fn available_actions(&self, cx: &App) -> Vec<Action> {
         let query_tab = self.active_query().is_some();
         let table_tab = self.active_grid().is_some();
         let mut actions = vec![Action::NewQuery];
@@ -897,6 +897,11 @@ impl Workspace {
         }
         if table_tab {
             actions.push(Action::ShowFilters);
+        }
+        if self.active_results(cx).is_some_and(|results| {
+            results.read(cx).has_selection() && !results.read(cx).viewer_open()
+        }) {
+            actions.push(Action::ViewCell);
         }
         if self.tabs.active().is_some() {
             actions.push(Action::CloseTab);
@@ -951,6 +956,13 @@ impl Workspace {
             Action::ToggleSidebar => self.toggle_sidebar(cx),
             Action::ToggleInspector => self.toggle_inspector(cx),
             Action::ShowFilters => self.show_filters(window, cx),
+            Action::ViewCell => {
+                if let Some(results) = self.active_results(cx) {
+                    results.update(cx, |results, cx| results.toggle_viewer(cx));
+                    // Back on the grid, so the arrows move the viewer and Esc closes it.
+                    window.focus(results.read(cx).focus_handle());
+                }
+            }
             Action::GoBack => self.go_back(cx),
             Action::GoForward => self.go_forward(cx),
             Action::RunCurrent | Action::RunAll | Action::SaveQuery => {
@@ -1577,6 +1589,15 @@ impl Workspace {
             .and_then(Tab::as_table)
             .and_then(|table| self.grids.get(table))
             .map(|(grid, _)| grid)
+    }
+
+    /// The grid in front: a table's rows or a query's results.
+    fn active_results(&self, cx: &App) -> Option<Entity<ResultGrid>> {
+        if let Some(grid) = self.active_grid() {
+            return Some(grid.read(cx).results().clone());
+        }
+        self.active_query()
+            .map(|query| query.read(cx).results().clone())
     }
 
     fn active_query(&self) -> Option<&Entity<QueryView>> {

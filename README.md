@@ -113,6 +113,11 @@ pages. Views and tables without such a key show at most the first 1,000 rows.
 Pages reflect the current database, so edits from another session can shift
 rows between pages. SQL editor results still stop at 1,000 rows.
 
+Press ⌘Y (Ctrl+Y elsewhere) or double-click a cell to open the cell viewer: the
+whole value under the cell, JSON pretty-printed, with **Copy**. The arrow keys
+move it from cell to cell; ⌘Y again or Esc closes it. Very long values show their
+first 20,000 characters; Copy still takes all of it.
+
 Drag a column header's right edge to resize the column, or double-click the
 edge to fit it to its values. From the keyboard, ⌥⌘← and ⌥⌘→ narrow and widen
 the selected cell's column (or the focused header's), and ⌥⌘0 fits it. A

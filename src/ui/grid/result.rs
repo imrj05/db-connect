@@ -8,6 +8,10 @@
 //! Both are restricted to their own axis, so a trackpad swipe moves one or
 //! the other, never the list down when you meant sideways.
 //!
+//! ⌘Y (or double-clicking a cell) opens the cell viewer under the selected
+//! cell: the whole value, JSON pretty-printed, scrollable, with Copy. It
+//! follows the selection as the arrow keys move it; ⌘Y again or Esc closes it.
+//!
 //! Columns resize by dragging a header's right edge (double-click fits the
 //! column to its values) or with ⌥⌘← / ⌥⌘→ (⌥⌘0 fits) on the selected cell's or
 //! focused header's column. A resized width is kept by column name while the
@@ -16,16 +20,17 @@
 use std::collections::HashMap;
 
 use gpui::{
-    actions, canvas, div, prelude::*, px, svg, uniform_list, App, ClipboardItem, Context,
-    CursorStyle, ElementId, EventEmitter, FocusHandle, FontWeight, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, Window,
+    actions, anchored, canvas, deferred, div, prelude::*, px, svg, uniform_list, App,
+    ClipboardItem, Context, CursorStyle, ElementId, EventEmitter, FocusHandle, FontWeight,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
 use super::model::{self, Cell};
 use crate::db::{RowSet, Sort, SortDirection};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
+use crate::ui::components::{Button, IconButton};
 
 actions!(
     data_grid,
@@ -39,7 +44,9 @@ actions!(
         CopyCell,
         NarrowColumn,
         WidenColumn,
-        FitColumn
+        FitColumn,
+        ToggleCellViewer,
+        CloseCellViewer
     ]
 );
 
@@ -76,6 +83,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-secondary-left", NarrowColumn, Some(CONTEXT)),
         KeyBinding::new("alt-secondary-right", WidenColumn, Some(CONTEXT)),
         KeyBinding::new("alt-secondary-0", FitColumn, Some(CONTEXT)),
+        KeyBinding::new("secondary-y", ToggleCellViewer, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseCellViewer, Some(CONTEXT)),
     ]);
 }
 
@@ -176,6 +185,8 @@ pub struct ResultGrid {
     /// Widths the person chose, by column name.
     resized: HashMap<String, f32>,
     column_resize: Option<ColumnResize>,
+    /// The cell viewer shows the selected cell's value.
+    viewer_open: bool,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
@@ -192,6 +203,7 @@ impl ResultGrid {
             empty_text: "No rows.".into(),
             resized: HashMap::new(),
             column_resize: None,
+            viewer_open: false,
         }
     }
 
@@ -200,6 +212,7 @@ impl ResultGrid {
         self.grid = Some(Grid::new(set, self.table_header.is_some(), &self.resized));
         self.column_resize = None;
         self.selected = None;
+        self.viewer_open = false;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -219,6 +232,7 @@ impl ResultGrid {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.grid = None;
         self.selected = None;
+        self.viewer_open = false;
         cx.notify();
     }
 
@@ -306,6 +320,154 @@ impl ResultGrid {
         };
         self.scroll.scroll_to_item(cell.row, strategy);
         self.select(cell, cx);
+    }
+
+    /// ⌘Y: opens the viewer on the selected cell, or closes it. With no cell
+    /// selected there is nothing to show.
+    pub fn toggle_viewer(&mut self, cx: &mut Context<Self>) {
+        self.viewer_open = !self.viewer_open && self.selected.is_some();
+        cx.notify();
+    }
+
+    pub fn viewer_open(&self) -> bool {
+        self.viewer_open
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    fn close_viewer(&mut self, cx: &mut Context<Self>) -> bool {
+        std::mem::take(&mut self.viewer_open)
+            .then(|| cx.notify())
+            .is_some()
+    }
+
+    /// The popover under the viewed cell.
+    fn viewer(&self, grid: &Grid, cell: Cell, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::default();
+        let column = &grid.set.columns[cell.column];
+        let value = grid.set.rows[cell.row][cell.column].clone();
+
+        let (detail, body) = match &value {
+            Some(text) => {
+                let shown = model::viewer_text(text, &column.type_name);
+                let mut detail = model::viewer_detail(text);
+                if shown.json {
+                    detail = format!("JSON · {detail}");
+                }
+                let body = div()
+                    .font_family(MONO)
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .child(shown.text)
+                    .when(shown.truncated, |body| {
+                        body.child(
+                            div()
+                                .pt_2()
+                                .font_family(".SystemUIFont")
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(format!(
+                                    "Showing the first {} characters. Copy takes the whole value.",
+                                    model::thousands(model::VIEWER_MAX_CHARS)
+                                )),
+                        )
+                    });
+                (detail, body)
+            }
+            None => (
+                "NULL".to_string(),
+                div()
+                    .italic()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_subtle)
+                    .child("NULL — no value. Copy is off: no text means NULL everywhere."),
+            ),
+        };
+
+        let header = div()
+            .flex_shrink_0()
+            .h(px(36.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(MONO)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(column.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_subtle)
+                    .child(format!("{} · {detail}", column.type_name)),
+            )
+            .child(
+                Button::new("viewer-copy", "Copy")
+                    .disabled(value.is_none())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(text) = &value {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }
+                    })),
+            )
+            .child(
+                IconButton::new("viewer-close", IconKind::XMark, "Close")
+                    .shortcut("Esc")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.close_viewer(cx);
+                    })),
+            );
+
+        let panel = div()
+            .id("cell-viewer")
+            .w(px(480.0))
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(8.0))
+            .shadow_lg()
+            .overflow_hidden()
+            .cursor_default()
+            // The popover is its own surface: presses and scrolling here
+            // don't select cells or scroll the grid underneath.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(
+                div()
+                    .id("cell-viewer-body")
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(body),
+            );
+
+        div()
+            .absolute()
+            .top(px(ROW_HEIGHT))
+            .left_0()
+            .child(
+                deferred(anchored().snap_to_window_with_margin(px(8.0)).child(panel))
+                    .with_priority(1),
+            )
+            .into_any_element()
     }
 
     /// Column `index`'s width, or `None` past the last column.
@@ -459,6 +621,12 @@ impl ResultGrid {
             return Vec::new();
         };
         let selected = self.selected;
+        let viewer_open = self.viewer_open;
+        // Built once, for the one selected cell, if it is in this range.
+        let mut viewer = match (viewer_open, selected) {
+            (true, Some(cell)) if range.contains(&cell.row) => Some(self.viewer(grid, cell, cx)),
+            _ => None,
+        };
 
         range
             .map(|row_index| {
@@ -535,12 +703,20 @@ impl ResultGrid {
                         .when(is_selected, |cell| cell.bg(theme.accent))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
+                            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                                 window.focus(&view.focus);
                                 view.select(cell, cx);
+                                if event.click_count == 2 {
+                                    view.viewer_open = true;
+                                }
                             }),
                         )
                         .child(content)
+                        .when(is_selected && viewer_open, |element| {
+                            element
+                                .relative()
+                                .child(viewer.take().unwrap_or_else(|| div().into_any_element()))
+                        })
                 });
 
                 div()
@@ -741,6 +917,13 @@ impl Render for ResultGrid {
             }))
             .on_action(cx.listener(|view, _: &WidenColumn, window, cx| {
                 view.step_column(model::RESIZE_STEP, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleCellViewer, _, cx| view.toggle_viewer(cx)))
+            .on_action(cx.listener(|view, _: &CloseCellViewer, _, cx| {
+                // Esc means something else when there's no viewer to close.
+                if !view.close_viewer(cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|view, _: &FitColumn, window, cx| {
                 if let Some(index) = view.keyboard_column(window) {
@@ -1054,6 +1237,82 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(reported.borrow().len(), 1);
         drop(subscription);
+    }
+
+    #[gpui::test]
+    fn the_cell_viewer_opens_follows_the_selection_and_closes(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_rows(rows(), cx));
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+
+        // Nothing selected: nothing to view.
+        cx.update(|window, cx| window.dispatch_action(Box::new(ToggleCellViewer), cx));
+        cx.update(|_, cx| assert!(!grid.read(cx).viewer_open()));
+
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(MoveDown), cx);
+            window.dispatch_action(Box::new(ToggleCellViewer), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(grid.read(cx).viewer_open()));
+        // The arrows move the selection and the viewer with it.
+        cx.update(|window, cx| window.dispatch_action(Box::new(MoveRight), cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert!(view.viewer_open());
+            assert_eq!(view.selected_column(), Some(1));
+        });
+        // ⌘Y again closes it, and opens it again.
+        cx.update(|window, cx| window.dispatch_action(Box::new(ToggleCellViewer), cx));
+        cx.update(|_, cx| assert!(!grid.read(cx).viewer_open()));
+        cx.update(|window, cx| window.dispatch_action(Box::new(ToggleCellViewer), cx));
+        cx.run_until_parked();
+
+        // Esc closes it; new rows close it too.
+        cx.update(|window, cx| window.dispatch_action(Box::new(CloseCellViewer), cx));
+        cx.update(|_, cx| assert!(!grid.read(cx).viewer_open()));
+        cx.update(|window, cx| window.dispatch_action(Box::new(ToggleCellViewer), cx));
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.set_rows(rows(), cx)));
+        cx.update(|_, cx| assert!(!grid.read(cx).viewer_open()));
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_cell_opens_the_viewer_on_it(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(900.0), px(300.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_rows(rows(), cx));
+        });
+        cx.run_until_parked();
+        let (gutter, first) = cx.update(|_, cx| {
+            let view = grid.read(cx);
+            (
+                view.grid.as_ref().unwrap().gutter,
+                view.column_width(0).unwrap(),
+            )
+        });
+        // The second column of the third row.
+        let cell = gpui::point(px(gutter + first + 20.0), px(ROW_HEIGHT * 3.5));
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: cell,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(cell, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert!(view.viewer_open());
+            assert_eq!(view.selected, Some(Cell { row: 2, column: 1 }));
+        });
     }
 
     #[gpui::test]

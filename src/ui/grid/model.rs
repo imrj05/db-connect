@@ -21,6 +21,60 @@ pub const RESIZE_STEP: f32 = 16.0;
 /// Values are cut before shaping, so one huge JSON value cannot stall a frame.
 pub const MAX_DISPLAY_CHARS: usize = 500;
 
+/// The cell viewer shows at most this much of a value; Copy takes all of it.
+pub const VIEWER_MAX_CHARS: usize = 20_000;
+
+/// A value as the cell viewer shows it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ViewerText {
+    pub text: String,
+    /// The value was JSON and is shown pretty-printed.
+    pub json: bool,
+    /// Longer than [`VIEWER_MAX_CHARS`]; the rest is cut.
+    pub truncated: bool,
+}
+
+/// `value` for the cell viewer: JSON pretty-printed (a `json` / `jsonb`
+/// column, or text that is a JSON object or array), anything else as it is.
+pub fn viewer_text(value: &str, type_name: &str) -> ViewerText {
+    let trimmed = value.trim_start();
+    let looks_like_json = matches!(type_name, "json" | "jsonb")
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[');
+    let pretty = looks_like_json
+        .then(|| serde_json::from_str::<serde_json::Value>(value).ok())
+        .flatten()
+        .and_then(|parsed| serde_json::to_string_pretty(&parsed).ok());
+    let json = pretty.is_some();
+    let text = pretty.unwrap_or_else(|| value.to_string());
+    match text.char_indices().nth(VIEWER_MAX_CHARS) {
+        Some((cut, _)) => ViewerText {
+            text: text[..cut].to_string(),
+            json,
+            truncated: true,
+        },
+        None => ViewerText {
+            text,
+            json,
+            truncated: false,
+        },
+    }
+}
+
+/// The viewer's heading detail: "12 lines · 1,234 characters".
+pub fn viewer_detail(value: &str) -> String {
+    let characters = value.chars().count();
+    let lines = value.lines().count().max(1);
+    let characters = match characters {
+        1 => "1 character".to_string(),
+        count => format!("{} characters", thousands(count)),
+    };
+    match lines {
+        1 => characters,
+        count => format!("{} lines · {characters}", thousands(count)),
+    }
+}
+
 /// A column's width: room for its header (name and type) or its widest sampled
 /// value, whichever is wider, within the min and max.
 pub fn column_width<'a>(
@@ -167,6 +221,41 @@ mod tests {
         let long = "x".repeat(10_000);
         let width = column_width("note", "text", [Some(long.as_str())].into_iter());
         assert_eq!(width, MAX_COLUMN_WIDTH);
+    }
+
+    #[test]
+    fn the_viewer_pretty_prints_json() {
+        let shown = viewer_text(r#"{"b":1,"a":[1,2]}"#, "jsonb");
+        assert!(shown.json);
+        // Keys stay in the order the server sent them.
+        assert_eq!(
+            shown.text,
+            "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ]\n}"
+        );
+        // Text that is a JSON array counts too, whatever the column type.
+        assert!(viewer_text("[1, 2]", "text").json);
+        // A PostgreSQL array or broken JSON stays as it is.
+        let array = viewer_text("{1,2,3}", "_int4");
+        assert!(!array.json);
+        assert_eq!(array.text, "{1,2,3}");
+        assert!(!viewer_text("{not json", "json").json);
+        assert_eq!(viewer_text("plain\ntext", "text").text, "plain\ntext");
+    }
+
+    #[test]
+    fn the_viewer_cuts_huge_values() {
+        let huge = "é".repeat(VIEWER_MAX_CHARS + 5);
+        let shown = viewer_text(&huge, "text");
+        assert!(shown.truncated);
+        assert_eq!(shown.text.chars().count(), VIEWER_MAX_CHARS);
+        assert!(!viewer_text("short", "text").truncated);
+    }
+
+    #[test]
+    fn the_viewer_counts_lines_and_characters() {
+        assert_eq!(viewer_detail("a"), "1 character");
+        assert_eq!(viewer_detail(""), "0 characters");
+        assert_eq!(viewer_detail("ab\ncd"), "2 lines · 5 characters");
     }
 
     #[test]
