@@ -206,6 +206,28 @@ pub fn summary(rows: usize, truncated: bool, selected: Option<Cell>, marked: usi
     }
 }
 
+/// The sideways scroll (distance from the left, ≥ 0) that shows column
+/// `index` whole, moving as little as possible from `current`; `None` when no
+/// move is needed or the view has no width yet. A column wider than the view
+/// is aligned by its left edge, and the first column brings the row numbers
+/// (`gutter`) back into view too.
+pub fn revealed_offset(
+    current: f32,
+    viewport: f32,
+    gutter: f32,
+    widths: &[f32],
+    index: usize,
+) -> Option<f32> {
+    if viewport <= 0.0 || index >= widths.len() {
+        return None;
+    }
+    let before: f32 = widths[..index].iter().sum();
+    let left = if index == 0 { 0.0 } else { gutter + before };
+    let right = gutter + before + widths[index];
+    let target = current.clamp((right - viewport).min(left), left).max(0.0);
+    ((target - current).abs() > 0.5).then_some(target)
+}
+
 /// How many different values there are among `values`; NULL is one value.
 pub fn distinct_values<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> usize {
     values
@@ -250,6 +272,22 @@ pub fn delimited<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revealing_a_column_scrolls_as_little_as_possible() {
+        let widths = [100.0, 200.0, 300.0, 100.0];
+        // Gutter 40, view 350: columns end at 140, 340, 640, 740.
+        let reveal = |current, index| revealed_offset(current, 350.0, 40.0, &widths, index);
+        assert_eq!(reveal(0.0, 1), None, "already in view");
+        assert_eq!(reveal(0.0, 2), Some(290.0), "right edge to the view's");
+        assert_eq!(reveal(290.0, 3), Some(390.0));
+        assert_eq!(reveal(390.0, 1), Some(140.0), "left edge to the view's");
+        assert_eq!(reveal(390.0, 0), Some(0.0), "row numbers come back");
+        // Wider than the view: its left edge shows.
+        assert_eq!(revealed_offset(0.0, 250.0, 40.0, &widths, 2), Some(340.0));
+        assert_eq!(reveal(0.0, 9), None);
+        assert_eq!(revealed_offset(0.0, 0.0, 40.0, &widths, 2), None);
+    }
 
     #[test]
     fn distinct_values_count_null_once() {

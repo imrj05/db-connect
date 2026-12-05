@@ -187,7 +187,6 @@ impl Grid {
 struct TableHeader {
     sort: Option<Sort>,
     columns: Vec<(FocusHandle, Subscription)>,
-    scroll: ScrollHandle,
     reveal_after_update: bool,
 }
 
@@ -197,6 +196,8 @@ pub struct ResultGrid {
     selected: Option<Cell>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The sideways scroll of the header and rows together.
+    sideways: ScrollHandle,
     /// Shown under the header when there are no rows.
     empty_text: SharedString,
     /// Widths the person chose, by column name.
@@ -219,6 +220,7 @@ impl ResultGrid {
             selected: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            sideways: ScrollHandle::new(),
             empty_text: "No rows.".into(),
             resized: HashMap::new(),
             column_resize: None,
@@ -353,6 +355,8 @@ impl ResultGrid {
             ScrollStrategy::Top
         };
         self.scroll.scroll_to_item(cell.row, strategy);
+        // And sideways, so ← → never leave the selected cell off screen.
+        Self::reveal_column(grid, &self.sideways, cell.column);
         self.select(cell, cx);
     }
 
@@ -834,22 +838,24 @@ impl ResultGrid {
             .collect()
     }
 
-    fn reveal_header(grid: &Grid, header: &TableHeader, index: usize) -> bool {
-        let Some(&width) = grid.widths.get(index) else {
+    /// Scrolls sideways just enough to show column `index` whole (its left
+    /// edge, when it is wider than the view). The first column brings the
+    /// row numbers back too. True when the offset changed.
+    fn reveal_column(grid: &Grid, sideways: &ScrollHandle, index: usize) -> bool {
+        let viewport = sideways.bounds().size.width;
+        let mut offset = sideways.offset();
+        let Some(target) = model::revealed_offset(
+            -f32::from(offset.x),
+            f32::from(viewport),
+            grid.gutter,
+            &grid.widths,
+            index,
+        ) else {
             return false;
         };
-        let mut offset = header.scroll.offset();
-        let left = px(grid.gutter + grid.widths[..index].iter().sum::<f32>());
-        let width = px(width);
-        let viewport = header.scroll.bounds().size.width;
-        let target = (-offset.x).clamp((left + width - viewport).min(left), left);
-        if target != -offset.x {
-            offset.x = -target;
-            header.scroll.set_offset(offset);
-            true
-        } else {
-            false
-        }
+        offset.x = px(-target);
+        sideways.set_offset(offset);
+        true
     }
 
     fn header(&self, grid: &Grid, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1043,8 +1049,8 @@ impl Render for ResultGrid {
             for index in header.columns.len()..count {
                 let focus = cx.focus_handle().tab_stop(true);
                 let subscription = cx.on_focus(&focus, window, move |view, _, cx| {
-                    if let (Some(grid), Some(header)) = (&view.grid, &view.table_header) {
-                        if Self::reveal_header(grid, header, index) {
+                    if let Some(grid) = &view.grid {
+                        if Self::reveal_column(grid, &view.sideways, index) {
                             cx.notify();
                         }
                     }
@@ -1057,7 +1063,7 @@ impl Render for ResultGrid {
                     .iter()
                     .position(|(focus, _)| focus.is_focused(window))
                 {
-                    Self::reveal_header(grid, header, index);
+                    Self::reveal_column(grid, &self.sideways, index);
                 }
             }
         }
@@ -1088,9 +1094,7 @@ impl Render for ResultGrid {
             .id("grid-horizontal")
             .size_full()
             .overflow_x_scroll()
-            .when_some(self.table_header.as_ref(), |element, header| {
-                element.track_scroll(&header.scroll)
-            })
+            .track_scroll(&self.sideways)
             .child(
                 div()
                     .w(px(grid.width()))
@@ -1160,9 +1164,10 @@ mod tests {
         cx.update(|window, _| window.focus_next());
         cx.run_until_parked();
         cx.update(|window, cx| {
-            let header = grid.read(cx).table_header.as_ref().unwrap();
+            let view = grid.read(cx);
+            let header = view.table_header.as_ref().unwrap();
             assert!(header.columns[1].0.is_focused(window));
-            assert!(header.scroll.offset().x < px(0.0));
+            assert!(view.sideways.offset().x < px(0.0));
         });
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
@@ -1188,24 +1193,16 @@ mod tests {
             window.focus(&grid.read(cx).table_header.as_ref().unwrap().columns[1].0)
         });
         cx.run_until_parked();
-        let before = cx.update(|_, cx| {
-            grid.read(cx)
-                .table_header
-                .as_ref()
-                .unwrap()
-                .scroll
-                .offset()
-                .x
-        });
+        let before = cx.update(|_, cx| grid.read(cx).sideways.offset().x);
         cx.update(|_, cx| grid.update(cx, |view, cx| view.set_table_rows(rows(), None, cx)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             let view = grid.read(cx);
             let header = view.table_header.as_ref().unwrap();
             assert!(header.columns[1].0.is_focused(window));
-            assert!(header.scroll.offset().x < before);
-            let right = px(view.grid.as_ref().unwrap().width()) + header.scroll.offset().x;
-            let viewport = header.scroll.bounds().size.width;
+            assert!(view.sideways.offset().x < before);
+            let right = px(view.grid.as_ref().unwrap().width()) + view.sideways.offset().x;
+            let viewport = view.sideways.bounds().size.width;
             assert!(
                 right <= viewport + px(1.0),
                 "right={right:?} viewport={viewport:?}"
@@ -1393,6 +1390,48 @@ mod tests {
         cx.update(|_, cx| assert!(grid.read(cx).marked.is_empty()));
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx).as_deref(), Some("1"));
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_scroll_sideways_to_the_selected_cell(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(300.0), px(300.0)));
+        // Query results: no table header, the case that never scrolled.
+        let mut set = rows();
+        set.rows.truncate(5);
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_rows(set, cx));
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let view = grid.read(cx);
+                let grid = view.grid.as_ref().unwrap();
+                let column = view.selected_column().unwrap();
+                let left = -f32::from(view.sideways.offset().x) + 0.0;
+                let viewport = f32::from(view.sideways.bounds().size.width);
+                // In view as far as it can be: revealing it again moves nothing.
+                let revealed =
+                    model::revealed_offset(left, viewport, grid.gutter, &grid.widths, column)
+                        .is_none();
+                (left.abs(), revealed)
+            })
+        };
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(shown(cx), (0.0, true));
+        // Each column is far wider than half the view: → scrolls to it.
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        let (left, visible) = shown(cx);
+        assert!(left > 0.0 && visible, "scrolled to column 2: {left}");
+        // ← goes back to the first column and the row numbers.
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (0.0, true));
     }
 
     #[gpui::test]

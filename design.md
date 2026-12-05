@@ -278,7 +278,10 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   text form (`::text`), column width from the header and the first 200 values
   (72–320px), a key icon on primary-key columns, click to select a cell, `↑↓←→`,
   `⌘↑` / `⌘↓` for the first / last row, `⌘C` copies the value (NULL copies as
-  nothing).
+  nothing). Since 2026-12-05 the arrows also scroll sideways, as little as
+  needed, to keep the selected cell in view (a column wider than the view shows
+  its left edge; the first column brings the row numbers back), in table tabs
+  and query results alike.
 - **Row selection and copy (2026-12-05):** `Space` (or `⌘`-click) selects the
   current row and again unselects it; selected rows take the selected-row tint
   and the 2px accent bar, and the footer says "3 of 120 rows selected". `⌘⇧C`

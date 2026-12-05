@@ -140,6 +140,9 @@ booleans and JSON columns typed. In CSV, NULL is an empty field and empty text
 is `""`. XLSX sheets hold at most 1,048,575 rows; the rest are counted and
 reported. The SQL file has no `CREATE TABLE`.
 
+The arrow keys move the selected cell, and the grid scrolls sideways as well as
+up and down to keep it in view.
+
 Press ⌘Y (Ctrl+Y elsewhere) or double-click a cell to open the cell viewer: the
 whole value under the cell, JSON pretty-printed, with **Copy**. The arrow keys
 move it from cell to cell; ⌘Y again or Esc closes it. Very long values show their
