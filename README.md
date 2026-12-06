@@ -143,10 +143,18 @@ reported. The SQL file has no `CREATE TABLE`.
 The arrow keys move the selected cell, and the grid scrolls sideways as well as
 up and down to keep it in view.
 
-Press ⌘Y (Ctrl+Y elsewhere) or double-click a cell to open the cell viewer: the
-whole value under the cell, JSON pretty-printed, with **Copy**. The arrow keys
-move it from cell to cell; ⌘Y again or Esc closes it. Very long values show their
-first 20,000 characters; Copy still takes all of it.
+In a table with a primary key, press Enter or double-click a cell to edit it.
+Enter or Tab keeps the new value (Tab moves to the next column, ↑ and ↓ to the
+next row), and Esc puts the old one back. Edited cells turn amber with a mark in
+the corner, their rows get a dot, and the footer counts the changes. Edits stay
+in the app until you commit them; committing is not built yet, and sorting,
+filtering or paging drops them. Query results, views and tables without a
+primary key are read-only, and Enter there says why.
+
+Press ⌘Y (Ctrl+Y elsewhere) to open the cell viewer, or double-click a cell in
+read-only results: the whole value under the cell, JSON pretty-printed, with
+**Copy**. The arrow keys move it from cell to cell; ⌘Y again or Esc closes it.
+Very long values show their first 20,000 characters; Copy still takes all of it.
 
 Press Space (or ⌘-click a cell) to select its row; press it again to unselect.
 ⌘⇧C (Ctrl+Shift+C elsewhere, or "Copy Rows as CSV" in the command palette)

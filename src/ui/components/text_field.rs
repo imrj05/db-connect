@@ -197,6 +197,8 @@ pub struct TextField {
     placeholder: SharedString,
     focus: FocusHandle,
     masked: bool,
+    /// Drawn to fill a grid cell: no rounding, no outer focus ring.
+    inline: bool,
     /// True while the mouse button is held after pressing inside the field.
     selecting: bool,
     /// How far the text is scrolled left, so the caret stays visible in long values.
@@ -225,6 +227,7 @@ impl TextField {
             // are drawn, which for a form is top-to-bottom, left-to-right.
             focus: cx.focus_handle().tab_stop(true),
             masked: false,
+            inline: false,
             selecting: false,
             scroll_x: px(0.0),
             last_layout: None,
@@ -248,6 +251,13 @@ impl TextField {
         self
     }
 
+    /// Fills the element it is drawn in, as a grid cell's editor does: square,
+    /// always outlined in the accent, in the grid's monospace font.
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
+        self
+    }
+
     pub fn text(&self) -> &str {
         self.edit.text()
     }
@@ -255,6 +265,11 @@ impl TextField {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.edit.set_text(text);
         cx.notify();
+    }
+
+    /// Selects the whole text, so typing replaces it.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.edit(cx, EditState::select_all);
     }
 
     /// Applies an edit and redraws. Any edit or caret move closes the menu, as
@@ -983,6 +998,14 @@ impl Render for TextField {
             .text_size(px(13.0))
             .text_color(theme.text)
             .relative()
+            .when(self.inline, |field| {
+                field
+                    .h_full()
+                    .px(px(5.0))
+                    .rounded(px(0.0))
+                    .border_color(theme.accent)
+                    .font_family("Menlo")
+            })
             .child(TextElement { field: cx.entity() })
             .children(drag_handle);
 
@@ -995,6 +1018,9 @@ impl Render for TextField {
                 theme.focus_ring
             } else {
                 rgba(0x00000000)
+            })
+            .when(self.inline, |ring| {
+                ring.size_full().rounded(px(0.0)).border_0()
             })
             .child(field)
             .children(self.menu.map(|menu| self.render_menu(menu, cx)))

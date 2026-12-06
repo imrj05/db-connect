@@ -1,6 +1,7 @@
 //! The read-only data grid (design.md §8): a [`ResultGrid`] of rows, used by
 //! table tabs ([`TableView`]) and by SQL query results.
 
+mod edits;
 mod filters;
 mod model;
 mod result;

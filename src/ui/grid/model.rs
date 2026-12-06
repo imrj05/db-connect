@@ -145,7 +145,7 @@ pub fn display_text(value: &str) -> String {
 }
 
 /// A cell, by row and column index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cell {
     pub row: usize,
     pub column: usize,

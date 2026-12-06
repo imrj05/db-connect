@@ -270,9 +270,11 @@ impl TableView {
                 } else {
                     "No rows match these filters."
                 };
+                let editable = page.pageable.then(|| self.table.clone());
                 self.results.update(cx, |grid, cx| {
                     grid.set_empty_text(empty, cx);
                     grid.set_table_rows(rows, page.request.sort.clone(), cx);
+                    grid.set_editable(editable, cx);
                 });
                 self.page = Some(page);
             }

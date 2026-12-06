@@ -18,6 +18,14 @@
 //! tab-separated for a spreadsheet (a single cell when none are). Esc clears
 //! the selected rows once the cell viewer is closed.
 //!
+//! A table's grid is editable when a primary key identifies its rows: Enter
+//! or a double-click opens an editor in the selected cell, Enter or Tab keeps
+//! the new value as a pending edit (Tab moves right, the arrow keys up and
+//! down), and Esc reverts. Pending cells are tinted amber with a corner mark,
+//! and their rows get a dot in the gutter. Nothing reaches the server until a
+//! commit. Query results, views, and keyless tables stay read-only, and Enter
+//! there says why in the footer; a double-click opens the cell viewer instead.
+//!
 //! Columns resize by dragging a header's right edge (double-click fits the
 //! column to its values) or with ⌥⌘← / ⌥⌘→ (⌥⌘0 fits) on the selected cell's or
 //! focused header's column. A resized width is kept by column name while the
@@ -27,17 +35,21 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
     actions, anchored, canvas, deferred, div, prelude::*, px, svg, uniform_list, App,
-    ClipboardItem, Context, CursorStyle, ElementId, EventEmitter, FocusHandle, FontWeight,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
-    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
+    ClipboardItem, Context, CursorStyle, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    ScrollHandle, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
+use super::edits::{self, Edits};
 use super::model::{self, Cell};
 use crate::db::{RowSet, Sort, SortDirection};
 use crate::export;
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
-use crate::ui::components::{Button, IconButton};
+use crate::ui::components::{
+    Button, Cancelled, FocusNext, FocusPrevious, IconButton, Submitted, TextField,
+};
+use crate::ui::tabs::TableRef;
 
 actions!(
     data_grid,
@@ -55,7 +67,8 @@ actions!(
         ToggleCellViewer,
         CloseCellViewer,
         ToggleRowSelection,
-        CopyRowsAsCsv
+        CopyRowsAsCsv,
+        EditCell
     ]
 );
 
@@ -96,6 +109,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseCellViewer, Some(CONTEXT)),
         KeyBinding::new("space", ToggleRowSelection, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-c", CopyRowsAsCsv, Some(CONTEXT)),
+        KeyBinding::new("enter", EditCell, Some(CONTEXT)),
     ]);
 }
 
@@ -183,6 +197,13 @@ impl Grid {
     }
 }
 
+/// The editor open in one cell.
+struct CellEditor {
+    cell: Cell,
+    field: Entity<TextField>,
+    _subscriptions: Vec<Subscription>,
+}
+
 #[derive(Default)]
 struct TableHeader {
     sort: Option<Sort>,
@@ -207,6 +228,11 @@ pub struct ResultGrid {
     viewer_open: bool,
     /// Rows selected with Space or ⌘-click, for copying; in row order.
     marked: BTreeSet<usize>,
+    /// Pending edits, or why these rows can't be edited.
+    edits: Result<Edits, SharedString>,
+    editor: Option<CellEditor>,
+    /// Shown in the footer until the selection moves: why Enter did nothing.
+    notice: Option<SharedString>,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
@@ -226,6 +252,9 @@ impl ResultGrid {
             column_resize: None,
             viewer_open: false,
             marked: BTreeSet::new(),
+            edits: Err(edits::QUERY_RESULTS.into()),
+            editor: None,
+            notice: None,
         }
     }
 
@@ -236,6 +265,11 @@ impl ResultGrid {
         self.selected = None;
         self.viewer_open = false;
         self.marked.clear();
+        self.editor = None;
+        self.notice = None;
+        if let Ok(edits) = &mut self.edits {
+            edits.clear();
+        }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
@@ -257,6 +291,10 @@ impl ResultGrid {
         self.selected = None;
         self.viewer_open = false;
         self.marked.clear();
+        self.editor = None;
+        if let Ok(edits) = &mut self.edits {
+            edits.clear();
+        }
         cx.notify();
     }
 
@@ -281,12 +319,130 @@ impl ResultGrid {
 
     pub(super) fn page_summary(&self, pageable: bool) -> Option<String> {
         let grid = self.grid.as_ref()?;
-        Some(model::summary(
+        let mut summary = model::summary(
             grid.set.rows.len(),
             grid.set.truncated && !pageable,
             self.selected,
             self.marked.len(),
-        ))
+        );
+        if let Some(count) = self.pending_count().filter(|&count| count > 0) {
+            let noun = if count == 1 { "change" } else { "changes" };
+            summary.push_str(&format!(" · {} {noun}", model::thousands(count)));
+        }
+        // A table tab without a usable key already says so after the summary.
+        let said_already = !pageable
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.as_ref() == edits::NO_KEY);
+        if let Some(notice) = self.notice.as_ref().filter(|_| !said_already) {
+            summary.push_str(&format!(" · {notice}"));
+        }
+        Some(summary)
+    }
+
+    /// Lets the person edit these rows of `table`, or, with `None`, keeps
+    /// them read-only because no primary key identifies them. Call after the
+    /// rows are set; it starts with no pending edits.
+    pub(super) fn set_editable(&mut self, table: Option<TableRef>, cx: &mut Context<Self>) {
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        self.edits = match table {
+            Some(table) => Edits::new(table, &grid.set),
+            None => Err(edits::NO_KEY),
+        }
+        .map_err(SharedString::from);
+        cx.notify();
+    }
+
+    /// How many cells have pending edits; `None` when the rows are read-only.
+    pub fn pending_count(&self) -> Option<usize> {
+        self.edits.as_ref().ok().map(Edits::len)
+    }
+
+    /// The value `cell` shows: its pending edit, else the value read.
+    fn value(&self, grid: &Grid, cell: Cell) -> Option<String> {
+        match self.edits.as_ref().ok().and_then(|edits| edits.get(cell)) {
+            Some(edit) => edit.new.clone(),
+            None => grid.set.rows[cell.row][cell.column].clone(),
+        }
+    }
+
+    /// Opens the editor in `cell`, or says in the footer why it can't.
+    fn start_editing(&mut self, cell: Cell, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        if let Err(reason) = &self.edits {
+            self.notice = Some(reason.clone());
+            cx.notify();
+            return;
+        }
+        let text = self.value(grid, cell).unwrap_or_default();
+        self.viewer_open = false;
+        // The whole value starts selected: typing replaces it, ← or → keep it.
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("", cx).with_text(text).inline();
+            field.select_all_text(cx);
+            field
+        });
+        let focus = field.read(cx).focus_handle(cx);
+        let _subscriptions = vec![
+            cx.subscribe_in(&field, window, |view, _, _: &Submitted, window, cx| {
+                view.finish_editing(true, window, cx);
+            }),
+            cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
+                view.finish_editing(false, window, cx);
+            }),
+            // Clicking elsewhere keeps what was typed, as a spreadsheet does.
+            cx.on_blur(&focus, window, |view, _, cx| view.keep_edit(cx)),
+        ];
+        window.focus(&focus);
+        self.editor = Some(CellEditor {
+            cell,
+            field,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    /// Closes the editor, keeping its value as a pending edit or not, and
+    /// gives the grid its focus back.
+    fn finish_editing(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if keep {
+            self.keep_edit(cx);
+        } else if self.editor.take().is_some() {
+            cx.notify();
+        }
+        window.focus(&self.focus);
+    }
+
+    /// Closes the editor and keeps its value as a pending edit.
+    fn keep_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        let text = editor.field.read(cx).text().to_string();
+        if let (Some(grid), Ok(edits)) = (&self.grid, &mut self.edits) {
+            let read = &grid.set.rows[editor.cell.row][editor.cell.column];
+            // An untouched NULL stays NULL: the editor shows it as empty, and
+            // an empty string is a different value.
+            let untouched_null = read.is_none() && text.is_empty();
+            if untouched_null {
+                edits.set(&grid.set, editor.cell, None);
+            } else {
+                edits.set(&grid.set, editor.cell, Some(text));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keeps an open editor's value before the selection moves.
+    fn leave_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            self.finish_editing(true, window, cx);
+        }
     }
 
     /// The selected row, field by field, for the inspector.
@@ -301,7 +457,6 @@ impl ResultGrid {
         } else {
             vec![cell.row]
         };
-        let first = &grid.set.rows[rows[0]];
         Some(RowDetails {
             row: cell.row,
             selected_column: cell.column,
@@ -311,14 +466,18 @@ impl ResultGrid {
                 .columns
                 .iter()
                 .enumerate()
-                .map(|(index, column)| Field {
-                    name: column.name.clone(),
-                    type_name: column.type_name.clone(),
-                    primary_key: column.primary_key,
-                    value: first[index].clone(),
-                    distinct: model::distinct_values(
-                        rows.iter().map(|&row| grid.set.rows[row][index].as_deref()),
-                    ),
+                .map(|(index, column)| {
+                    let values: Vec<Option<String>> = rows
+                        .iter()
+                        .map(|&row| self.value(grid, Cell { row, column: index }))
+                        .collect();
+                    Field {
+                        name: column.name.clone(),
+                        type_name: column.type_name.clone(),
+                        primary_key: column.primary_key,
+                        value: values[0].clone(),
+                        distinct: model::distinct_values(values.iter().map(Option::as_deref)),
+                    }
                 })
                 .collect(),
         })
@@ -337,6 +496,7 @@ impl ResultGrid {
 
     fn select(&mut self, cell: Cell, cx: &mut Context<Self>) {
         self.selected = Some(cell);
+        self.notice = None;
         cx.notify();
     }
 
@@ -390,7 +550,7 @@ impl ResultGrid {
     fn viewer(&self, grid: &Grid, cell: Cell, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::default();
         let column = &grid.set.columns[cell.column];
-        let value = grid.set.rows[cell.row][cell.column].clone();
+        let value = self.value(grid, cell);
 
         let (detail, body) = match &value {
             Some(text) => {
@@ -670,9 +830,17 @@ impl ResultGrid {
             self.marked.iter().copied().collect()
         };
         let columns: Vec<&str> = grid.set.columns.iter().map(|c| c.name.as_str()).collect();
+        let values: Vec<Vec<Option<String>>> = rows
+            .iter()
+            .map(|&row| {
+                (0..columns.len())
+                    .map(|column| self.value(grid, Cell { row, column }))
+                    .collect()
+            })
+            .collect();
         Some(model::delimited(
             &columns,
-            rows.iter().map(|&row| grid.set.rows[row].as_slice()),
+            values.iter().map(Vec::as_slice),
             delimiter,
             header,
         ))
@@ -696,9 +864,7 @@ impl ResultGrid {
             return;
         };
         // NULL copies as nothing: there is no text that means NULL everywhere.
-        let value = grid.set.rows[cell.row][cell.column]
-            .clone()
-            .unwrap_or_default();
+        let value = self.value(grid, cell).unwrap_or_default();
         cx.write_to_clipboard(ClipboardItem::new_string(value));
     }
 
@@ -723,10 +889,18 @@ impl ResultGrid {
             _ => None,
         };
 
+        let edits = self.edits.as_ref().ok();
+        let mut editor = self
+            .editor
+            .as_ref()
+            .filter(|editor| range.contains(&editor.cell.row))
+            .map(|editor| (editor.cell, editor.field.clone()));
+
         range
             .map(|row_index| {
                 let row_selected = selected.is_some_and(|cell| cell.row == row_index);
                 let row_marked = self.marked.contains(&row_index);
+                let row_changed = edits.is_some_and(|edits| edits.row_changed(row_index));
                 let values = &grid.set.rows[row_index];
 
                 let gutter = div()
@@ -743,6 +917,18 @@ impl ResultGrid {
                     .border_r_1()
                     .border_color(theme.border_subtle)
                     .child(model::thousands(row_index + 1))
+                    // A row with pending edits: an amber dot before its number.
+                    .when(row_changed, |gutter| {
+                        gutter.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(ROW_HEIGHT / 2.0 - 3.0))
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(theme.env_staging),
+                        )
+                    })
                     // design.md §8: the selected row's 2px accent bar.
                     .when(row_selected || row_marked, |gutter| {
                         gutter.child(
@@ -762,6 +948,41 @@ impl ResultGrid {
                         column: column_index,
                     };
                     let is_selected = selected == Some(cell);
+                    let pending = edits.and_then(|edits| edits.get(cell));
+                    let value = match pending {
+                        Some(edit) => &edit.new,
+                        None => value,
+                    };
+                    let field = match &editor {
+                        Some((at, _)) if *at == cell => editor.take().map(|(_, field)| field),
+                        _ => None,
+                    };
+                    if let Some(field) = field {
+                        return div()
+                            .id(ElementId::Name(
+                                format!("cell-{row_index}-{column_index}").into(),
+                            ))
+                            .w(px(grid.widths[column_index]))
+                            .h_full()
+                            .flex_shrink_0()
+                            // Presses inside the editor place its caret; they
+                            // don't reach the cell, which would take focus back.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            // Tab keeps the value and moves right, Shift-Tab left,
+                            // instead of leaving the grid.
+                            .capture_action(cx.listener(|view, _: &FocusNext, window, cx| {
+                                cx.stop_propagation();
+                                view.leave_editor(window, cx);
+                                view.step(0, 1, cx);
+                            }))
+                            .capture_action(cx.listener(|view, _: &FocusPrevious, window, cx| {
+                                cx.stop_propagation();
+                                view.leave_editor(window, cx);
+                                view.step(0, -1, cx);
+                            }))
+                            .child(field)
+                            .into_any_element();
+                    }
 
                     let content = match value {
                         Some(text) => div()
@@ -796,6 +1017,27 @@ impl ResultGrid {
                         .overflow_hidden()
                         .border_r_1()
                         .border_color(theme.border_subtle)
+                        .relative()
+                        // design.md §8: a pending edit is amber with a 1px
+                        // ring and a corner mark, so it reads without colour.
+                        .when(pending.is_some(), |cell| {
+                            cell.bg(theme.cell_dirty_bg)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .border_1()
+                                        .border_color(theme.env_staging),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.0))
+                                        .right(px(2.0))
+                                        .size(px(5.0))
+                                        .bg(theme.env_staging),
+                                )
+                        })
                         .when(is_selected, |cell| cell.bg(theme.accent))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -805,16 +1047,25 @@ impl ResultGrid {
                                 if event.modifiers.secondary() {
                                     view.toggle_row(cell.row, cx);
                                 } else if event.click_count == 2 {
-                                    view.viewer_open = true;
+                                    // An editable grid edits; a read-only one
+                                    // still shows the whole value.
+                                    if view.edits.is_ok() {
+                                        // Or the grid's own focus-on-click,
+                                        // which runs after this, takes the
+                                        // focus back from the editor.
+                                        window.prevent_default();
+                                        view.start_editing(cell, window, cx);
+                                    } else {
+                                        view.viewer_open = true;
+                                    }
                                 }
                             }),
                         )
                         .child(content)
                         .when(is_selected && viewer_open, |element| {
-                            element
-                                .relative()
-                                .child(viewer.take().unwrap_or_else(|| div().into_any_element()))
+                            element.child(viewer.take().unwrap_or_else(|| div().into_any_element()))
                         })
+                        .into_any_element()
                 });
 
                 div()
@@ -1003,10 +1254,22 @@ impl Render for ResultGrid {
             .bg(theme.surface)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|view, _: &MoveUp, _, cx| view.step(-1, 0, cx)))
-            .on_action(cx.listener(|view, _: &MoveDown, _, cx| view.step(1, 0, cx)))
-            .on_action(cx.listener(|view, _: &MoveLeft, _, cx| view.step(0, -1, cx)))
-            .on_action(cx.listener(|view, _: &MoveRight, _, cx| view.step(0, 1, cx)))
+            .on_action(cx.listener(|view, _: &MoveUp, window, cx| {
+                view.leave_editor(window, cx);
+                view.step(-1, 0, cx)
+            }))
+            .on_action(cx.listener(|view, _: &MoveDown, window, cx| {
+                view.leave_editor(window, cx);
+                view.step(1, 0, cx)
+            }))
+            .on_action(cx.listener(|view, _: &MoveLeft, window, cx| {
+                view.leave_editor(window, cx);
+                view.step(0, -1, cx)
+            }))
+            .on_action(cx.listener(|view, _: &MoveRight, window, cx| {
+                view.leave_editor(window, cx);
+                view.step(0, 1, cx)
+            }))
             .on_action(
                 cx.listener(|view, _: &MoveToTop, _, cx| view.step(-(isize::MAX / 2), 0, cx)),
             )
@@ -1028,11 +1291,21 @@ impl Render for ResultGrid {
                 }
             }))
             .on_action(cx.listener(|view, _: &ToggleRowSelection, _, cx| {
+                // While editing, Space is a character for the editor.
+                if view.editor.is_some() {
+                    cx.propagate();
+                    return;
+                }
                 if let Some(cell) = view.selected {
                     view.toggle_row(cell.row, cx);
                 }
             }))
             .on_action(cx.listener(|view, _: &CopyRowsAsCsv, _, cx| view.copy_rows_as_csv(cx)))
+            .on_action(cx.listener(|view, _: &EditCell, window, cx| {
+                if let Some(cell) = view.selected {
+                    view.start_editing(cell, window, cx);
+                }
+            }))
             .on_action(cx.listener(|view, _: &FitColumn, window, cx| {
                 if let Some(index) = view.keyboard_column(window) {
                     view.fit_column(index, cx);
@@ -1605,5 +1878,261 @@ mod tests {
             assert!(window.focused(cx).is_none());
             assert_eq!(grid.read(cx).summary().as_deref(), Some("First 1,000 rows"));
         });
+    }
+
+    /// Three rows of `customers`: `id` (the key), `name`, `note`.
+    fn customers() -> RowSet {
+        let column = |name: &str, primary_key| Column {
+            name: name.into(),
+            type_name: "text".into(),
+            sql_type: "text".into(),
+            primary_key,
+        };
+        RowSet {
+            columns: vec![
+                column("id", true),
+                column("name", false),
+                column("note", false),
+            ],
+            rows: vec![
+                vec![Some("1".into()), Some("Ada".into()), None],
+                vec![Some("2".into()), Some("Grace".into()), Some("vip".into())],
+                vec![Some("3".into()), Some("Edsger".into()), None],
+            ],
+            truncated: false,
+        }
+    }
+
+    fn editable_grid(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ResultGrid>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| {
+                grid.set_table_rows(customers(), None, cx);
+                grid.set_editable(Some(TableRef::new("public", "customers")), cx);
+            });
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        (grid, cx)
+    }
+
+    fn shown(
+        grid: &Entity<ResultGrid>,
+        cx: &mut gpui::VisualTestContext,
+        cell: Cell,
+    ) -> Option<String> {
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            view.value(view.grid.as_ref().unwrap(), cell)
+        })
+    }
+
+    #[gpui::test]
+    fn enter_edits_a_cell_and_keeps_the_value_as_a_pending_edit(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        let name = Cell { row: 0, column: 1 };
+
+        cx.simulate_keystrokes("down right enter");
+        cx.update(|_, cx| assert!(grid.read(cx).editor.is_some()));
+        // The editor starts with the value selected, so typing replaces it.
+        cx.simulate_input("Hopper");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert!(view.focus.is_focused(window), "the grid has focus back");
+            assert_eq!(view.pending_count(), Some(1));
+            let edit = view.edits.as_ref().unwrap().get(name).unwrap();
+            assert_eq!(edit.old.as_deref(), Some("Ada"));
+            assert_eq!(edit.key, vec![("id".to_string(), Some("1".to_string()))]);
+            assert_eq!(view.summary().as_deref(), Some("Row 1 of 3 · 1 change"));
+            // The inspector shows the pending value.
+            assert_eq!(
+                view.details().unwrap().fields[1].value.as_deref(),
+                Some("Hopper")
+            );
+        });
+        assert_eq!(shown(&grid, cx, name).as_deref(), Some("Hopper"));
+
+        // Editing it back to what was read drops the edit.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("Ada");
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert_eq!(grid.read(cx).pending_count(), Some(0)));
+    }
+
+    #[gpui::test]
+    fn escape_reverts_the_cell_being_edited(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_input("typo");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert!(view.focus.is_focused(window));
+            assert_eq!(view.pending_count(), Some(0));
+        });
+        assert_eq!(
+            shown(&grid, cx, Cell { row: 0, column: 1 }).as_deref(),
+            Some("Ada")
+        );
+    }
+
+    #[gpui::test]
+    fn tab_and_the_arrows_keep_the_edit_and_move(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_input("Hopper");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert_eq!(view.selected, Some(Cell { row: 0, column: 2 }));
+            assert_eq!(view.pending_count(), Some(1));
+        });
+        // Down keeps the note and moves to the next row.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("new");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert_eq!(view.selected, Some(Cell { row: 1, column: 2 }));
+            assert_eq!(view.pending_count(), Some(2));
+            assert!(view.edits.as_ref().unwrap().row_changed(0));
+            assert!(!view.edits.as_ref().unwrap().row_changed(1));
+        });
+    }
+
+    #[gpui::test]
+    fn an_untouched_null_stays_null_and_space_types_in_the_editor(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        let note = Cell { row: 0, column: 2 };
+        cx.simulate_keystrokes("down right right enter enter");
+        cx.update(|_, cx| assert_eq!(grid.read(cx).pending_count(), Some(0)));
+        assert_eq!(shown(&grid, cx, note), None);
+
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("space");
+        cx.simulate_input("b");
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert!(grid.read(cx).marked.is_empty(), "space selected no row"));
+        assert_eq!(shown(&grid, cx, note).as_deref(), Some("a b"));
+    }
+
+    #[gpui::test]
+    fn read_only_rows_refuse_editing_with_a_reason(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            let mut set = customers();
+            set.columns[0].primary_key = false;
+            grid.update(cx, |grid, cx| grid.set_rows(set, cx));
+            window.focus(grid.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+
+        // Query results.
+        cx.simulate_keystrokes("down enter");
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert_eq!(view.pending_count(), None);
+            assert_eq!(
+                view.summary().as_deref(),
+                Some("Row 1 of 3 · Read-only: query results can't be edited")
+            );
+        });
+        // The notice goes once the selection moves.
+        cx.simulate_keystrokes("down");
+        cx.update(|_, cx| assert_eq!(grid.read(cx).summary().as_deref(), Some("Row 2 of 3")));
+
+        // A table without a primary key.
+        cx.update(|_, cx| {
+            grid.update(cx, |grid, cx| {
+                grid.set_editable(Some(TableRef::new("public", "log")), cx)
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert_eq!(
+                view.page_summary(true).as_deref(),
+                Some("Row 2 of 3 · Read-only: no primary key identifies its rows")
+            );
+            // A keyless table tab already says so; the notice doesn't repeat it.
+            assert_eq!(view.page_summary(false).as_deref(), Some("Row 2 of 3"));
+        });
+    }
+
+    #[gpui::test]
+    fn new_rows_drop_the_editor_and_the_pending_edits(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_input("Hopper");
+        cx.simulate_keystrokes("enter enter");
+        cx.update(|_, cx| {
+            grid.update(cx, |grid, cx| grid.set_table_rows(customers(), None, cx));
+            let view = grid.read(cx);
+            assert!(view.editor.is_none());
+            assert_eq!(view.pending_count(), Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn double_clicking_an_editable_cell_edits_it_and_keeps_the_focus(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        cx.simulate_resize(size(px(900.0), px(300.0)));
+        cx.run_until_parked();
+        let (gutter, first) = cx.update(|_, cx| {
+            let view = grid.read(cx);
+            (
+                view.grid.as_ref().unwrap().gutter,
+                view.column_width(0).unwrap(),
+            )
+        });
+        // `name` in the second row.
+        let cell = gpui::point(px(gutter + first + 20.0), px(ROW_HEIGHT * 2.5));
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: cell,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(cell, MouseButton::Left, gpui::Modifiers::default());
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = grid.read(cx);
+            assert!(!view.viewer_open(), "an editable grid edits instead");
+            let editor = view.editor.as_ref().expect("editor open");
+            assert_eq!(editor.cell, Cell { row: 1, column: 1 });
+            assert!(editor.field.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_input("Hopper");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            shown(&grid, cx, Cell { row: 1, column: 1 }).as_deref(),
+            Some("Hopper")
+        );
     }
 }

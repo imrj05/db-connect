@@ -266,6 +266,8 @@ checkbox above.
 - [x] Inspector for more than one selected row (2026-12-05).
 - [x] Horizontal arrow-key scrolling in the grid (2026-12-05).
 - [ ] Paging for SQL editor results (capped at 1,000 rows today).
+- [x] Edit a cell in the grid, kept as a pending edit (S-001, 2026-12-06).
+- [ ] Commit or discard pending edits with ⌘S (S-002).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -298,6 +300,10 @@ checkbox above.
 | Visual fidelity to the existing app | open | principles carried over; exact look undecided |
 
 ## Known gaps and risks
+
+- **Pending edits are dropped when the rows change.** Sorting, filtering,
+  paging, or reloading a table tab replaces its rows and clears unsaved edits
+  without asking. S-002 (commit and discard) adds the guard.
 
 - **Persistence is shared within one process.** Concurrent app processes must
   use different data folders. Ambiguous legacy keys for targets containing a
@@ -361,6 +367,22 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Edit a cell (S-001 in [docs/STORIES.md](docs/STORIES.md)). In a
+  table whose primary key identifies its rows, Enter or a double-click opens an
+  editor in the selected cell with the value selected. Enter or Tab keeps the new
+  value as a pending edit (Tab moves right, ↑ and ↓ keep it and move), a click
+  elsewhere keeps it too, and Esc reverts. A pending cell is amber with a 1px
+  ring and a corner mark, its row has a dot in the gutter, the inspector and the
+  copies show the new value, and the footer counts "N changes". Each edit records
+  the table, the row's key as read, the column, and the old and new values;
+  editing back to the read value drops it, and an untouched NULL stays NULL.
+  Nothing reaches the server: commit is S-002. Query results, views and keyless
+  tables stay read-only, and Enter there says why in the footer; a double-click
+  there still opens the cell viewer. New: `grid/edits.rs` and an inline mode for
+  `TextField`. 7 unit tests and 6 GPUI tests (one proved to fail without the
+  double-click focus fix); driven on macOS against the scratch server, which still
+  holds the original value.
 
 - **2026-12-05** — Arrow keys scroll the grid sideways. ← and → (and every
   other move) now scroll the header and rows together, as little as needed, to
