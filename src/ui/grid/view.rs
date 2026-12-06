@@ -463,6 +463,20 @@ impl TableView {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_test_page(&mut self, rows: RowSet, cx: &mut Context<Self>) {
+        let request = Rc::new(PageRequest::default());
+        self.state = State::Loading(request.clone());
+        self.finish_load(
+            request,
+            Ok(TablePage {
+                rows,
+                pageable: true,
+            }),
+            cx,
+        );
+    }
+
     /// Reads the rows the first time the tab is shown.
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, State::Waiting) {

@@ -2,7 +2,7 @@
 
 use sqlx::{postgres::PgRow, query_scalar, Row};
 
-use super::{Connection, DbError};
+use super::{Access, Connection, DbError};
 
 /// A table or view inside a schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +99,163 @@ impl Connection {
     }
 }
 
+/// A visible column and its definitions for the Structure view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructureColumn {
+    pub name: String,
+    /// PostgreSQL's SQL type name, including any length or precision.
+    pub type_name: String,
+    pub nullable: bool,
+    /// The column default, not a generated column's expression.
+    pub default: Option<String>,
+    /// The one-based position in the declared primary key, if any.
+    pub key_position: Option<i32>,
+    /// The schema, relation and target column for each foreign key mapping.
+    pub foreign_keys: Vec<String>,
+    pub checks: Vec<String>,
+    pub comment: Option<String>,
+}
+
+/// An index on a table, as the Index view lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableIndex {
+    pub name: String,
+    /// The access method: btree, hash, gin, and so on.
+    pub algorithm: String,
+    pub unique: bool,
+    /// Key columns and expressions, in index order.
+    pub columns: Vec<String>,
+    /// The partial index's predicate, if it has one.
+    pub condition: Option<String>,
+    /// Columns stored in the index but not searched.
+    pub include: Vec<String>,
+    pub storage_parameters: Option<String>,
+    pub comment: Option<String>,
+}
+
 impl Connection {
+    /// Lists `table`'s visible columns and their definitions in declaration order.
+    pub async fn table_structure(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<StructureColumn>, DbError> {
+        self.read_transaction(Access::ReadOnly, None, async |tx| {
+            sqlx::query(
+                "select a.attname as name,
+                        pg_catalog.format_type(a.atttypid, a.atttypmod) as type_name,
+                        not (a.attnotnull or (t.typtype = 'd' and t.typnotnull)) as nullable,
+                        case when a.attgenerated = '' then pg_catalog.pg_get_expr(d.adbin, d.adrelid)
+                             end as column_default,
+                        pg_catalog.array_position(pk.conkey, a.attnum) as key_position,
+                        array(
+                            select pg_catalog.format('%I.%I.%I', rn.nspname, rc.relname, ra.attname)
+                            from pg_catalog.pg_constraint fk
+                            join pg_catalog.generate_subscripts(fk.conkey, 1) as mapping(position)
+                              on fk.conkey[mapping.position] = a.attnum
+                            join pg_catalog.pg_class rc on rc.oid = fk.confrelid
+                            join pg_catalog.pg_namespace rn on rn.oid = rc.relnamespace
+                            join pg_catalog.pg_attribute ra on ra.attrelid = rc.oid
+                              and ra.attnum = fk.confkey[mapping.position]
+                            where fk.conrelid = c.oid and fk.contype = 'f'
+                            order by fk.conname, fk.oid, mapping.position
+                        ) as foreign_keys,
+                        array(
+                            select pg_catalog.pg_get_expr(chk.conbin, chk.conrelid)
+                            from pg_catalog.pg_constraint chk
+                            where chk.conrelid = c.oid and chk.contype = 'c'
+                              -- A whole-row reference is cataloged as attribute 0.
+                              and (a.attnum = any(chk.conkey) or 0 = any(chk.conkey))
+                            order by chk.conname, chk.oid
+                        ) as checks,
+                        pg_catalog.col_description(c.oid, a.attnum) as comment
+                 from pg_catalog.pg_class c
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                 join pg_catalog.pg_attribute a on a.attrelid = c.oid
+                 join pg_catalog.pg_type t on t.oid = a.atttypid
+                 left join pg_catalog.pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
+                 left join pg_catalog.pg_constraint pk on pk.conrelid = c.oid and pk.contype = 'p'
+                 where n.nspname = $1
+                   and c.relname = $2
+                   and c.relkind in ('r', 'v', 'f', 'p')
+                   and a.attnum > 0 and not a.attisdropped
+                   and not pg_catalog.pg_is_other_temp_schema(n.oid)
+                   and (pg_catalog.pg_has_role(c.relowner, 'USAGE')
+                        or pg_catalog.has_column_privilege(c.oid, a.attnum,
+                                                           'SELECT, INSERT, UPDATE, REFERENCES'))
+                 order by a.attnum",
+            )
+            .bind(schema)
+            .bind(table)
+            .try_map(|row: PgRow| {
+                Ok(StructureColumn {
+                    name: row.try_get("name")?,
+                    type_name: row.try_get("type_name")?,
+                    nullable: row.try_get("nullable")?,
+                    default: row.try_get("column_default")?,
+                    key_position: row.try_get("key_position")?,
+                    foreign_keys: row.try_get("foreign_keys")?,
+                    checks: row.try_get("checks")?,
+                    comment: row.try_get("comment")?,
+                })
+            })
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(DbError::from_sqlx)
+        })
+        .await
+    }
+
+    /// Lists `table`'s indexes, the primary key first, then by name.
+    pub async fn table_indexes(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<TableIndex>, DbError> {
+        self.read_transaction(Access::ReadOnly, None, async |tx| {
+            sqlx::query(
+                "select i.relname as name,
+                        am.amname as algorithm,
+                        idx.indisunique as is_unique,
+                        array(select pg_catalog.pg_get_indexdef(idx.indexrelid, key, true)
+                              from pg_catalog.generate_series(1, idx.indnkeyatts) as key
+                              order by key) as columns,
+                        pg_catalog.pg_get_expr(idx.indpred, idx.indrelid) as condition,
+                        array(select pg_catalog.pg_get_indexdef(idx.indexrelid, key, true)
+                              from pg_catalog.generate_series(idx.indnkeyatts + 1, idx.indnatts) as key
+                              order by key) as include,
+                        nullif(array_to_string(i.reloptions, ', '), '') as storage_parameters,
+                        pg_catalog.obj_description(i.oid, 'pg_class') as comment
+                 from pg_catalog.pg_index idx
+                 join pg_catalog.pg_class i on i.oid = idx.indexrelid
+                 join pg_catalog.pg_class c on c.oid = idx.indrelid
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                 join pg_catalog.pg_am am on am.oid = i.relam
+                 where n.nspname = $1
+                   and c.relname = $2
+                 order by idx.indisprimary desc, i.relname",
+            )
+            .bind(schema)
+            .bind(table)
+            .try_map(|row: PgRow| {
+                Ok(TableIndex {
+                    name: row.try_get("name")?,
+                    algorithm: row.try_get("algorithm")?,
+                    unique: row.try_get("is_unique")?,
+                    columns: row.try_get("columns")?,
+                    condition: row.try_get("condition")?,
+                    include: row.try_get("include")?,
+                    storage_parameters: row.try_get("storage_parameters")?,
+                    comment: row.try_get("comment")?,
+                })
+            })
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(DbError::from_sqlx)
+        })
+        .await
+    }
+
     /// Lists `table`'s columns in declaration order.
     pub async fn columns(&self, schema: &str, table: &str) -> Result<Vec<Column>, DbError> {
         Self::read_columns(self.pool(), schema, table).await

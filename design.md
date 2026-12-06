@@ -135,11 +135,14 @@ window that picks one (about 720×460, not resizable below that):
 | View | Layout |
 |---|---|
 | **Data** | Filter bar, grid, grid footer (§8) |
-| **Structure** | A grid of the table's columns (name, type, nullable, default, foreign key), indexes below it; read-only first |
+| **Structure** | A grid of the table's columns (name, type, nullable, default, foreign key), with primary-key chips and a column search above it; read-only first |
+| **Index** | A grid of the table's indexes (name, algorithm, unique, columns, condition, include, storage, comment), with an index search above it; read-only first |
+| **DDL** | The table's CREATE script, highlighted and numbered, with Copy and the planner's row estimate along the bottom |
 | **SQL query** | Editor above, results grid below, draggable divider between them (§15). `⌘↵` runs the statement under the caret, `⇧⌘↵` runs all; several result sets become tabs in the bottom pane |
 
-Data and Structure are the grid footer's segmented control; a SQL query is its own
-tab in the tab strip.
+Data, Structure and Index are the grid footer's segmented control, and DDL sits
+beside it. Checks and Triggers open as panels under Index and Structure without
+hiding the pane they belong to; a SQL query is its own tab in the tab strip.
 
 ## 4. Colour
 

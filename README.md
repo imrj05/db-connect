@@ -121,6 +121,12 @@ pages. Views and tables without such a key show at most the first 1,000 rows.
 Pages reflect the current database, so edits from another session can shift
 rows between pages. SQL editor results still stop at 1,000 rows.
 
+The footer switches a table tab between **Data**, **Structure** (columns, with
+types, defaults, keys, checks and comments), **Index** (its indexes) and **DDL**
+(the table's CREATE script, with Copy). **Triggers** and **Checks** open as
+panels under Structure and Index. These views are read-only and read the
+catalog again each time they come to the front; Data keeps its pending edits.
+
 ## Exporting
 
 Press ⇧⌘E (Ctrl+Shift+E elsewhere), use the export button in the toolbar, or

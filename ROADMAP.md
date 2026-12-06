@@ -274,6 +274,7 @@ checkbox above.
 - [x] Set a cell to NULL or its default (S-006, 2026-12-06).
 - [x] Edit fields in the inspector (S-007, 2026-12-06).
 - [x] Cancel a running query or a slow table load with ⌘. (S-008, 2026-12-06).
+- [x] Structure, Index and DDL views, with Checks and Triggers panels (S-010 to S-013, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -377,6 +378,23 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — A table's structure (S-010 to S-013). The footer's Data /
+  Structure / Index control and a DDL button switch a table tab between four
+  views; each reads the catalog in a read-only transaction when it comes to the
+  front, and Data keeps its rows, selection and pending edits meanwhile.
+  **Structure** lists every column (type, nullability, default, foreign key,
+  check, comment) under primary-key chips and a column search. **Index** lists
+  each index (algorithm, uniqueness, columns, condition, include list,
+  storage, comment), the primary key first. **DDL** shows the CREATE script
+  assembled from the catalog (owned sequences, columns, constraints, indexes no
+  constraint covers), highlighted and numbered, with Copy and the planner's row
+  estimate. **Checks** and **Triggers** open as panels under Index and
+  Structure. Unit and GPUI tests, plus live tests that match `orders` against
+  the catalog and recreate it from the script elsewhere; driven on macOS:
+  orders' Structure, Index, Checks and DDL. Known gap: the script names types
+  and referenced tables as PostgreSQL prints them for the current search path,
+  so a type or table outside it is schema-qualified and one inside it is not.
 
 - **2026-12-06** — Cancel a running query (S-008); M1 is done. The query tab
   already stopped a run with ⌘. and a Cancel button; now the run button itself

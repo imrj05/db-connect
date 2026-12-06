@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use db_connect_gpui::db::{
     cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
-    DbError, Operator, RowInsert, RowUpdate, Sort, SortDirection, TableChanges, TableKind,
-    TablePage, TlsMode,
+    DbError, Operator, QueryError, RowInsert, RowUpdate, Sort, SortDirection, TableChanges,
+    TableKind, TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
@@ -192,6 +192,499 @@ async fn lists_schemas_tables_and_views() {
         .await
         .expect("could not drop the test schema");
     connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_checks_and_triggers_name_their_definitions() {
+    let connection = connect_fixture().await;
+    let schema = "DB Connect Rules";
+    let q = db_connect_gpui::db::quote_ident(schema);
+    connection
+        .execute(&format!("drop schema if exists {q} cascade"))
+        .await
+        .expect("clear scratch schema");
+    connection
+        .execute(&format!("create schema {q}"))
+        .await
+        .expect("create scratch schema");
+
+    let fixture = async {
+        for sql in [
+            format!(
+                r#"create table {q}.products (
+                    id int primary key, price numeric not null,
+                    constraint products_price_check check (price >= 0),
+                    constraint products_whole_row check (id < price)
+                )"#
+            ),
+            format!(
+                r#"create table {q}.orders (
+                    id int primary key,
+                    product_id int references {q}.products (id),
+                    total numeric
+                )"#
+            ),
+            format!(
+                "create function {q}.audit_row() returns trigger language plpgsql as $$
+                 begin return new; end $$"
+            ),
+            format!(
+                "create trigger orders_audit before update on {q}.orders
+                 for each row execute function {q}.audit_row()"
+            ),
+            format!(
+                "create trigger orders_count after insert on {q}.orders
+                 for each statement execute function {q}.audit_row()"
+            ),
+            format!(
+                "create function {q}.audit_args() returns trigger language plpgsql as $$
+                 begin return new; end $$"
+            ),
+            format!(
+                "create trigger orders_args before delete on {q}.orders
+                 for each row execute function {q}.audit_args('orders', 'del')"
+            ),
+            format!("alter table {q}.orders disable trigger orders_count"),
+            format!(
+                "create table {q}.events (
+                    id int, placed_at timestamptz
+                ) partition by range (placed_at)"
+            ),
+            format!(
+                "create table {q}.events_2024 partition of {q}.events
+                 for values from ('2024-01-01') to ('2025-01-01')"
+            ),
+            format!(
+                "create trigger events_audit before insert on {q}.events
+                 for each row execute function {q}.audit_row()"
+            ),
+        ] {
+            connection.execute(&sql).await?;
+        }
+        let checks = connection.table_checks(schema, "products").await?;
+        let triggers = connection.table_triggers(schema, "orders").await?;
+        // The foreign key's own triggers are internal and must stay out.
+        let referenced = connection.table_triggers(schema, "products").await?;
+        // A partition carries a copy of its parent's trigger, not its own.
+        let partition = connection.table_triggers(schema, "events_2024").await?;
+        Ok::<_, DbError>((checks, triggers, referenced, partition))
+    }
+    .await;
+
+    connection
+        .execute(&format!("drop schema {q} cascade"))
+        .await
+        .expect("drop scratch schema");
+    connection.close().await;
+
+    let (checks, triggers, referenced, partition) = fixture.expect("read the rules");
+    assert_eq!(
+        checks
+            .iter()
+            .map(|check| (check.name.as_str(), &check.columns))
+            .collect::<Vec<_>>(),
+        [
+            ("products_price_check", &vec!["price".to_string()]),
+            (
+                "products_whole_row",
+                &vec!["id".to_string(), "price".to_string()]
+            )
+        ]
+    );
+    assert!(checks[0].definition.contains("CHECK"));
+    assert!(checks[0].definition.contains("price"));
+
+    assert!(
+        referenced.is_empty(),
+        "a foreign key's triggers are internal"
+    );
+    assert_eq!(triggers.len(), 3);
+    assert_eq!(triggers[0].name, "orders_args");
+    assert_eq!(triggers[0].event, "DELETE");
+    assert_eq!(triggers[0].timing, "BEFORE");
+    assert_eq!(
+        triggers[0].statement,
+        format!(r#"{q}.audit_args('orders', 'del')"#),
+        "the call keeps its arguments and schema, as the definition shows"
+    );
+    assert!(triggers[0].enabled);
+
+    assert_eq!(triggers[1].name, "orders_audit");
+    assert_eq!(triggers[1].event, "UPDATE");
+    assert_eq!(triggers[1].timing, "BEFORE");
+    assert_eq!(triggers[1].statement, format!("{q}.audit_row()"));
+    assert!(triggers[1]
+        .definition
+        .contains("CREATE TRIGGER orders_audit"));
+    assert!(triggers[1].definition.contains("FOR EACH ROW"));
+
+    assert_eq!(triggers[2].name, "orders_count");
+    assert_eq!(triggers[2].event, "INSERT");
+    assert_eq!(triggers[2].timing, "AFTER");
+    assert!(!triggers[2].enabled, "a disabled trigger says so");
+    assert!(triggers[2].definition.contains("FOR EACH STATEMENT"));
+
+    assert!(
+        partition.is_empty(),
+        "a partition's copy of the parent's trigger is the parent's"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_ddl_recreates_orders_elsewhere() {
+    let connection = connect_fixture().await;
+    let schema = "DB Connect DDL";
+    let copy = "DB Connect DDL Copy";
+    let q = db_connect_gpui::db::quote_ident(schema);
+    let q_copy = db_connect_gpui::db::quote_ident(copy);
+    for sql in [
+        format!("drop schema if exists {q} cascade"),
+        format!("drop schema if exists {q_copy} cascade"),
+        format!("create schema {q}"),
+        format!("create schema {q_copy}"),
+    ] {
+        connection
+            .execute(&sql)
+            .await
+            .expect("prepare scratch schemas");
+    }
+
+    let fixture = async {
+        for sql in [
+            format!(
+                r#"create table {q}.customers (
+                    id serial primary key, email text unique
+                )"#
+            ),
+            format!(
+                r#"create table {q}.orders (
+                    id int generated by default as identity primary key,
+                    customer_id int not null references {q}.customers (id),
+                    total numeric(12,2) not null default 0,
+                    tax numeric(12,2),
+                    taxed_total numeric(12,2) generated always as (total + tax) stored not null,
+                    placed_at timestamptz not null default now(),
+                    constraint tax_within_total check (tax <= total)
+                )"#
+            ),
+            format!("create index orders_customer_idx on {q}.orders (customer_id)"),
+            format!("analyze {q}.orders"),
+        ] {
+            connection.execute(&sql).await?;
+        }
+        let ddl = connection.table_ddl(schema, "orders").await?;
+        // The copy has a schema of its own, so each script names it there;
+        // customers goes first, as the foreign key needs it.
+        let customers = connection.table_ddl(schema, "customers").await?;
+        let created = async {
+            for source in [&customers.script, &ddl.script] {
+                let script = source.replace(&format!("\"{schema}\""), &format!("\"{copy}\""));
+                // Run it the way the SQL editor would: statement by statement.
+                let statements = db_connect_gpui::sql::statements(&script)
+                    .into_iter()
+                    .map(|span| script[span].to_string())
+                    .collect::<Vec<_>>();
+                connection
+                    .run_cancellable(
+                        &statements,
+                        1,
+                        db_connect_gpui::db::cancellable_read().1,
+                        Access::ReadWrite,
+                    )
+                    .await?;
+            }
+            Ok::<_, QueryError>(())
+        }
+        .await;
+        let rebuilt_ddl = connection.table_ddl(copy, "orders").await?;
+        Ok::<_, DbError>((ddl, customers, created, rebuilt_ddl))
+    }
+    .await;
+
+    let (ddl, customers, created, rebuilt_ddl) = fixture.expect("write the DDL");
+    created.expect("the script recreates the table");
+    let original = connection.table_structure(schema, "orders").await;
+    let rebuilt = connection.table_structure(copy, "orders").await;
+    let original_indexes = connection.table_indexes(schema, "orders").await;
+    let rebuilt_indexes = connection.table_indexes(copy, "orders").await;
+    for sql in [
+        format!("drop schema if exists {q} cascade"),
+        format!("drop schema if exists {q_copy} cascade"),
+    ] {
+        connection
+            .execute(&sql)
+            .await
+            .expect("drop scratch schemas");
+    }
+    connection.close().await;
+
+    let original = original.expect("read the original");
+    let rebuilt = rebuilt.expect("read the rebuilt table");
+    let original_indexes = original_indexes.expect("read the original's indexes");
+    let rebuilt_indexes = rebuilt_indexes.expect("read the rebuilt table's indexes");
+
+    // A serial column's sequence is created and owned; an identity column's is
+    // left to its own clause, so the script stays runnable twice.
+    assert!(customers
+        .script
+        .contains("CREATE SEQUENCE IF NOT EXISTS \"DB Connect DDL\".customers_id_seq;"));
+    assert!(customers.script.contains("OWNED BY"));
+    assert!(
+        !ddl.script.contains("CREATE SEQUENCE"),
+        "an identity column has no sequence to create"
+    );
+    assert!(!rebuilt_ddl.script.contains("CREATE SEQUENCE"));
+    assert!(ddl
+        .script
+        .contains("GENERATED ALWAYS AS ((total + tax)) STORED NOT NULL"));
+    assert_eq!(
+        ddl.script
+            .lines()
+            .filter(|line| line.contains("orders_customer_idx"))
+            .count(),
+        1,
+        "one CREATE INDEX, with a semicolon and no double quoting"
+    );
+    // Defaults and references name the copy's own schema and sequence; the
+    // structures themselves must read the same.
+    let home = |text: &str| text.replace(copy, schema);
+    let normalised = |columns: &[db_connect_gpui::db::StructureColumn]| {
+        columns
+            .iter()
+            .map(|column| {
+                (
+                    column.name.clone(),
+                    column.type_name.clone(),
+                    column.nullable,
+                    column.default.as_deref().map(home),
+                    column
+                        .foreign_keys
+                        .iter()
+                        .map(|key| home(key))
+                        .collect::<Vec<_>>(),
+                    column.checks.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(normalised(&rebuilt), normalised(&original));
+    assert_eq!(
+        rebuilt_indexes
+            .iter()
+            .map(|index| (&index.name, &index.columns, index.unique))
+            .collect::<Vec<_>>(),
+        original_indexes
+            .iter()
+            .map(|index| (&index.name, &index.columns, index.unique))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(ddl.estimated_rows, Some(0), "an analyzed, empty table");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_indexes_list_orders_primary_key_and_customer_index() {
+    let connection = connect_fixture().await;
+    let schema = "DB Connect Indexes";
+    let q = db_connect_gpui::db::quote_ident(schema);
+    connection
+        .execute(&format!("drop schema if exists {q} cascade"))
+        .await
+        .expect("clear scratch schema");
+    connection
+        .execute(&format!("create schema {q}"))
+        .await
+        .expect("create scratch schema");
+
+    let fixture = async {
+        for sql in [
+            format!(
+                r#"create table {q}.orders (
+                    id int, customer_id int, placed_at timestamptz, total numeric(12,2),
+                    primary key (id)
+                )"#
+            ),
+            format!("create index orders_customer_idx on {q}.orders (customer_id)"),
+            format!(
+                "create unique index orders_recent_idx on {q}.orders (placed_at, id)
+                 include (total) with (fillfactor = 70) where total > 0"
+            ),
+            format!("comment on index {q}.orders_customer_idx is 'Lookup by customer'"),
+        ] {
+            connection.execute(&sql).await?;
+        }
+        let indexes = connection.table_indexes(schema, "orders").await?;
+        Ok::<_, DbError>(indexes)
+    }
+    .await;
+
+    connection
+        .execute(&format!("drop schema {q} cascade"))
+        .await
+        .expect("drop scratch schema");
+    connection.close().await;
+
+    let indexes = fixture.expect("read orders indexes");
+    let names: Vec<_> = indexes.iter().map(|index| index.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["orders_pkey", "orders_customer_idx", "orders_recent_idx"],
+        "the primary key comes first"
+    );
+
+    let key = &indexes[0];
+    assert!(key.unique);
+    assert_eq!(key.columns, ["id"], "the primary key's column");
+
+    let customer = &indexes[1];
+    assert_eq!(customer.algorithm, "btree");
+    assert!(!customer.unique);
+    assert_eq!(customer.columns, ["customer_id"]);
+    assert_eq!(customer.condition, None);
+    assert!(customer.include.is_empty());
+    assert_eq!(customer.comment.as_deref(), Some("Lookup by customer"));
+
+    let recent = &indexes[2];
+    assert!(recent.unique);
+    assert_eq!(recent.columns, ["placed_at", "id"], "key columns in order");
+    assert_eq!(recent.include, ["total"], "stored, not searched");
+    assert_eq!(recent.condition.as_deref(), Some("(total > (0)::numeric)"));
+    assert_eq!(recent.storage_parameters.as_deref(), Some("fillfactor=70"));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn table_structure_matches_orders_columns_and_constraints() {
+    let connection = connect_fixture().await;
+    let schema = "DB Connect Structure";
+    let q = db_connect_gpui::db::quote_ident(schema);
+    connection
+        .execute(&format!("drop schema if exists {q} cascade"))
+        .await
+        .expect("clear scratch schema");
+    connection
+        .execute(&format!("create schema {q}"))
+        .await
+        .expect("create scratch schema");
+
+    let fixture = async {
+        for sql in [
+            format!("create domain {q}.required_text as text not null"),
+            format!(
+                r#"create table {q}."Customers" (
+                    "Region ID" int, "Customer ID" int, "Legacy ID" int unique,
+                    primary key ("Region ID", "Customer ID")
+                )"#
+            ),
+            format!(
+                r#"create table {q}.orders (
+                    id int generated by default as identity,
+                    region int, customer_id int, discarded text,
+                    code varchar(12) default 'new',
+                    total numeric(12,2) not null default 0, tax numeric(12,2),
+                    taxed_total numeric(12,2) generated always as (total + tax) stored,
+                    contact {q}.required_text,
+                    primary key (region, id) include (code),
+                    constraint b_pair foreign key (customer_id, region)
+                        references {q}."Customers" ("Customer ID", "Region ID"),
+                    constraint a_legacy foreign key (customer_id)
+                        references {q}."Customers" ("Legacy ID"),
+                    constraint b_tax check (tax <= total),
+                    constraint a_total check (total >= 0)
+                )"#
+            ),
+            format!("alter table {q}.orders drop column discarded"),
+            format!("comment on column {q}.orders.code is 'Customer-facing code'"),
+        ] {
+            connection.execute(&sql).await?;
+        }
+        let columns = connection.table_structure(schema, "orders").await?;
+        let reference = connection
+            .run_statements(
+                &[format!(
+                    "select column_name,
+                            case when domain_name is not null then format('%I.%I', domain_schema, domain_name)
+                                 when data_type = 'character varying' then format('character varying(%s)', character_maximum_length)
+                                 when data_type = 'numeric' then format('numeric(%s,%s)', numeric_precision, numeric_scale)
+                                 else data_type::text end,
+                            is_nullable, column_default
+                     from information_schema.columns
+                     where table_schema = '{schema}' and table_name = 'orders'
+                     order by ordinal_position"
+                )],
+                20,
+            )
+            .await;
+        let sequence = connection.table_structure(schema, "orders_id_seq").await?;
+        Ok::<_, DbError>((columns, reference, sequence))
+    }
+    .await;
+
+    connection
+        .execute(&format!("drop schema {q} cascade"))
+        .await
+        .expect("drop scratch schema");
+    connection.close().await;
+
+    let (columns, reference, sequence) = fixture.expect("read orders fixture");
+    assert!(sequence.is_empty(), "sequences aren't browsable tables");
+    let names: Vec<_> = columns.iter().map(|column| column.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "id",
+            "region",
+            "customer_id",
+            "code",
+            "total",
+            "tax",
+            "taxed_total",
+            "contact"
+        ]
+    );
+    let reference = reference
+        .expect("read information_schema")
+        .result
+        .expect("information_schema columns");
+    assert_eq!(columns.len(), reference.rows.len());
+    for (column, row) in columns.iter().zip(&reference.rows) {
+        assert_eq!(row[0].as_deref(), Some(column.name.as_str()));
+        assert_eq!(row[1].as_deref(), Some(column.type_name.as_str()));
+        assert_eq!(
+            row[2].as_deref(),
+            Some(if column.nullable { "YES" } else { "NO" })
+        );
+        assert_eq!(row[3], column.default, "{}", column.name);
+    }
+    assert_eq!(
+        columns
+            .iter()
+            .map(|column| column.key_position)
+            .collect::<Vec<_>>(),
+        [Some(2), Some(1), None, None, None, None, None, None],
+        "key order isn't declaration order and excludes the INCLUDE column"
+    );
+    assert_eq!(
+        columns[1].foreign_keys,
+        [format!(r#"{q}."Customers"."Region ID""#)]
+    );
+    assert_eq!(
+        columns[2].foreign_keys,
+        [
+            format!(r#"{q}."Customers"."Legacy ID""#),
+            format!(r#"{q}."Customers"."Customer ID""#),
+        ]
+    );
+    assert!(columns[3].foreign_keys.is_empty());
+    assert_eq!(columns[4].checks.len(), 2);
+    assert!(columns[4].checks[0].contains("total >="));
+    assert!(columns[4].checks[1].contains("tax <= total"));
+    assert_eq!(columns[5].checks, columns[4].checks[1..]);
+    assert!(columns[6].checks.is_empty());
+    assert_eq!(columns[3].comment.as_deref(), Some("Customer-facing code"));
+    assert_eq!(columns[4].comment, None);
 }
 
 #[tokio::test]

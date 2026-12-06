@@ -112,7 +112,7 @@ Screens: 12-structure.jpg
 Acceptance:
 - [live] The columns match `information_schema.columns` for `orders`.
 - [snap] Primary-key chips sit above the grid, with a column search field.
-Status: todo
+Status: done (2026-12-06). Structure is read-only and refreshes when brought into view.
 
 ### S-011 See a table's indexes
 As the user, I switch the footer to Index and see each index's name,
@@ -122,7 +122,7 @@ Depends: S-010
 Acceptance:
 - [live] `orders_customer_idx` and the primary key show with the right columns.
 - [snap] The Index view matches the reference's layout.
-Status: todo
+Status: done (2026-12-06). The Index view is read-only and refreshes when brought into view.
 
 ### S-012 Read a table's CREATE script
 As the user, I press DDL in the Structure view and read the full CREATE
@@ -132,7 +132,8 @@ Depends: S-010
 Acceptance:
 - [live] The script recreates the table on a fresh database (columns, keys, indexes, checks).
 - [snap] A popover shows the highlighted script and an estimated row count.
-Status: todo
+Status: done (2026-12-06). The script fills the tab as the reference draws it,
+with Copy and "Estimated rows" along the bottom, rather than a popover.
 
 ### S-013 See check constraints and triggers
 As the user, I open Checks and Triggers from the Structure and Index footers.
@@ -141,7 +142,9 @@ Depends: S-010
 Acceptance:
 - [live] A check added to `products` and a trigger on `orders` are listed with their definitions.
 - [snap] Each popover shows a list and the selected item's definition.
-Status: todo
+Status: done (2026-12-06). They open as panels under Index and Structure, as the
+reference draws them: Checks lists every definition, Triggers shows the
+selected trigger's definition beside the list.
 
 ### S-014 Add or change a column
 As the user, I edit a row in the Structure view (or add one with + Column)

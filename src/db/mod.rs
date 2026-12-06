@@ -3,6 +3,8 @@
 //! GPUI's executors are not Tokio reactors, so every SQLx future is handed to
 //! the Tokio runtime owned by [`runtime`]; see [`run`].
 
+mod constraints;
+mod ddl;
 mod metadata;
 mod postgres;
 mod query;
@@ -11,7 +13,11 @@ mod rows;
 mod runtime;
 mod write;
 
-pub use metadata::{Column, Table, TableColumns, TableKind, CATALOG_COLUMN_LIMIT};
+pub use constraints::{Check, Trigger};
+pub use ddl::TableDdl;
+pub use metadata::{
+    Column, StructureColumn, Table, TableColumns, TableIndex, TableKind, CATALOG_COLUMN_LIMIT,
+};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome};
 pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};

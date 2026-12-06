@@ -1,18 +1,24 @@
+mod checks;
 mod components;
 mod confirm;
 mod connections;
+mod ddl;
 mod explorer;
 mod export_sheet;
 mod gallery;
 mod grid;
 mod history;
+mod indexes;
 mod inspector;
+mod metadata_grid;
 mod palette;
 mod query;
 mod query_history;
 mod saved_list;
 mod sidebar;
+mod structure;
 mod tabs;
+mod triggers;
 mod workspace;
 
 pub use components::{
