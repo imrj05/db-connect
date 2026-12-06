@@ -14,7 +14,7 @@ mod rows;
 mod runtime;
 mod write;
 
-pub use alter::{alter_column, ColumnDraft};
+pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};
 pub use constraints::{Check, Trigger};
 pub use ddl::TableDdl;
 pub use metadata::{

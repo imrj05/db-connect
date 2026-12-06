@@ -2190,3 +2190,80 @@ async fn alters_a_column_in_one_transaction_or_not_at_all() {
         .await
         .expect("drop schema");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn adds_and_drops_an_index_that_the_reload_shows() {
+    use db_connect_gpui::db::{create_index, drop_index, IndexDraft};
+
+    let connection = connect_fixture().await;
+    let schema = "db_connect_index";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            "create table {schema}.orders (id int primary key, customer_id int, \
+             status text, placed_at timestamptz)"
+        ),
+    ] {
+        connection.execute(&statement).await.expect("fixture");
+    }
+    let names = || async {
+        connection
+            .table_indexes(schema, "orders")
+            .await
+            .expect("indexes")
+            .into_iter()
+            .map(|index| (index.name, index.columns, index.unique, index.constraint))
+            .collect::<Vec<_>>()
+    };
+
+    let draft = IndexDraft {
+        name: String::new(),
+        columns: vec!["customer_id".into(), "placed_at".into()],
+        unique: true,
+        method: "btree".into(),
+        condition: Some("status <> 'cancelled'".into()),
+    };
+    connection
+        .run_ddl(&[create_index(schema, "orders", &draft)])
+        .await
+        .expect("create");
+    let indexes = names().await;
+    assert_eq!(
+        indexes,
+        [
+            (
+                "orders_pkey".to_string(),
+                vec!["id".to_string()],
+                true,
+                Some("orders_pkey".to_string())
+            ),
+            (
+                "orders_customer_id_placed_at_key".to_string(),
+                vec!["customer_id".to_string(), "placed_at".to_string()],
+                true,
+                None
+            ),
+        ]
+    );
+    let partial = &connection.table_indexes(schema, "orders").await.unwrap()[1];
+    assert_eq!(partial.condition.as_deref(), Some("(status <> 'cancelled'::text)"));
+
+    connection
+        .run_ddl(&[drop_index(schema, "orders_customer_id_placed_at_key")])
+        .await
+        .expect("drop");
+    assert_eq!(names().await.len(), 1);
+    // The primary key's index goes only with its constraint.
+    let error = connection
+        .run_ddl(&[drop_index(schema, "orders_pkey")])
+        .await
+        .expect_err("constraint");
+    assert!(error.to_string().contains("constraint"), "{error}");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("drop schema");
+}

@@ -1,12 +1,41 @@
-//! The read-only index grid in a table tab's Index view.
+//! The index grid in a table tab's Index view.
+//!
+//! **+ Index** opens an editor under the grid (name, columns, unique, method,
+//! condition); clicking an index selects it for **Drop Index…**. Either one
+//! becomes a statement the workspace confirms first ([`AlterHeld`]), then
+//! runs, and the indexes are read again. An index that backs a constraint (a
+//! primary key, say) can't be dropped on its own, and the view says so.
 
-use gpui::{div, prelude::*, px, Context, Entity, Subscription, Task, Window};
+use std::rc::Rc;
 
+use gpui::{
+    div, prelude::*, px, App, Context, Entity, EventEmitter, FontWeight, SharedString,
+    Subscription, Task, Window,
+};
+
+use super::components::{Cancelled, Submitted};
 use super::metadata_grid::{self, Cell, Column};
+use super::structure::AlterHeld;
 use super::tabs::TableRef;
 use super::{Button, EmptyState, TextField};
-use crate::db::{self, Connection, TableIndex};
+use crate::db::{self, create_index, drop_index, Connection, IndexDraft, TableIndex};
 use crate::theme::Theme;
+
+/// The editor under the grid, for a new index.
+struct IndexEditor {
+    name: Entity<TextField>,
+    columns: Entity<TextField>,
+    method: Entity<TextField>,
+    condition: Entity<TextField>,
+    unique: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A change waiting for the person to confirm it.
+struct Held {
+    title: String,
+    statements: Vec<String>,
+}
 
 const COLUMNS: [Column; 8] = [
     Column {
@@ -49,8 +78,16 @@ pub(super) struct IndexView {
     search: Entity<TextField>,
     result: Option<Result<Vec<TableIndex>, db::DbError>>,
     load: Option<Task<()>>,
+    /// The index clicked, by name, for Drop Index….
+    selected: Option<String>,
+    editor: Option<IndexEditor>,
+    held: Option<Held>,
+    saving: Option<Task<()>>,
+    error: Option<SharedString>,
     _search_observer: Subscription,
 }
+
+impl EventEmitter<AlterHeld> for IndexView {}
 
 impl IndexView {
     pub(super) fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
@@ -62,6 +99,11 @@ impl IndexView {
             search,
             result: None,
             load: None,
+            selected: None,
+            editor: None,
+            held: None,
+            saving: None,
+            error: None,
         };
         view.reload(cx);
         view
@@ -88,6 +130,274 @@ impl IndexView {
         }));
         cx.notify();
     }
+
+    fn indexes(&self) -> &[TableIndex] {
+        match &self.result {
+            Some(Ok(indexes)) => indexes,
+            _ => &[],
+        }
+    }
+
+    /// Selects the index `name` for Drop Index….
+    fn select(&mut self, name: String, cx: &mut Context<Self>) {
+        self.selected = Some(name);
+        self.error = None;
+        cx.notify();
+    }
+
+    /// + Index: opens the editor for a new index.
+    pub(super) fn add_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        let field = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
+            let placeholder = SharedString::from(placeholder.to_owned());
+            let text = text.to_owned();
+            cx.new(|cx| TextField::new(placeholder, cx).with_text(text))
+        };
+        let name = field("From the columns", "", cx);
+        let columns = field("customer_id, placed_at", "", cx);
+        let method = field("btree", "btree", cx);
+        let condition = field("None", "", cx);
+        let mut _subscriptions = Vec::new();
+        for field in [&name, &columns, &method, &condition] {
+            _subscriptions.push(cx.observe(field, |_, _, cx| cx.notify()));
+            _subscriptions.push(
+                cx.subscribe_in(field, window, |view, _, _: &Submitted, _, cx| {
+                    view.review_create(cx);
+                }),
+            );
+            _subscriptions.push(
+                cx.subscribe_in(field, window, |view, _, _: &Cancelled, _, cx| {
+                    view.close_editor(cx);
+                }),
+            );
+        }
+        window.focus(&gpui::Focusable::focus_handle(columns.read(cx), cx));
+        self.error = None;
+        self.editor = Some(IndexEditor {
+            name,
+            columns,
+            method,
+            condition,
+            unique: false,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_editor(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_none() {
+            self.editor = None;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    /// The new index as the editor holds it.
+    fn draft(&self, cx: &App) -> Option<IndexDraft> {
+        let editor = self.editor.as_ref()?;
+        let text = |field: &Entity<TextField>| field.read(cx).text().trim().to_string();
+        let condition = text(&editor.condition);
+        let method = text(&editor.method);
+        Some(IndexDraft {
+            name: text(&editor.name),
+            columns: text(&editor.columns)
+                .split(',')
+                .map(|column| column.trim().to_string())
+                .filter(|column| !column.is_empty())
+                .collect(),
+            unique: editor.unique,
+            method: if method.is_empty() {
+                "btree".into()
+            } else {
+                method
+            },
+            condition: (!condition.is_empty()).then_some(condition),
+        })
+    }
+
+    /// Commit… in the editor: checks the new index and asks to create it.
+    pub(super) fn review_create(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(cx) else {
+            return;
+        };
+        if draft.columns.is_empty() {
+            self.error = Some("Enter one or more columns, separated by commas".into());
+            cx.notify();
+            return;
+        }
+        let name = draft.index_name(&self.table.name);
+        self.hold(
+            format!("Add index “{name}” to {}?", self.table.qualified()),
+            vec![create_index(&self.table.schema, &self.table.name, &draft)],
+            cx,
+        );
+    }
+
+    /// Drop Index…: asks to drop the selected index, or says why it can't.
+    pub(super) fn review_drop(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.selected.clone() else {
+            return;
+        };
+        let Some(index) = self.indexes().iter().find(|index| index.name == name) else {
+            return;
+        };
+        if let Some(constraint) = &index.constraint {
+            self.error = Some(
+                format!("{name} belongs to the constraint {constraint}; drop that instead").into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.hold(
+            format!("Drop index “{name}” from {}?", self.table.qualified()),
+            vec![drop_index(&self.table.schema, &name)],
+            cx,
+        );
+    }
+
+    fn hold(&mut self, title: String, statements: Vec<String>, cx: &mut Context<Self>) {
+        self.error = None;
+        self.held = Some(Held { title, statements });
+        cx.emit(AlterHeld);
+        cx.notify();
+    }
+
+    /// What the confirmation shows: its title and the statements.
+    pub(super) fn held(&self) -> Option<(String, Vec<String>)> {
+        let held = self.held.as_ref()?;
+        Some((held.title.clone(), held.statements.clone()))
+    }
+
+    /// Runs the confirmed change; on success reads the indexes again.
+    pub(super) fn alter(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        if self.saving.is_some() {
+            return;
+        }
+        let connection = self.connection.clone();
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let result = db::run(async move { connection.run_ddl(&held.statements).await }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.saving = None;
+                match result {
+                    Ok(()) => {
+                        view.editor = None;
+                        view.selected = None;
+                        view.reload(cx);
+                    }
+                    Err(error) => {
+                        let detail = match &error {
+                            db::DbError::Failed(detail) => detail.clone(),
+                            other => other.to_string(),
+                        };
+                        view.error = Some(format!("Nothing was changed: {detail}").into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn editor_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let editor = self.editor.as_ref()?;
+        let saving = self.saving.is_some();
+        let labelled = |text: &'static str, field: &Entity<TextField>, width: f32| {
+            div()
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(text),
+                )
+                .child(field.clone())
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(8.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.surface_muted)
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child("New index"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_2()
+                        .child(labelled("Columns", &editor.columns, 200.0))
+                        .child(labelled("Name", &editor.name, 180.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child("Unique"),
+                                )
+                                .child(
+                                    Button::new(
+                                        "index-unique",
+                                        if editor.unique { "Yes" } else { "No" },
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            if let Some(editor) = &mut view.editor {
+                                                editor.unique = !editor.unique;
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(labelled("Method", &editor.method, 90.0))
+                        .child(labelled("Condition", &editor.condition, 180.0))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("index-cancel", "Cancel")
+                                        .disabled(saving)
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.close_editor(cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(
+                                        "index-commit",
+                                        if saving { "Committing…" } else { "Commit…" },
+                                    )
+                                    .primary()
+                                    .disabled(saving)
+                                    .on_click(cx.listener(|view, _, _, cx| view.review_create(cx))),
+                                ),
+                        ),
+                ),
+        )
+    }
 }
 
 impl Render for IndexView {
@@ -99,6 +409,25 @@ impl Render for IndexView {
             }
             Some(Ok(indexes)) => {
                 let rows = rows(indexes, self.search.read(cx).text());
+                let theme = Theme::default();
+                let names: Vec<String> = rows
+                    .iter()
+                    .map(|row| row[0].clone().unwrap_or_default())
+                    .collect();
+                // Every line of the selected index is highlighted: the grid
+                // takes one, so the first.
+                let selected = self
+                    .selected
+                    .as_ref()
+                    .and_then(|selected| names.iter().position(|name| name == selected));
+                let view = cx.entity().downgrade();
+                let on_row: metadata_grid::OnRow = Rc::new(move |row, _, cx| {
+                    let Some(name) = names.get(row).cloned() else {
+                        return;
+                    };
+                    let _ = view.update(cx, |view, cx| view.select(name, cx));
+                });
+                let busy = self.saving.is_some();
                 let empty = if indexes.is_empty() {
                     "This table has no indexes"
                 } else {
@@ -113,25 +442,65 @@ impl Render for IndexView {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .justify_end()
+                            .justify_between()
+                            .gap_2()
                             .px(px(8.0))
                             .py(px(4.0))
                             .border_b_1()
-                            .border_color(Theme::default().border)
+                            .border_color(theme.border)
                             .child(
                                 div()
-                                    .w(px(192.0))
+                                    .min_w(px(0.0))
+                                    .text_size(px(12.0))
+                                    .text_color(theme.danger)
+                                    .children(self.error.clone().filter(|_| self.editor.is_none())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
                                     .flex_shrink_0()
-                                    .child(self.search.clone()),
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("drop-index", "Drop Index…")
+                                            .disabled(busy || self.selected.is_none())
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| view.review_drop(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("add-index", "+ Index")
+                                            .disabled(busy)
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.add_index(window, cx)
+                                            })),
+                                    )
+                                    .child(div().w(px(192.0)).child(self.search.clone())),
                             ),
                     )
-                    .child(metadata_grid::grid(
+                    .child(metadata_grid::clickable_grid(
                         "index",
                         &COLUMNS,
                         rows,
                         empty,
-                        Theme::default(),
+                        theme,
+                        selected,
+                        Some(on_row),
                     ))
+                    .children(
+                        self.error
+                            .clone()
+                            .filter(|_| self.editor.is_some())
+                            .map(|error| {
+                                div()
+                                    .px(px(8.0))
+                                    .pt(px(6.0))
+                                    .text_size(px(12.0))
+                                    .text_color(theme.danger)
+                                    .child(error)
+                            }),
+                    )
+                    .children(self.editor_panel(theme, cx))
                     .into_any_element();
             }
         };
@@ -206,6 +575,7 @@ mod tests {
             include: Vec::new(),
             storage_parameters: None,
             comment: None,
+            constraint: None,
         }
     }
 
@@ -274,5 +644,100 @@ mod tests {
         assert_eq!(names("pkey"), ["orders_pkey"]);
         assert_eq!(names("missing"), Vec::<String>::new());
         assert_eq!(names(" ").len(), 2);
+    }
+
+    fn orders(cx: &mut gpui::TestAppContext) -> (Entity<IndexView>, &mut gpui::VisualTestContext) {
+        cx.update(crate::ui::components::bind_text_field_keys);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            IndexView::new(
+                TableRef::new("public", "orders"),
+                Connection::unconnected(),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.load = None;
+                let mut key = index("orders_pkey", &["id"]);
+                key.constraint = Some("orders_pkey".into());
+                view.result = Some(Ok(vec![
+                    key,
+                    index("orders_customer_idx", &["customer_id"]),
+                ]));
+                cx.notify();
+            });
+        });
+        (view, cx)
+    }
+
+    fn held_count(
+        view: &Entity<IndexView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<std::cell::Cell<usize>> {
+        let count = Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, _: &AlterHeld, _| seen.set(seen.get() + 1))
+                .detach()
+        });
+        count
+    }
+
+    #[gpui::test]
+    fn dropping_asks_unless_the_index_backs_a_constraint(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = orders(cx);
+        let held = held_count(&view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.select("orders_pkey".into(), cx);
+                view.review_drop(cx);
+            })
+        });
+        assert_eq!(held.get(), 0);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).error.as_ref().map(|error| error.to_string())),
+            Some("orders_pkey belongs to the constraint orders_pkey; drop that instead".into())
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.select("orders_customer_idx".into(), cx);
+                view.review_drop(cx);
+            })
+        });
+        assert_eq!(held.get(), 1);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).held()),
+            Some((
+                "Drop index “orders_customer_idx” from public.orders?".into(),
+                vec!["drop index \"public\".\"orders_customer_idx\"".into()]
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn plus_index_asks_to_create_it_on_the_typed_columns(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = orders(cx);
+        let held = held_count(&view, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.add_index(window, cx)));
+        // The columns field has focus. Enter with none says what's missing.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(held.get(), 0);
+        cx.simulate_input("status, placed_at");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(held.get(), 1);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).held()),
+            Some((
+                "Add index “orders_status_placed_at_idx” to public.orders?".into(),
+                vec![
+                    "create index \"orders_status_placed_at_idx\" on \"public\".\"orders\" \
+                     using \"btree\" (\"status\", \"placed_at\")"
+                        .into()
+                ]
+            ))
+        );
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| assert!(view.read(cx).editor.is_none()));
     }
 }

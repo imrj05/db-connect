@@ -128,7 +128,9 @@ panels under Structure and Index. These views are read-only and read the
 catalog again each time they come to the front; Data keeps its pending edits.
 In Structure, click a column to change its name, type, nullability, default or
 comment, or use **+ Column** to add one; **Commit…** shows the `ALTER TABLE`
-statements and runs them in one transaction once you confirm.
+statements and runs them in one transaction once you confirm. In Index,
+**+ Index** adds an index on the columns you name, and **Drop Index…** drops the
+one you clicked, again after showing the statement.
 
 ## Exporting
 

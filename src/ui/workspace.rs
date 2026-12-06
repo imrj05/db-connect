@@ -229,6 +229,8 @@ enum Subject {
     Commit(Entity<TableView>),
     /// A column change in a table's Structure view.
     Alter(Entity<StructureView>),
+    /// An index added or dropped in a table's Index view.
+    AlterIndex(Entity<IndexView>),
     DeleteSaved(u64),
     ClearHistory,
 }
@@ -252,6 +254,8 @@ struct TableTab {
     _subscriptions: [Subscription; 3],
     /// Asks before a Structure edit runs.
     _structure_subscription: Option<Subscription>,
+    /// Asks before an index is added or dropped.
+    _index_subscription: Option<Subscription>,
 }
 
 /// A list that opens under a pane rather than replacing it.
@@ -616,6 +620,7 @@ impl Workspace {
                 pane: TablePane::Data,
                 _subscriptions: [observing, saving, committing],
                 _structure_subscription: None,
+                _index_subscription: None,
             });
         }
     }
@@ -1337,8 +1342,13 @@ impl Workspace {
     /// the statements without letting them run.
     fn alter_request(&self, view: &Entity<StructureView>, cx: &App) -> Option<Request> {
         let view = view.read(cx);
-        let statements: Vec<String> = view
-            .statements(cx)
+        self.ddl_request(view.alter_title(cx)?, view.statements(cx))
+    }
+
+    /// The confirmation for a change to a table's definition: `title`, and
+    /// `statements` as they will run.
+    fn ddl_request(&self, title: String, statements: Vec<String>) -> Option<Request> {
+        let statements: Vec<String> = statements
             .into_iter()
             .map(|statement| statement + ";")
             .collect();
@@ -1356,7 +1366,7 @@ impl Workspace {
             count => format!("these {count} statements in one transaction"),
         };
         Some(Request {
-            title: view.alter_title(cx)?,
+            title,
             message: format!("{what} Nothing has changed yet. Committing runs {running}."),
             statements,
             verb: format!("Commit to {database}"),
@@ -1424,6 +1434,8 @@ impl Workspace {
             Subject::Commit(_) => {}
             Subject::Alter(view) if confirmed => view.update(cx, StructureView::alter),
             Subject::Alter(_) => {}
+            Subject::AlterIndex(view) if confirmed => view.update(cx, IndexView::alter),
+            Subject::AlterIndex(_) => {}
             Subject::DeleteSaved(id) if confirmed => {
                 self.saved_list.update(cx, |list, cx| list.delete(id, cx));
             }
@@ -1523,7 +1535,12 @@ impl Workspace {
         if !unlocked
             && matches!(
                 self.confirmation.as_ref().map(|asking| &asking.subject),
-                Some(Subject::Write(_) | Subject::Commit(_) | Subject::Alter(_))
+                Some(
+                    Subject::Write(_)
+                        | Subject::Commit(_)
+                        | Subject::Alter(_)
+                        | Subject::AlterIndex(_)
+                )
             )
         {
             self.confirmation = None;
@@ -2288,8 +2305,31 @@ impl Workspace {
                 if let Some(view) = &tab.indexes {
                     view.update(cx, |view, cx| view.reload(cx));
                 } else {
-                    tab.indexes =
-                        Some(cx.new(|cx| IndexView::new(table, self.connection.clone(), cx)));
+                    let view = cx.new(|cx| IndexView::new(table, self.connection.clone(), cx));
+                    tab._index_subscription =
+                        Some(cx.subscribe(&view, |workspace, view, _: &AlterHeld, cx| {
+                            let this = cx.entity().downgrade();
+                            let handle = workspace.window;
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    let _ = this.update(cx, |workspace, cx| {
+                                        let request =
+                                            view.read(cx).held().and_then(|(title, statements)| {
+                                                workspace.ddl_request(title, statements)
+                                            });
+                                        if let Some(request) = request {
+                                            workspace.ask(
+                                                request,
+                                                Subject::AlterIndex(view),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                        }));
+                    tab.indexes = Some(view);
                 }
                 self.keep_field_edit(cx);
             }

@@ -163,7 +163,8 @@ Depends: S-011, S-002
 Acceptance:
 - [unit] It becomes `CREATE INDEX` or `DROP INDEX`, named, on the chosen columns.
 - [live] The new index appears after the reload.
-Status: todo
+Status: done (2026-12-06). Columns are names only (no expressions); the index
+is built without CONCURRENTLY, inside the commit's transaction.
 
 ## M3 Navigate
 

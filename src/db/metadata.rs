@@ -131,6 +131,9 @@ pub struct TableIndex {
     pub include: Vec<String>,
     pub storage_parameters: Option<String>,
     pub comment: Option<String>,
+    /// The constraint the index backs (a primary key, a unique or exclusion
+    /// constraint); such an index goes only with its constraint.
+    pub constraint: Option<String>,
 }
 
 impl Connection {
@@ -225,7 +228,11 @@ impl Connection {
                               from pg_catalog.generate_series(idx.indnkeyatts + 1, idx.indnatts) as key
                               order by key) as include,
                         nullif(array_to_string(i.reloptions, ', '), '') as storage_parameters,
-                        pg_catalog.obj_description(i.oid, 'pg_class') as comment
+                        pg_catalog.obj_description(i.oid, 'pg_class') as comment,
+                        (select con.conname from pg_catalog.pg_constraint con
+                         where con.conindid = idx.indexrelid
+                           and con.conrelid = idx.indrelid
+                         limit 1) as constraint_name
                  from pg_catalog.pg_index idx
                  join pg_catalog.pg_class i on i.oid = idx.indexrelid
                  join pg_catalog.pg_class c on c.oid = idx.indrelid
@@ -247,6 +254,7 @@ impl Connection {
                     include: row.try_get("include")?,
                     storage_parameters: row.try_get("storage_parameters")?,
                     comment: row.try_get("comment")?,
+                    constraint: row.try_get("constraint_name")?,
                 })
             })
             .fetch_all(&mut **tx)

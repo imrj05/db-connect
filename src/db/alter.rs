@@ -107,6 +107,59 @@ pub fn alter_column(
     statements
 }
 
+/// A new index as the Index editor holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexDraft {
+    /// Empty: named after the table and its columns, `orders_customer_id_idx`.
+    pub name: String,
+    /// Column names, in index order.
+    pub columns: Vec<String>,
+    pub unique: bool,
+    /// The access method: `btree`, `hash`, `gin`, …
+    pub method: String,
+    /// A partial index's predicate, SQL as typed.
+    pub condition: Option<String>,
+}
+
+impl IndexDraft {
+    /// The name the index gets: the one typed, or one made from the table and
+    /// columns as PostgreSQL would choose (`_key` for unique, else `_idx`).
+    pub fn index_name(&self, table: &str) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        let suffix = if self.unique { "key" } else { "idx" };
+        format!("{table}_{}_{suffix}", self.columns.join("_"))
+    }
+}
+
+/// The statement that adds `index` to `schema.table`.
+pub fn create_index(schema: &str, table: &str, index: &IndexDraft) -> String {
+    let columns: Vec<String> = index
+        .columns
+        .iter()
+        .map(|column| quote_ident(column))
+        .collect();
+    let mut statement = format!(
+        "create {}index {} on {}.{} using {} ({})",
+        if index.unique { "unique " } else { "" },
+        quote_ident(&index.index_name(table)),
+        quote_ident(schema),
+        quote_ident(table),
+        quote_ident(index.method.trim()),
+        columns.join(", ")
+    );
+    if let Some(condition) = &index.condition {
+        statement.push_str(&format!(" where {}", condition.trim()));
+    }
+    statement
+}
+
+/// The statement that drops the index `name` in `schema`.
+pub fn drop_index(schema: &str, name: &str) -> String {
+    format!("drop index {}.{}", quote_ident(schema), quote_ident(name))
+}
+
 /// `text` as an SQL string literal.
 fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
@@ -208,6 +261,54 @@ mod tests {
         assert_eq!(
             alter_column("public", "orders", None, &total()),
             ["alter table \"public\".\"orders\" add column \"total\" numeric(12,2)"]
+        );
+    }
+
+    fn by_customer() -> IndexDraft {
+        IndexDraft {
+            name: String::new(),
+            columns: vec!["customer_id".into(), "placed_at".into()],
+            unique: false,
+            method: "btree".into(),
+            condition: None,
+        }
+    }
+
+    #[test]
+    fn an_index_is_named_on_the_chosen_columns() {
+        assert_eq!(
+            create_index("public", "orders", &by_customer()),
+            "create index \"orders_customer_id_placed_at_idx\" on \"public\".\"orders\" \
+             using \"btree\" (\"customer_id\", \"placed_at\")"
+        );
+        let unique = IndexDraft {
+            name: " one per day ".into(),
+            unique: true,
+            condition: Some("status <> 'cancelled'".into()),
+            ..by_customer()
+        };
+        assert_eq!(
+            create_index("s", "t", &unique),
+            "create unique index \"one per day\" on \"s\".\"t\" using \"btree\" \
+             (\"customer_id\", \"placed_at\") where status <> 'cancelled'"
+        );
+        let IndexDraft { name, .. } = &unique;
+        assert_eq!(name.trim(), unique.index_name("t"));
+        assert_eq!(
+            IndexDraft {
+                name: String::new(),
+                ..unique
+            }
+            .index_name("t"),
+            "t_customer_id_placed_at_key"
+        );
+    }
+
+    #[test]
+    fn dropping_names_the_index_in_its_schema() {
+        assert_eq!(
+            drop_index("public", "orders_customer_idx"),
+            "drop index \"public\".\"orders_customer_idx\""
         );
     }
 

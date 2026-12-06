@@ -276,6 +276,7 @@ checkbox above.
 - [x] Cancel a running query or a slow table load with ⌘. (S-008, 2026-12-06).
 - [x] Structure, Index and DDL views, with Checks and Triggers panels (S-010 to S-013, 2026-12-06).
 - [x] Add or change a column from the Structure view (S-014, 2026-12-06).
+- [x] Add or drop an index from the Index view (S-015, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -379,6 +380,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Add or drop an index (S-015); M2 is done. **+ Index** opens an
+  editor under the Index grid (columns, name, unique, method, condition), and
+  Enter or **Commit…** asks to run `create [unique] index … using … (…) [where
+  …]`; left blank, the name is made from the table and columns (`_idx`, or
+  `_key` when unique). Clicking an index selects it for **Drop Index…**, which
+  asks to run `drop index`; an index that backs a constraint (a primary key)
+  can't be dropped on its own, and the view says which constraint to drop
+  instead. Both go through the same confirmation as column changes, always,
+  and the grid reads the indexes again after. Known gaps: columns are names,
+  not expressions, and the index is built inside the transaction, not
+  `CONCURRENTLY`, so it blocks writes to the table while it builds. 2 unit
+  tests, 2 GPUI tests, a live test; driven on macOS: added `orders_status_idx`,
+  was refused dropping `orders_pkey`, dropped `orders_status_idx`.
 
 - **2026-12-06** — Add or change a column (S-014). Clicking a column in the
   Structure view opens an editor under the grid (name, type, nullable,
