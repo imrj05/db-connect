@@ -2248,7 +2248,10 @@ async fn adds_and_drops_an_index_that_the_reload_shows() {
         ]
     );
     let partial = &connection.table_indexes(schema, "orders").await.unwrap()[1];
-    assert_eq!(partial.condition.as_deref(), Some("(status <> 'cancelled'::text)"));
+    assert_eq!(
+        partial.condition.as_deref(),
+        Some("(status <> 'cancelled'::text)")
+    );
 
     connection
         .run_ddl(&[drop_index(schema, "orders_customer_id_placed_at_key")])
@@ -2261,6 +2264,87 @@ async fn adds_and_drops_an_index_that_the_reload_shows() {
         .await
         .expect_err("constraint");
     assert!(error.to_string().contains("constraint"), "{error}");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("drop schema");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn lists_materialized_views_and_functions_for_the_tree() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_tree";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.orders (id int primary key, customer int, paid bool)"),
+        format!("create view {schema}.open_orders as select * from {schema}.orders where not paid"),
+        format!(
+            "create materialized view {schema}.paid_orders as \
+             select * from {schema}.orders where paid"
+        ),
+        format!(
+            "create function {schema}.order_count(customer integer) returns bigint \
+             language sql as 'select count(*) from {schema}.orders o where o.customer = $1'"
+        ),
+        format!("create procedure {schema}.archive() language sql as 'select 1'"),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    let tables = connection.tables(schema).await.expect("tables");
+    let kinds: Vec<(&str, TableKind)> = tables
+        .iter()
+        .map(|table| (table.name.as_str(), table.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("open_orders", TableKind::View),
+            ("orders", TableKind::BaseTable),
+            ("paid_orders", TableKind::MaterializedView),
+        ]
+    );
+
+    let functions = connection.functions(schema).await.expect("functions");
+    let listed: Vec<(&str, &str, Option<&str>)> = functions
+        .iter()
+        .map(|function| {
+            (
+                function.name.as_str(),
+                function.arguments.as_str(),
+                function.result.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("archive", "", None),
+            ("order_count", "customer integer", Some("bigint")),
+        ]
+    );
+
+    // A materialized view's columns read like a table's, without a key.
+    let columns = connection
+        .columns(schema, "paid_orders")
+        .await
+        .expect("columns");
+    assert_eq!(columns.len(), 3);
+    assert!(columns.iter().all(|column| !column.primary_key));
+    let key: Vec<bool> = connection
+        .columns(schema, "orders")
+        .await
+        .expect("columns")
+        .iter()
+        .map(|column| column.primary_key)
+        .collect();
+    assert_eq!(key, [true, false, false]);
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

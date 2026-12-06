@@ -42,6 +42,12 @@ pub enum IconKind {
     LockOpen,
     /// Export.
     ArrowUpTray,
+    /// A view, in the sidebar tree.
+    Eye,
+    /// A materialized view: stored layers of a query's rows.
+    Square3Stack3d,
+    /// A function or procedure.
+    Variable,
 }
 
 /// How much emphasis an icon carries; decides the colour baked into the SVG.
@@ -57,7 +63,7 @@ pub enum IconTone {
     OnAccent,
 }
 
-const ALL: [IconKind; 18] = [
+const ALL: [IconKind; 21] = [
     IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
@@ -76,6 +82,9 @@ const ALL: [IconKind; 18] = [
     IconKind::LockClosed,
     IconKind::LockOpen,
     IconKind::ArrowUpTray,
+    IconKind::Eye,
+    IconKind::Square3Stack3d,
+    IconKind::Variable,
 ];
 
 impl IconKind {
@@ -104,6 +113,9 @@ impl IconKind {
             Self::LockClosed => "lock-closed",
             Self::LockOpen => "lock-open",
             Self::ArrowUpTray => "arrow-up-tray",
+            Self::Eye => "eye",
+            Self::Square3Stack3d => "square-3-stack-3d",
+            Self::Variable => "variable",
         }
     }
 
@@ -133,6 +145,9 @@ impl IconKind {
             Self::LockClosed => outline(icon_name::LockClosed),
             Self::LockOpen => outline(icon_name::LockOpen),
             Self::ArrowUpTray => outline(icon_name::ArrowUpTray),
+            Self::Eye => outline(icon_name::Eye),
+            Self::Square3Stack3d => outline(icon_name::Square3Stack3d),
+            Self::Variable => outline(icon_name::Variable),
         }
     }
 }

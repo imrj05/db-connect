@@ -18,7 +18,8 @@ pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft}
 pub use constraints::{Check, Trigger};
 pub use ddl::TableDdl;
 pub use metadata::{
-    Column, StructureColumn, Table, TableColumns, TableIndex, TableKind, CATALOG_COLUMN_LIMIT,
+    Column, Function, StructureColumn, Table, TableColumns, TableIndex, TableKind,
+    CATALOG_COLUMN_LIMIT,
 };
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome};

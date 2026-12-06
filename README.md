@@ -114,6 +114,11 @@ DB_CONNECT_SECRETS=memory cargo run
 
 ## Table browsing
 
+In the sidebar, a schema lists its tables, views and materialized views, each
+with its own icon, then its functions. The chevron beside a table shows its
+columns and their types, with a key on the primary key; clicking the name opens
+it.
+
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary
 key that covers all their rows have **Prev** and **Next** controls for 1,000-row

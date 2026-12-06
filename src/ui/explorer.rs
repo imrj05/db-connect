@@ -1,5 +1,10 @@
 //! The schema tree shown in the sidebar.
 //!
+//! A schema lists its tables, views and materialized views (each with its own
+//! icon), then a Functions group. A relation's chevron shows its columns with
+//! their types, the primary key marked; clicking the relation opens it. Each
+//! level is read the first time it is opened.
+//!
 //! Uses the workspace's connection to load metadata; the workspace closes the pool.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +13,7 @@ use gpui::{div, prelude::*, px, Context, ElementId, EventEmitter, Task, Window};
 
 use super::components::{EmptyState, ListRow};
 use super::tabs::TableRef;
-use crate::db::{self, Connection, Table, TableKind};
+use crate::db::{self, Column, Connection, Function, Table, TableKind};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
@@ -28,6 +33,12 @@ pub struct Explorer {
     _schemas_load: Task<()>,
     expanded: HashSet<String>,
     tables: HashMap<String, Load<Vec<Table>>>,
+    functions: HashMap<String, Load<Vec<Function>>>,
+    /// Schemas whose Functions group is open.
+    functions_open: HashSet<String>,
+    /// Relations whose columns are shown, and the columns read.
+    columns_open: HashSet<TableRef>,
+    columns: HashMap<TableRef, Load<Vec<Column>>>,
     /// The table in front in the tab strip, highlighted in the tree.
     selected: Option<TableRef>,
 }
@@ -55,6 +66,10 @@ impl Explorer {
             _schemas_load: schemas_load,
             expanded: HashSet::new(),
             tables: HashMap::new(),
+            functions: HashMap::new(),
+            functions_open: HashSet::new(),
+            columns_open: HashSet::new(),
+            columns: HashMap::new(),
             selected: None,
         }
     }
@@ -80,7 +95,75 @@ impl Explorer {
         ) {
             self.load_tables(schema, cx);
         }
+        if !matches!(
+            self.functions.get(schema),
+            Some(Load::Ready(_) | Load::Loading)
+        ) {
+            self.load_functions(schema, cx);
+        }
         cx.notify();
+    }
+
+    fn toggle_functions(&mut self, schema: &str, cx: &mut Context<Self>) {
+        if !self.functions_open.remove(schema) {
+            self.functions_open.insert(schema.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Shows or hides `table`'s columns, reading them the first time.
+    fn toggle_columns(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        if self.columns_open.remove(&table) {
+            cx.notify();
+            return;
+        }
+        self.columns_open.insert(table.clone());
+        if !matches!(
+            self.columns.get(&table),
+            Some(Load::Ready(_) | Load::Loading)
+        ) {
+            self.columns.insert(table.clone(), Load::Loading);
+            let connection = self.connection.clone();
+            cx.spawn(async move |this, cx| {
+                let read = table.clone();
+                let result =
+                    db::run(async move { connection.columns(&read.schema, &read.name).await })
+                        .await;
+                let _ = this.update(cx, move |explorer, cx| {
+                    explorer.columns.insert(
+                        table,
+                        match result {
+                            Ok(columns) => Load::Ready(columns),
+                            Err(error) => Load::Failed(error.to_string()),
+                        },
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn load_functions(&mut self, schema: &str, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let name = schema.to_string();
+        let lookup = name.clone();
+        self.functions.insert(name.clone(), Load::Loading);
+        cx.spawn(async move |this, cx| {
+            let result = db::run(async move { connection.functions(&name).await }).await;
+            let _ = this.update(cx, move |explorer, cx| {
+                explorer.functions.insert(
+                    lookup,
+                    match result {
+                        Ok(functions) => Load::Ready(functions),
+                        Err(error) => Load::Failed(error.to_string()),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_tables(&mut self, schema: &str, cx: &mut Context<Self>) {
@@ -138,22 +221,39 @@ impl Explorer {
                 for table in tables {
                     let target = TableRef::new(&table.schema, &table.name);
                     let selected = self.selected.as_ref() == Some(&target);
+                    let open = self.columns_open.contains(&target);
+                    let (icon, detail) = match table.kind {
+                        TableKind::BaseTable => (IconKind::TableCells, None),
+                        TableKind::View => (IconKind::Eye, Some("view")),
+                        TableKind::MaterializedView => {
+                            (IconKind::Square3Stack3d, Some("materialized"))
+                        }
+                    };
+                    let toggled = target.clone();
+                    let opened = target.clone();
+                    let explorer = cx.entity().downgrade();
                     let mut row = ListRow::new(
                         ElementId::Name(format!("table-{}-{}", table.schema, table.name).into()),
                         table.name.clone(),
                     )
-                    .icon(IconKind::TableCells.path(IconTone::Muted))
+                    .disclosure(open, move |_, cx| {
+                        let _ = explorer.update(cx, |explorer, cx| {
+                            explorer.toggle_columns(toggled.clone(), cx)
+                        });
+                    })
+                    .icon(icon.path(IconTone::Muted))
                     .on_sidebar()
                     .selected(selected)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenTable(target.clone()));
+                        cx.emit(OpenTable(opened.clone()));
                     }));
-
-                    if table.kind == TableKind::View {
-                        row = row.detail("view");
+                    if let Some(detail) = detail {
+                        row = row.detail(detail);
                     }
-
                     column = column.child(row);
+                    if open {
+                        column = column.child(self.columns_of(&target, theme));
+                    }
                 }
             }
             _ => {
@@ -161,8 +261,136 @@ impl Explorer {
             }
         }
 
-        column
+        column.children(self.functions_group(schema, theme, cx))
     }
+
+    /// A relation's columns, each with its type; the primary key has a key.
+    fn columns_of(&self, table: &TableRef, theme: Theme) -> impl IntoElement {
+        let mut list = div().flex().flex_col().pl(px(24.0));
+        match self.columns.get(table) {
+            Some(Load::Ready(columns)) if columns.is_empty() => {
+                list = list.child(note("No columns", theme.sidebar_text_muted));
+            }
+            Some(Load::Ready(columns)) => {
+                for column in columns {
+                    let mut row = ListRow::new(
+                        ElementId::Name(
+                            format!("column-{}-{}-{}", table.schema, table.name, column.name)
+                                .into(),
+                        ),
+                        column.name.clone(),
+                    )
+                    .detail(short(&column.sql_type))
+                    .on_sidebar();
+                    if column.primary_key {
+                        row = row.icon(IconKind::Key.path(IconTone::Muted));
+                        list = list.child(row);
+                    } else {
+                        // Names line up with the key column's, after its icon.
+                        list = list.child(div().pl(px(24.0)).child(row));
+                    }
+                }
+            }
+            Some(Load::Failed(message)) => {
+                list = list.child(note(message, theme.sidebar_danger));
+            }
+            _ => list = list.child(note("Loading columns…", theme.sidebar_text_muted)),
+        }
+        list
+    }
+
+    /// The schema's Functions group: a closed row with a count, and the
+    /// functions with their arguments when open. Left out when there are none.
+    fn functions_group(
+        &self,
+        schema: &str,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let Some(Load::Ready(functions)) = self.functions.get(schema) else {
+            return match self.functions.get(schema) {
+                Some(Load::Failed(message)) => {
+                    Some(div().child(note(message, theme.sidebar_danger)))
+                }
+                _ => None,
+            };
+        };
+        if functions.is_empty() {
+            return None;
+        }
+        let open = self.functions_open.contains(schema);
+        let toggled = schema.to_string();
+        let explorer = cx.entity().downgrade();
+        let header = ListRow::new(
+            ElementId::Name(format!("functions-{schema}").into()),
+            "Functions",
+        )
+        .disclosure(open, move |_, cx| {
+            let _ = explorer.update(cx, |explorer, cx| explorer.toggle_functions(&toggled, cx));
+        })
+        .detail(functions.len().to_string())
+        .on_sidebar()
+        .on_click({
+            let toggled = schema.to_string();
+            cx.listener(move |explorer, _, _, cx| explorer.toggle_functions(&toggled, cx))
+        });
+        let mut group = div().flex().flex_col().child(header);
+        if open {
+            let mut list = div().flex().flex_col().pl(px(24.0));
+            for function in functions {
+                let mut row = ListRow::new(
+                    ElementId::Name(
+                        format!(
+                            "function-{}-{}({})",
+                            function.schema, function.name, function.arguments
+                        )
+                        .into(),
+                    ),
+                    function.name.clone(),
+                )
+                .icon(IconKind::Variable.path(IconTone::Muted))
+                .on_sidebar();
+                // The sidebar is narrow: arguments show only to tell
+                // overloads of one name apart.
+                if overloaded(functions, &function.name) {
+                    row = row.detail(cut(&format!("({})", function.arguments), ARGUMENT_CHARS));
+                }
+                list = list.child(row);
+            }
+            group = group.child(list);
+        }
+        Some(group)
+    }
+}
+
+/// The longest detail a tree row shows: it never shrinks, so a long one
+/// would squeeze the name out.
+const DETAIL_CHARS: usize = 24;
+
+/// A function's arguments get less: its name is what tells functions apart.
+const ARGUMENT_CHARS: usize = 12;
+
+/// Whether more than one of `functions` is called `name`.
+fn overloaded(functions: &[Function], name: &str) -> bool {
+    functions
+        .iter()
+        .filter(|function| function.name == name)
+        .nth(1)
+        .is_some()
+}
+
+/// `text`, cut to [`DETAIL_CHARS`] with an ellipsis.
+fn short(text: &str) -> String {
+    cut(text, DETAIL_CHARS)
+}
+
+/// `text`, cut to `limit` characters with an ellipsis.
+fn cut(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(limit - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 fn note(text: &str, color: gpui::Rgba) -> impl IntoElement {
@@ -201,5 +429,41 @@ impl Render for Explorer {
         }
 
         column
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_details_are_cut_with_an_ellipsis() {
+        assert_eq!(short("integer"), "integer");
+        assert_eq!(short(&"x".repeat(DETAIL_CHARS)), "x".repeat(DETAIL_CHARS));
+        let cut = short("(customer integer, since timestamp with time zone)");
+        assert_eq!(cut, "(customer integer, sinc…");
+        assert_eq!(cut.chars().count(), DETAIL_CHARS);
+        assert_eq!(
+            super::cut("(customer integer)", ARGUMENT_CHARS),
+            "(customer i…"
+        );
+        assert_eq!(super::cut("()", ARGUMENT_CHARS), "()");
+    }
+
+    #[test]
+    fn arguments_show_only_for_overloads() {
+        let function = |name: &str, arguments: &str| Function {
+            schema: "public".into(),
+            name: name.into(),
+            arguments: arguments.into(),
+            result: Some("bigint".into()),
+        };
+        let functions = [
+            function("order_count", "customer integer"),
+            function("total", "integer"),
+            function("total", "integer, date"),
+        ];
+        assert!(!overloaded(&functions, "order_count"));
+        assert!(overloaded(&functions, "total"));
     }
 }

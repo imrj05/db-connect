@@ -175,7 +175,8 @@ Screens: 09-tree-expanded.jpg
 Acceptance:
 - [live] `paid_orders` is listed as a materialized view and `order_count` as a function.
 - [snap] Columns show their type, the primary key has a key mark, and each kind has its own icon.
-Status: todo
+Status: done (2026-12-06). Functions are listed, not opened; their arguments
+show only to tell overloads apart.
 
 ### S-021 Preview a table with a single click
 As the user, I single-click tables to look through them in one preview tab,

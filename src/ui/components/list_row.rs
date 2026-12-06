@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, svg, App, ClickEvent, ElementId, SharedString, Window};
 
+use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
 /// Which surface the row sits on; picks the matching palette.
@@ -24,7 +25,17 @@ pub struct ListRow {
     selected: bool,
     tone: ListRowTone,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    disclosure: Option<Disclosure>,
 }
+
+/// A chevron before the icon that shows or hides the row's children, apart
+/// from what clicking the row does.
+struct Disclosure {
+    expanded: bool,
+    on_toggle: OnToggle,
+}
+
+type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl ListRow {
     /// `id` must be unique among the elements of the containing view.
@@ -37,7 +48,22 @@ impl ListRow {
             selected: false,
             tone: ListRowTone::Canvas,
             on_click: None,
+            disclosure: None,
         }
+    }
+
+    /// A chevron before the icon: down when `expanded`. Clicking it calls
+    /// `on_toggle` and not the row's own click.
+    pub fn disclosure(
+        mut self,
+        expanded: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.disclosure = Some(Disclosure {
+            expanded,
+            on_toggle: Rc::new(on_toggle),
+        });
+        self
     }
 
     /// A leading icon, given as an asset path.
@@ -92,6 +118,37 @@ impl RenderOnce for ListRow {
         };
 
         let mut content = div().flex_1().min_w(px(0.0)).flex().items_center().gap_2();
+
+        if let Some(disclosure) = self.disclosure {
+            let chevron = if disclosure.expanded {
+                IconKind::ChevronDown
+            } else {
+                IconKind::ChevronRight
+            };
+            let id = ElementId::Name(format!("{}-disclosure", self.id).into());
+            let on_toggle = disclosure.on_toggle;
+            content = content.child(
+                div()
+                    .id(id)
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_toggle(window, cx);
+                    })
+                    .child(
+                        svg()
+                            .path(chevron.path(IconTone::Muted))
+                            .size(px(12.0))
+                            .text_color(detail_color),
+                    ),
+            );
+        }
 
         if let Some(icon) = self.icon {
             content = content.child(

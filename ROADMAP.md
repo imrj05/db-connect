@@ -277,6 +277,7 @@ checkbox above.
 - [x] Structure, Index and DDL views, with Checks and Triggers panels (S-010 to S-013, 2026-12-06).
 - [x] Add or change a column from the Structure view (S-014, 2026-12-06).
 - [x] Add or drop an index from the Index view (S-015, 2026-12-06).
+- [x] Columns, functions and materialized views in the sidebar tree (S-020, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -380,6 +381,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — The sidebar tree (S-020). A schema lists tables, views and
+  materialized views, each with its own icon (views and materialized views also
+  say so), then a Functions group with a count. A relation's chevron shows its
+  columns with their types and a key on the primary key, without opening it;
+  clicking the name still opens it. Tables are now read from `pg_class`, as
+  `information_schema.tables` leaves materialized views out, and a
+  materialized view's Structure reads its columns. Functions and procedures
+  come from `pg_proc`, leaving out aggregates, window functions and extension
+  members; their arguments show only to tell overloads apart, since the
+  sidebar is narrow, and they can't be opened yet. ListRow gained a
+  disclosure chevron that toggles apart from the row's click. 2 unit tests, a
+  live test; driven on macOS with a throwaway schema, since dropped.
 
 - **2026-12-06** — Add or drop an index (S-015); M2 is done. **+ Index** opens an
   editor under the Index grid (columns, name, unique, method, condition), and

@@ -1,4 +1,4 @@
-//! The database's structure: schemas, tables, and views.
+//! The database's structure: schemas, tables, views, and functions.
 
 use sqlx::{postgres::PgRow, query_scalar, Row};
 
@@ -14,8 +14,21 @@ pub struct Table {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableKind {
+    /// A table, partitioned table, or foreign table.
     BaseTable,
     View,
+    MaterializedView,
+}
+
+/// A function or procedure in a schema, as the sidebar lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub schema: String,
+    pub name: String,
+    /// The arguments as SQL writes them: `customer integer, since date`.
+    pub arguments: String,
+    /// What it returns (`bigint`, `SETOF orders`); `None` for a procedure.
+    pub result: Option<String>,
 }
 
 /// A column of a table, as completion and the grid need it.
@@ -67,13 +80,22 @@ impl Connection {
         .map_err(DbError::from_sqlx)
     }
 
-    /// Lists the tables and views in `schema`, ordered by name.
+    /// Lists the tables, views and materialized views in `schema` that the
+    /// user owns or holds a privilege on, ordered by name.
+    ///
+    /// Read from `pg_class`, not `information_schema.tables`, which leaves
+    /// materialized views out.
     pub async fn tables(&self, schema: &str) -> Result<Vec<Table>, DbError> {
         let rows = sqlx::query(
-            "select table_name, table_type
-             from information_schema.tables
-             where table_schema = $1
-             order by table_name",
+            "select c.relname as name, c.relkind::text as kind
+             from pg_catalog.pg_class c
+             join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+             where n.nspname = $1
+               and c.relkind in ('r', 'p', 'f', 'v', 'm')
+               and (pg_catalog.pg_has_role(c.relowner, 'USAGE')
+                    or pg_catalog.has_table_privilege(c.oid,
+                         'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'))
+             order by c.relname",
         )
         .bind(schema)
         .fetch_all(self.pool())
@@ -82,17 +104,51 @@ impl Connection {
 
         rows.into_iter()
             .map(|row| {
-                let name: String = row.try_get("table_name").map_err(DbError::from_sqlx)?;
-                let table_type: String = row.try_get("table_type").map_err(DbError::from_sqlx)?;
-
+                let name: String = row.try_get("name").map_err(DbError::from_sqlx)?;
+                let kind: String = row.try_get("kind").map_err(DbError::from_sqlx)?;
                 Ok(Table {
                     schema: schema.to_string(),
                     name,
-                    kind: if table_type == "VIEW" {
-                        TableKind::View
-                    } else {
-                        TableKind::BaseTable
+                    kind: match kind.as_str() {
+                        "v" => TableKind::View,
+                        "m" => TableKind::MaterializedView,
+                        _ => TableKind::BaseTable,
                     },
+                })
+            })
+            .collect()
+    }
+
+    /// Lists the functions and procedures in `schema`, by name then
+    /// arguments. Aggregates, window functions, and the members of an
+    /// extension (`pgcrypto`'s dozens) are left out.
+    pub async fn functions(&self, schema: &str) -> Result<Vec<Function>, DbError> {
+        let rows = sqlx::query(
+            "select p.proname as name,
+                    pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
+                    case when p.prokind = 'p' then null
+                         else pg_catalog.pg_get_function_result(p.oid) end as result
+             from pg_catalog.pg_proc p
+             join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+             where n.nspname = $1
+               and p.prokind in ('f', 'p')
+               and not exists (select 1 from pg_catalog.pg_depend d
+                               where d.classid = 'pg_catalog.pg_proc'::regclass
+                                 and d.objid = p.oid and d.deptype = 'e')
+             order by p.proname, 2",
+        )
+        .bind(schema)
+        .fetch_all(self.pool())
+        .await
+        .map_err(DbError::from_sqlx)?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(Function {
+                    schema: schema.to_string(),
+                    name: row.try_get("name").map_err(DbError::from_sqlx)?,
+                    arguments: row.try_get("arguments").map_err(DbError::from_sqlx)?,
+                    result: row.try_get("result").map_err(DbError::from_sqlx)?,
                 })
             })
             .collect()
@@ -180,7 +236,7 @@ impl Connection {
                  left join pg_catalog.pg_constraint pk on pk.conrelid = c.oid and pk.contype = 'p'
                  where n.nspname = $1
                    and c.relname = $2
-                   and c.relkind in ('r', 'v', 'f', 'p')
+                   and c.relkind in ('r', 'v', 'm', 'f', 'p')
                    and a.attnum > 0 and not a.attisdropped
                    and not pg_catalog.pg_is_other_temp_schema(n.oid)
                    and (pg_catalog.pg_has_role(c.relowner, 'USAGE')
