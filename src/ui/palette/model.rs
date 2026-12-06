@@ -15,6 +15,9 @@ pub enum Action {
     /// The selected cell's whole value, in the cell viewer.
     ViewCell,
     CopyRowsAsCsv,
+    /// The selected cell, or that column of the selected rows, as a pending edit.
+    SetNull,
+    SetDefault,
     /// The export sheet.
     Export,
     GoBack,
@@ -44,6 +47,8 @@ impl Action {
             Self::ShowFilters => "Filter Rows",
             Self::ViewCell => "Show Cell Value",
             Self::CopyRowsAsCsv => "Copy Rows as CSV",
+            Self::SetNull => "Set Cell to NULL",
+            Self::SetDefault => "Set Cell to Default",
             Self::Export => "Export…",
             Self::GoBack => "Go Back",
             Self::GoForward => "Go Forward",
@@ -71,6 +76,8 @@ impl Action {
             Self::ShowFilters => pick(mac, "⌘F", "Ctrl+F"),
             Self::ViewCell => pick(mac, "⌘Y", "Ctrl+Y"),
             Self::CopyRowsAsCsv => pick(mac, "⇧⌘C", "Ctrl+Shift+C"),
+            Self::SetNull => pick(mac, "⌥⌫", "Alt+Backspace"),
+            Self::SetDefault => pick(mac, "⌥⇧⌫", "Alt+Shift+Backspace"),
             Self::Export => pick(mac, "⇧⌘E", "Ctrl+Shift+E"),
             Self::GoBack => pick(mac, "⌘[", "Alt+Left"),
             Self::GoForward => pick(mac, "⌘]", "Alt+Right"),

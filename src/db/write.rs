@@ -7,7 +7,8 @@
 //! row can be deleted and one with the same key added in a single commit. Every value is
 //! a bound parameter, sent as text and cast to the column's own type
 //! (`$1::text::integer`), so whatever someone typed never becomes SQL text and
-//! the server parses it exactly as `psql` would. Every statement must change
+//! the server parses it exactly as `psql` would. NULL and a column's default
+//! are the keywords `null` and `default`, never a value. Every statement must change
 //! exactly the rows it names, and all of them run in one transaction: one failure (a bad
 //! value, a row that changed or vanished since it was read) rolls back every
 //! one, and the changes stay pending.
@@ -25,14 +26,17 @@ pub struct CellValue {
 }
 
 /// The new values for one row, found by its primary key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowUpdate {
     /// The row's primary key, as it was read.
     pub key: Vec<CellValue>,
     pub set: Vec<CellValue>,
+    /// Columns set back to their defaults.
+    pub defaults: Vec<String>,
 }
 
-/// A new row: the columns filled in. The rest take their defaults.
+/// A new row: the columns filled in (a `None` value is NULL). The rest take
+/// their defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowInsert {
     pub values: Vec<CellValue>,
@@ -88,16 +92,28 @@ pub struct WriteStatement {
 /// The parameterised statement that writes `update` to `schema.table`.
 pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteStatement {
     let mut values = Vec::new();
+    let set = update
+        .set
+        .iter()
+        .map(|cell| {
+            format!(
+                "{} = {}",
+                quote_ident(&cell.column),
+                value(&mut values, cell)
+            )
+        })
+        .chain(
+            update
+                .defaults
+                .iter()
+                .map(|column| format!("{} = default", quote_ident(column))),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut placeholder = |cell: &CellValue| {
         values.push(cell.value.clone());
         format!("${}::text::{}", values.len(), cell.sql_type)
     };
-    let set = update
-        .set
-        .iter()
-        .map(|cell| format!("{} = {}", quote_ident(&cell.column), placeholder(cell)))
-        .collect::<Vec<_>>()
-        .join(", ");
     let key = update
         .key
         .iter()
@@ -177,11 +193,11 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
         .iter()
         .map(|cell| quote_ident(&cell.column))
         .collect();
+    let mut values = Vec::new();
     let placeholders: Vec<String> = insert
         .values
         .iter()
-        .enumerate()
-        .map(|(index, cell)| format!("${}::text::{}", index + 1, cell.sql_type))
+        .map(|cell| value(&mut values, cell))
         .collect();
     WriteStatement {
         sql: format!(
@@ -189,18 +205,26 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
             columns.join(", "),
             placeholders.join(", ")
         ),
-        values: insert
-            .values
-            .iter()
-            .map(|cell| cell.value.clone())
-            .collect(),
+        values,
         key: None,
         rows: 1,
     }
 }
 
+/// A value to write: a parameter cast to the column's type, or the keyword
+/// `null`, which needs no cast.
+fn value(values: &mut Vec<Option<String>>, cell: &CellValue) -> String {
+    match &cell.value {
+        Some(text) => {
+            values.push(Some(text.clone()));
+            format!("${}::text::{}", values.len(), cell.sql_type)
+        }
+        None => "null".into(),
+    }
+}
+
 /// `statement` with each `$n::text` parameter replaced by its value as a
-/// quoted literal (`'Ada'::text`, `null::integer`), for a person to read or
+/// quoted literal (`'Ada'::text`), for a person to read or
 /// copy. Made from the statement that is sent, so it can't differ from what
 /// runs; it is never sent itself.
 pub fn preview(statement: &WriteStatement) -> String {
@@ -321,6 +345,7 @@ mod tests {
                 cell("title", "text", Some("It's new")),
                 cell("status", "public.order_status", None),
             ],
+            defaults: vec!["updated_at".into()],
         }
     }
 
@@ -330,11 +355,11 @@ mod tests {
         assert_eq!(
             statement.sql,
             "update \"public\".\"orders\" set \"title\" = $1::text::text, \
-             \"status\" = $2::text::public.order_status where \"id\" = $3::text::integer"
+             \"status\" = null, \"updated_at\" = default where \"id\" = $2::text::integer"
         );
         assert_eq!(
             statement.values,
-            [Some("It's new".to_string()), None, Some("2".to_string())]
+            [Some("It's new".to_string()), Some("2".to_string())]
         );
     }
 
@@ -345,8 +370,8 @@ mod tests {
         let statement = update_statement("s", "order_items", &update);
         assert!(statement
             .sql
-            .ends_with("where \"id\" = $3::text::integer and \"line\" = $4::text::smallint"));
-        assert_eq!(statement.values.len(), 4);
+            .ends_with("where \"id\" = $2::text::integer and \"line\" = $3::text::smallint"));
+        assert_eq!(statement.values.len(), 3);
     }
 
     #[test]
@@ -364,7 +389,35 @@ mod tests {
         assert_eq!(
             preview(&update_statement("public", "orders", &update())),
             "update \"public\".\"orders\" set \"title\" = 'It''s new'::text, \
-             \"status\" = null::public.order_status where \"id\" = '2'::integer;"
+             \"status\" = null, \"updated_at\" = default where \"id\" = '2'::integer;"
+        );
+    }
+
+    #[test]
+    fn null_and_default_are_keywords_not_strings() {
+        let update = RowUpdate {
+            key: vec![cell("id", "integer", Some("1"))],
+            set: vec![
+                cell("note", "text", None),
+                cell("word", "text", Some("NULL")),
+            ],
+            defaults: vec!["status".into()],
+        };
+        let statement = update_statement("s", "t", &update);
+        assert_eq!(
+            statement.sql,
+            "update \"s\".\"t\" set \"note\" = null, \"word\" = $1::text::text, \
+             \"status\" = default where \"id\" = $2::text::integer"
+        );
+        // The text NULL is a value; NULL and DEFAULT are never sent as one.
+        assert_eq!(
+            statement.values,
+            [Some("NULL".to_string()), Some("1".to_string())]
+        );
+        assert_eq!(
+            preview(&statement),
+            "update \"s\".\"t\" set \"note\" = null, \"word\" = 'NULL'::text, \
+             \"status\" = default where \"id\" = '1'::integer;"
         );
     }
 
@@ -376,6 +429,7 @@ mod tests {
             set: (0..9)
                 .map(|n| cell(&format!("c{n}"), "text", Some(&format!("v{n}"))))
                 .collect(),
+            ..RowUpdate::default()
         };
         let statement = update_statement("s", "t", &update);
         let preview = preview(&statement);
@@ -392,13 +446,16 @@ mod tests {
     #[test]
     fn a_value_that_looks_like_a_parameter_stays_as_typed() {
         let mut update = update();
-        update.set[0].value = Some("$3::text costs $5".into());
+        update.set[0].value = Some("$2::text costs $5".into());
         let preview = preview(&update_statement("public", "orders", &update));
         assert!(
-            preview.contains("\"title\" = '$3::text costs $5'::text"),
+            preview.contains("\"title\" = '$2::text costs $5'::text"),
             "{preview}"
         );
-        assert!(preview.ends_with("where \"id\" = '2'::integer;"));
+        assert!(
+            preview.ends_with("where \"id\" = '2'::integer;"),
+            "{preview}"
+        );
     }
 
     #[test]
@@ -414,16 +471,16 @@ mod tests {
         assert_eq!(
             statement.sql,
             "insert into \"public\".\"products\" (\"title\", \"price\", \"note\") \
-             values ($1::text::text, $2::text::numeric, $3::text::text)"
+             values ($1::text::text, $2::text::numeric, null)"
         );
         assert_eq!(
             statement.values,
-            [Some("Lamp".to_string()), Some("9.5".to_string()), None]
+            [Some("Lamp".to_string()), Some("9.5".to_string())]
         );
         assert_eq!(
             preview(&statement),
             "insert into \"public\".\"products\" (\"title\", \"price\", \"note\") \
-             values ('Lamp'::text, '9.5'::numeric, null::text);"
+             values ('Lamp'::text, '9.5'::numeric, null);"
         );
     }
 

@@ -150,6 +150,8 @@ the corner, and their rows get a dot. A bar above the footer counts the
 changes. ⌘I or **+ Row** adds a row, green until it is committed; cells you
 leave empty take the column's default. Delete (or Backspace) marks the selected
 rows for deletion, struck through on red; Delete again takes the mark off.
+⌥⌫ sets the selected cell to NULL and ⌥⇧⌫ to its column's default (Alt+Backspace
+and Alt+Shift+Backspace elsewhere), for each selected row when there are several.
 **Review** shows the exact SQL a commit
 runs, with **Copy**; **Commit** (⌘S) writes them all in one transaction and
 reads the page again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any

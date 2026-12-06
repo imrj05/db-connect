@@ -81,7 +81,8 @@ Depends: S-001
 Acceptance:
 - [unit] NULL and DEFAULT are written as keywords, not strings.
 - [snap] The pending cell shows NULL drawn muted.
-Status: todo
+Status: done (2026-12-06). There is no cell menu yet: the command palette
+offers "Set Cell to NULL" and "Set Cell to Default" instead.
 
 ### S-007 Edit fields in the inspector
 As the user, I change a field in the inspector and it becomes a pending edit

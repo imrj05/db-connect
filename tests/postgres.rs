@@ -808,7 +808,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
         format!("create type {schema}.mood as enum ('ok', 'great')"),
         format!(
             "create table {schema}.people (id int primary key, name text, \
-             mood {schema}.mood, score numeric, tags text[])"
+             mood {schema}.mood, score numeric default 0, tags text[])"
         ),
         format!(
             "insert into {schema}.people values \
@@ -859,6 +859,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                         cell("mood", &format!("{schema}.mood"), Some("great")),
                         cell("tags", "text[]", Some("{a,b}")),
                     ],
+                    ..Default::default()
                 },
                 RowUpdate {
                     key: key("2"),
@@ -866,6 +867,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                         cell("score", "numeric", Some("3.25")),
                         cell("name", "text", None),
                     ],
+                    ..Default::default()
                 },
             ]),
         )
@@ -895,10 +897,12 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                 RowUpdate {
                     key: key("1"),
                     set: vec![cell("name", "text", Some("lost"))],
+                    ..Default::default()
                 },
                 RowUpdate {
                     key: key("2"),
                     set: vec![cell("score", "numeric", Some("not a number"))],
+                    ..Default::default()
                 },
             ]),
         )
@@ -915,6 +919,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
             &updates(vec![RowUpdate {
                 key: key("9"),
                 set: vec![cell("name", "text", Some("ghost"))],
+                ..Default::default()
             }]),
         )
         .await
@@ -923,6 +928,29 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
         error.to_string(),
         "The row where id = 9 no longer exists. Nothing was saved."
     );
+
+    // NULL and DEFAULT are keywords: the column's default is filled in by
+    // the server, and the text "NULL" stays text.
+    let changed = connection
+        .write_changes(
+            schema,
+            "people",
+            &updates(vec![RowUpdate {
+                key: key("1"),
+                set: vec![
+                    cell("tags", "text[]", None),
+                    cell("name", "text", Some("NULL")),
+                ],
+                defaults: vec!["score".into()],
+            }]),
+        )
+        .await
+        .expect("null and default");
+    assert_eq!(changed, 1);
+    let row = &read().await[0];
+    assert_eq!(row[1].as_deref(), Some("NULL"));
+    assert_eq!(row[3].as_deref(), Some("0"));
+    assert_eq!(row[4], None);
 
     // Added rows: filled columns are sent, the rest take their defaults.
     connection

@@ -25,7 +25,9 @@
 //! and their rows get a dot in the gutter. Nothing reaches the server until a
 //! commit. Delete (or Backspace) marks the selected rows, or the current one,
 //! for deletion: struck through on red until a commit, and Delete again on
-//! them takes the mark off; an added row is simply removed. Query results,
+//! them takes the mark off; an added row is simply removed. ⌥⌫ sets the
+//! selected cell (or that column of the selected rows) to NULL, and ⌥⇧⌫ to
+//! the column's default, drawn as a muted NULL or DEFAULT until a commit. Query results,
 //! views, and keyless tables stay read-only, and Enter
 //! there says why in the footer; a double-click opens the cell viewer instead.
 //!
@@ -43,7 +45,7 @@ use gpui::{
     ScrollHandle, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
-use super::edits::{self, Deletion, Edits};
+use super::edits::{self, Deletion, Edits, Entry};
 use super::model::{self, Cell};
 use crate::db::{RowSet, Sort, SortDirection, TableChanges};
 use crate::export;
@@ -72,7 +74,9 @@ actions!(
         ToggleRowSelection,
         CopyRowsAsCsv,
         EditCell,
-        DeleteRows
+        DeleteRows,
+        SetNull,
+        SetDefault
     ]
 );
 
@@ -116,6 +120,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", EditCell, Some(CONTEXT)),
         KeyBinding::new("backspace", DeleteRows, Some(CONTEXT)),
         KeyBinding::new("delete", DeleteRows, Some(CONTEXT)),
+        KeyBinding::new("alt-backspace", SetNull, Some(CONTEXT)),
+        KeyBinding::new("alt-shift-backspace", SetDefault, Some(CONTEXT)),
     ]);
 }
 
@@ -401,6 +407,54 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// ⌥⌫ and ⌥⇧⌫: sets the selected cell to NULL or to its column's
+    /// default, as a pending edit; with rows selected, that column of each.
+    /// Rows to delete are skipped.
+    pub fn set_null(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_entry(Entry::Null, window, cx);
+    }
+
+    pub fn set_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_entry(Entry::Default, window, cx);
+    }
+
+    fn set_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor(window, cx);
+        let (Some(grid), Some(selected)) = (&self.grid, self.selected) else {
+            return;
+        };
+        let edits = match &mut self.edits {
+            Ok(edits) => edits,
+            Err(reason) => {
+                self.notice = Some(reason.clone());
+                cx.notify();
+                return;
+            }
+        };
+        let rows: Vec<usize> = if self.marked.is_empty() {
+            vec![selected.row]
+        } else {
+            self.marked.iter().copied().collect()
+        };
+        let rows: Vec<usize> = rows
+            .into_iter()
+            .filter(|&row| !edits.is_deleted(row))
+            .collect();
+        if rows.is_empty() {
+            self.notice = Some("This row will be deleted: press Delete to keep it".into());
+            cx.notify();
+            return;
+        }
+        for row in rows {
+            let cell = Cell {
+                row,
+                column: selected.column,
+            };
+            edits.set(&grid.set, cell, entry.clone());
+        }
+        cx.notify();
+    }
+
     /// Whether a cell's editor is open.
     #[cfg(test)]
     pub(super) fn is_editing(&self) -> bool {
@@ -476,17 +530,21 @@ impl ResultGrid {
         self.edits.as_ref().ok().map(Edits::len)
     }
 
-    /// The value `cell` shows: its pending edit, else the value read. An
-    /// added row's untouched cell shows as `None`.
-    fn value(&self, grid: &Grid, cell: Cell) -> Option<String> {
+    /// What `cell` shows: its pending edit, else the value read.
+    fn entry(&self, grid: &Grid, cell: Cell) -> Entry {
         let edits = self.edits.as_ref().ok();
         if let Some(added) = edits.and_then(|edits| edits.added_value(cell)) {
-            return added.map(str::to_string);
+            return added.clone();
         }
-        match self.edits.as_ref().ok().and_then(|edits| edits.get(cell)) {
+        match edits.and_then(|edits| edits.get(cell)) {
             Some(edit) => edit.new.clone(),
-            None => grid.set.rows[cell.row][cell.column].clone(),
+            None => Entry::from_value(grid.set.rows[cell.row][cell.column].clone()),
         }
+    }
+
+    /// The text `cell` shows; `None` for NULL and DEFAULT.
+    fn value(&self, grid: &Grid, cell: Cell) -> Option<String> {
+        self.entry(grid, cell).text().map(str::to_string)
     }
 
     /// Opens the editor in `cell`, or says in the footer why it can't.
@@ -552,23 +610,24 @@ impl ResultGrid {
             return;
         };
         let text = editor.field.read(cx).text().to_string();
-        if let (Some(grid), Ok(edits)) = (&self.grid, &mut self.edits) {
-            if edits.is_added(editor.cell.row) {
-                // Left empty, a new row's cell takes the column's default.
-                let value = (!text.is_empty()).then_some(text);
-                edits.set(&grid.set, editor.cell, value);
-                cx.notify();
-                return;
-            }
-            let read = &grid.set.rows[editor.cell.row][editor.cell.column];
-            // An untouched NULL stays NULL: the editor shows it as empty, and
-            // an empty string is a different value.
-            let untouched_null = read.is_none() && text.is_empty();
-            if untouched_null {
-                edits.set(&grid.set, editor.cell, None);
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        // An untouched NULL or DEFAULT stays as it is: the editor shows it as
+        // empty, and an empty string is a different value.
+        let shown = self.entry(grid, editor.cell);
+        if text.is_empty() && shown.text().is_none() {
+            cx.notify();
+            return;
+        }
+        if let Ok(edits) = &mut self.edits {
+            // Emptied, a new row's cell goes back to the column's default.
+            let entry = if text.is_empty() && edits.is_added(editor.cell.row) {
+                Entry::Default
             } else {
-                edits.set(&grid.set, editor.cell, Some(text));
-            }
+                Entry::Text(text)
+            };
+            edits.set(&grid.set, editor.cell, entry);
         }
         cx.notify();
     }
@@ -1125,10 +1184,17 @@ impl ResultGrid {
                     };
                     let is_selected = selected == Some(cell);
                     let pending = edits.and_then(|edits| edits.get(cell));
-                    // A new row's cell left to the column's default.
-                    let default = edits.and_then(|edits| edits.added_value(cell)) == Some(None);
+                    // A cell left to, or set to, the column's default.
+                    let default = edits
+                        .and_then(|edits| edits.added_value(cell))
+                        .or(pending.map(|edit| &edit.new))
+                        == Some(&Entry::Default);
+                    let pending_value;
                     let value = match pending {
-                        Some(edit) => &edit.new,
+                        Some(edit) => {
+                            pending_value = edit.new.text().map(str::to_string);
+                            &pending_value
+                        }
                         None => value,
                     };
                     let field = match &editor {
@@ -1497,6 +1563,12 @@ impl Render for ResultGrid {
             }))
             .on_action(cx.listener(|view, _: &CopyRowsAsCsv, _, cx| view.copy_rows_as_csv(cx)))
             .on_action(cx.listener(|view, _: &DeleteRows, _, cx| view.delete_rows(cx)))
+            .on_action(cx.listener(|view, _: &SetNull, window, cx| {
+                view.set_null(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SetDefault, window, cx| {
+                view.set_default(window, cx);
+            }))
             .on_action(cx.listener(|view, _: &EditCell, window, cx| {
                 if let Some(cell) = view.selected {
                     view.start_editing(cell, window, cx);

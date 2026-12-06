@@ -271,7 +271,7 @@ checkbox above.
 - [x] Review the SQL of pending edits before committing (S-003, 2026-12-06).
 - [x] Add a row with ⌘I or + Row (S-004, 2026-12-06).
 - [x] Delete selected rows (S-005, 2026-12-06).
-- [ ] Set a cell to NULL or its default (S-006).
+- [x] Set a cell to NULL or its default (S-006, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -375,6 +375,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Set a cell to NULL or its default (S-006). ⌥⌫ sets the
+  selected cell to NULL and ⌥⇧⌫ to its column's default (Alt+Backspace and
+  Alt+Shift+Backspace elsewhere), also as "Set Cell to NULL" and "Set Cell to
+  Default" in the command palette; with rows selected, that column of each, and
+  rows to delete are skipped. A pending edit is now NULL, DEFAULT, or text, so
+  the text "NULL" stays text. Commits write `null` and `default` as keywords,
+  never as bound values: `set "note" = null, "status" = default`, and an
+  added row's NULL cell goes into its `INSERT` as `null` while a DEFAULT one is
+  left out. The cell draws a muted NULL or italic DEFAULT with the pending
+  tint; Enter and Enter on it keeps it as it is rather than an empty string.
+  4 unit tests, 2 GPUI tests, and the live test extended (a default filled in
+  by the server, NULL, and the text "NULL"); driven on macOS: ⌥⌫ and ⌥⇧⌫ on
+  products, Review, Discard.
 
 - **2026-12-06** — Delete rows (S-005). Delete or Backspace marks the selected rows
   (Space, ⌘-click), or the current one, for deletion: struck through on red with

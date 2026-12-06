@@ -1132,6 +1132,12 @@ impl Workspace {
         {
             actions.push(Action::CopyRowsAsCsv);
         }
+        if self.active_results(cx).is_some_and(|results| {
+            let results = results.read(cx);
+            results.has_selection() && results.pending_count().is_some()
+        }) {
+            actions.extend([Action::SetNull, Action::SetDefault]);
+        }
         if self.tabs.active().is_some() {
             actions.push(Action::CloseTab);
         }
@@ -1359,6 +1365,15 @@ impl Workspace {
             Action::CopyRowsAsCsv => {
                 if let Some(results) = self.active_results(cx) {
                     results.update(cx, |results, cx| results.copy_rows_as_csv(cx));
+                }
+            }
+            Action::SetNull | Action::SetDefault => {
+                if let Some(results) = self.active_results(cx) {
+                    results.update(cx, |results, cx| match action {
+                        Action::SetNull => results.set_null(window, cx),
+                        _ => results.set_default(window, cx),
+                    });
+                    window.focus(results.read(cx).focus_handle());
                 }
             }
             Action::GoBack => self.go_back(cx),

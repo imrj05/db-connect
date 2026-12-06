@@ -1168,4 +1168,42 @@ mod tests {
             assert_eq!(grid.summary().as_deref(), Some("Row 3 of 3"));
         });
     }
+
+    #[gpui::test]
+    fn option_backspace_sets_null_and_shift_sets_the_default(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        // Row 1's name (now "Ada") becomes NULL; row 2's takes its default.
+        cx.simulate_keystrokes("alt-backspace down alt-shift-backspace");
+        // Enter and Enter again on the NULL keeps it NULL, not an empty string.
+        cx.simulate_keystrokes("up enter enter");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            [
+                "update \"public\".\"customers\" set \"name\" = null where \"id\" = '1'::integer;",
+                "update \"public\".\"customers\" set \"name\" = default where \"id\" = '2'::integer;",
+            ]
+        );
+
+        // With rows selected, that column of each; rows to delete are skipped.
+        cx.simulate_keystrokes("down down delete up space up space down down space");
+        cx.simulate_keystrokes("alt-backspace");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            [
+                "update \"public\".\"customers\" set \"name\" = null where \"id\" = '1'::integer;",
+                "update \"public\".\"customers\" set \"name\" = null where \"id\" = '2'::integer;",
+                "delete from \"public\".\"customers\" where \"id\" in ('3'::integer);",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn null_and_default_are_refused_on_rows_to_delete(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        cx.simulate_keystrokes("delete alt-shift-backspace");
+        assert!(notice(&view, cx).ends_with("This row will be deleted: press Delete to keep it"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
+    }
 }

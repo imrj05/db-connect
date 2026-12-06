@@ -9,12 +9,49 @@
 //! cell edits are dropped. Rows can also be added. They come after the rows read, and each of their
 //! cells is either filled in or untouched; an untouched cell is left out of
 //! the `INSERT`, so the server fills it from the column's default.
+//!
+//! A cell can also be set to NULL or to its column's default ([`Entry`]); a
+//! commit writes those as the keywords `null` and `default`, never as text.
 
 use std::collections::BTreeMap;
 
 use super::model::Cell;
 use crate::db::{CellValue, Column, RowInsert, RowSet, RowUpdate, TableChanges};
 use crate::ui::tabs::TableRef;
+
+/// What a cell is set to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Text(String),
+    Null,
+    /// The column's default, which the server fills in.
+    Default,
+}
+
+impl Entry {
+    /// A value as read: `None` is NULL.
+    pub fn from_value(value: Option<String>) -> Self {
+        value.map_or(Self::Null, Self::Text)
+    }
+
+    /// The text, if there is any: NULL and DEFAULT have none.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Null | Self::Default => None,
+        }
+    }
+
+    /// Whether this is what was read (`None` is NULL). DEFAULT never is: the
+    /// server decides what it becomes.
+    fn is_read(&self, read: &Option<String>) -> bool {
+        match self {
+            Self::Text(text) => read.as_deref() == Some(text.as_str()),
+            Self::Null => read.is_none(),
+            Self::Default => false,
+        }
+    }
+}
 
 /// One changed cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +61,7 @@ pub struct PendingEdit {
     pub key: Vec<(String, Option<String>)>,
     /// `None` is SQL NULL.
     pub old: Option<String>,
-    pub new: Option<String>,
+    pub new: Entry,
 }
 
 /// The pending edits of one table's grid, by cell.
@@ -35,8 +72,8 @@ pub struct Edits {
     /// How many rows were read; added rows are numbered after them.
     read_rows: usize,
     columns: usize,
-    /// Added rows, one value per column; `None` takes the column's default.
-    added: Vec<Vec<Option<String>>>,
+    /// Added rows, one entry per column, each [`Entry::Default`] until set.
+    added: Vec<Vec<Entry>>,
     /// Rows read that a commit deletes, with their keys as read.
     deleted: BTreeMap<usize, Vec<(String, Option<String>)>>,
 }
@@ -74,7 +111,7 @@ impl Edits {
 
     /// Adds an empty row after the others and returns its index.
     pub fn add_row(&mut self) -> usize {
-        self.added.push(vec![None; self.columns]);
+        self.added.push(vec![Entry::Default; self.columns]);
         self.read_rows + self.added.len() - 1
     }
 
@@ -88,11 +125,10 @@ impl Edits {
         self.added.len()
     }
 
-    /// An added row's cell: `Some(None)` while it takes the default; `None`
-    /// for a cell of a row that was read.
-    pub fn added_value(&self, cell: Cell) -> Option<Option<&str>> {
+    /// An added row's cell; `None` for a cell of a row that was read.
+    pub fn added_value(&self, cell: Cell) -> Option<&Entry> {
         let row = self.added.get(cell.row.checked_sub(self.read_rows)?)?;
-        Some(row.get(cell.column)?.as_deref())
+        row.get(cell.column)
     }
 
     /// Whether `row` will be deleted by a commit.
@@ -142,10 +178,10 @@ impl Edits {
         Deletion::Marked
     }
 
-    /// Sets `cell` of `set` to `new`. True when what is pending changed. In
-    /// an added row, `None` puts the cell back to its default. A row marked
-    /// for deletion can't be edited.
-    pub fn set(&mut self, set: &RowSet, cell: Cell, new: Option<String>) -> bool {
+    /// Sets `cell` of `set` to `new`. True when what is pending changed. Set
+    /// back to the value read, a cell's edit is dropped. A row marked for
+    /// deletion can't be edited.
+    pub fn set(&mut self, set: &RowSet, cell: Cell, new: Entry) -> bool {
         if self.is_deleted(cell.row) {
             return false;
         }
@@ -162,7 +198,7 @@ impl Edits {
         let Some(old) = set.rows.get(cell.row).and_then(|row| row.get(cell.column)) else {
             return false;
         };
-        if *old == new {
+        if new.is_read(old) {
             return self.cells.remove(&cell).is_some();
         }
         let key = set
@@ -241,12 +277,12 @@ impl Edits {
                     values: columns
                         .iter()
                         .zip(row)
-                        .filter_map(|(column, value)| {
-                            Some(CellValue {
-                                column: column.name.clone(),
-                                sql_type: column.sql_type.clone(),
-                                value: Some(value.clone()?),
-                            })
+                        // DEFAULT is left out; NULL is written as `null`.
+                        .filter(|(_, entry)| **entry != Entry::Default)
+                        .map(|(column, entry)| CellValue {
+                            column: column.name.clone(),
+                            sql_type: column.sql_type.clone(),
+                            value: entry.text().map(str::to_string),
                         })
                         .collect(),
                 })
@@ -267,10 +303,8 @@ impl Edits {
         };
         let mut updates: Vec<(usize, RowUpdate)> = Vec::new();
         for (cell, edit) in &self.cells {
-            let value = typed(&edit.column, &edit.new);
-            match updates.last_mut() {
-                Some((row, update)) if *row == cell.row => update.set.push(value),
-                _ => updates.push((
+            if !matches!(updates.last(), Some((row, _)) if *row == cell.row) {
+                updates.push((
                     cell.row,
                     RowUpdate {
                         key: edit
@@ -278,9 +312,16 @@ impl Edits {
                             .iter()
                             .map(|(name, value)| typed(name, value))
                             .collect(),
-                        set: vec![value],
+                        ..RowUpdate::default()
                     },
-                )),
+                ));
+            }
+            let (_, update) = updates.last_mut().expect("pushed above");
+            match &edit.new {
+                Entry::Default => update.defaults.push(edit.column.clone()),
+                entry => update
+                    .set
+                    .push(typed(&edit.column, &entry.text().map(str::to_string))),
             }
         }
         updates.into_iter().map(|(_, update)| update).collect()
@@ -332,7 +373,7 @@ mod tests {
     fn an_edit_records_table_key_column_and_both_values() {
         let set = customers();
         let mut edits = edits();
-        assert!(edits.set(&set, NAME_2, Some("Hopper".into())));
+        assert!(edits.set(&set, NAME_2, Entry::Text("Hopper".into())));
         assert_eq!(edits.table(), &TableRef::new("public", "customers"));
         assert_eq!(
             edits.get(NAME_2),
@@ -340,7 +381,7 @@ mod tests {
                 column: "name".into(),
                 key: vec![("id".into(), Some("2".into()))],
                 old: Some("Grace".into()),
-                new: Some("Hopper".into()),
+                new: Entry::Text("Hopper".into()),
             })
         );
         assert!(edits.row_changed(1));
@@ -353,7 +394,7 @@ mod tests {
         let mut set = customers();
         set.columns[1].primary_key = true;
         let mut edits = Edits::new(TableRef::new("public", "t"), &set).unwrap();
-        edits.set(&set, Cell { row: 0, column: 2 }, Some("x".into()));
+        edits.set(&set, Cell { row: 0, column: 2 }, Entry::Text("x".into()));
         let key = &edits.get(Cell { row: 0, column: 2 }).unwrap().key;
         assert_eq!(
             key,
@@ -368,20 +409,20 @@ mod tests {
     fn editing_back_to_the_read_value_drops_the_edit() {
         let set = customers();
         let mut edits = edits();
-        edits.set(&set, NAME_2, Some("Hopper".into()));
-        assert!(edits.set(&set, NAME_2, Some("Grace".into())));
+        edits.set(&set, NAME_2, Entry::Text("Hopper".into()));
+        assert!(edits.set(&set, NAME_2, Entry::Text("Grace".into())));
         assert!(edits.is_empty());
-        assert!(!edits.set(&set, NAME_2, Some("Grace".into())));
+        assert!(!edits.set(&set, NAME_2, Entry::Text("Grace".into())));
     }
 
     #[test]
     fn the_same_value_twice_changes_nothing() {
         let set = customers();
         let mut edits = edits();
-        assert!(edits.set(&set, NAME_2, Some("Hopper".into())));
-        assert!(!edits.set(&set, NAME_2, Some("Hopper".into())));
+        assert!(edits.set(&set, NAME_2, Entry::Text("Hopper".into())));
+        assert!(!edits.set(&set, NAME_2, Entry::Text("Hopper".into())));
         // The old value stays the one read from the server.
-        edits.set(&set, NAME_2, Some("Lovelace".into()));
+        edits.set(&set, NAME_2, Entry::Text("Lovelace".into()));
         assert_eq!(edits.get(NAME_2).unwrap().old.as_deref(), Some("Grace"));
     }
 
@@ -389,7 +430,7 @@ mod tests {
     fn an_empty_string_is_not_null() {
         let set = customers();
         let mut edits = edits();
-        assert!(edits.set(&set, Cell { row: 0, column: 2 }, Some(String::new())));
+        assert!(edits.set(&set, Cell { row: 0, column: 2 }, Entry::Text(String::new())));
         assert_eq!(edits.get(Cell { row: 0, column: 2 }).unwrap().old, None);
     }
 
@@ -408,9 +449,13 @@ mod tests {
         let mut set = customers();
         set.columns[0].sql_type = "integer".into();
         let mut edits = edits();
-        edits.set(&set, Cell { row: 1, column: 2 }, None);
-        edits.set(&set, NAME_2, Some("Hopper".into()));
-        edits.set(&set, Cell { row: 0, column: 1 }, Some("Lovelace".into()));
+        edits.set(&set, Cell { row: 1, column: 2 }, Entry::Null);
+        edits.set(&set, NAME_2, Entry::Text("Hopper".into()));
+        edits.set(
+            &set,
+            Cell { row: 0, column: 1 },
+            Entry::Text("Lovelace".into()),
+        );
         let value = |column: &str, sql_type: &str, value: Option<&str>| CellValue {
             column: column.into(),
             sql_type: sql_type.into(),
@@ -422,6 +467,7 @@ mod tests {
                 RowUpdate {
                     key: vec![value("id", "integer", Some("1"))],
                     set: vec![value("name", "text", Some("Lovelace"))],
+                    defaults: vec![],
                 },
                 RowUpdate {
                     key: vec![value("id", "integer", Some("2"))],
@@ -430,6 +476,7 @@ mod tests {
                         value("name", "text", Some("Hopper")),
                         value("note", "text", None)
                     ],
+                    defaults: vec![],
                 },
             ]
         );
@@ -445,11 +492,14 @@ mod tests {
         assert!(edits.is_added(row) && !edits.is_added(1));
         assert!(edits.row_changed(row));
         assert_eq!(edits.len(), 1, "an empty new row is one change");
-        assert_eq!(edits.added_value(Cell { row, column: 1 }), Some(None));
+        assert_eq!(
+            edits.added_value(Cell { row, column: 1 }),
+            Some(&Entry::Default)
+        );
         assert_eq!(edits.added_value(Cell { row: 0, column: 1 }), None);
 
-        assert!(edits.set(&set, Cell { row, column: 1 }, Some("Edsger".into())));
-        assert!(!edits.set(&set, Cell { row, column: 1 }, Some("Edsger".into())));
+        assert!(edits.set(&set, Cell { row, column: 1 }, Entry::Text("Edsger".into())));
+        assert!(!edits.set(&set, Cell { row, column: 1 }, Entry::Text("Edsger".into())));
         assert_eq!(edits.len(), 1, "filling it in is still one change");
         let changes = edits.changes(&set.columns);
         assert!(changes.updates.is_empty());
@@ -465,7 +515,7 @@ mod tests {
         );
 
         // Back to the default: left out again.
-        assert!(edits.set(&set, Cell { row, column: 1 }, None));
+        assert!(edits.set(&set, Cell { row, column: 1 }, Entry::Default));
         assert!(edits.changes(&set.columns).inserts[0].values.is_empty());
         edits.clear();
         assert!(edits.is_empty());
@@ -477,13 +527,13 @@ mod tests {
         let mut set = customers();
         set.columns[0].sql_type = "integer".into();
         let mut edits = edits();
-        edits.set(&set, NAME_2, Some("Hopper".into()));
+        edits.set(&set, NAME_2, Entry::Text("Hopper".into()));
         assert_eq!(edits.delete_rows(&set, &[1]), Deletion::Marked);
         assert!(edits.is_deleted(1));
         assert!(edits.get(NAME_2).is_none(), "the row's edit is dropped");
         assert_eq!(edits.len(), 1);
         assert!(
-            !edits.set(&set, NAME_2, Some("x".into())),
+            !edits.set(&set, NAME_2, Entry::Text("x".into())),
             "a deleted row can't be edited"
         );
         let changes = edits.changes(&set.columns);
@@ -517,7 +567,7 @@ mod tests {
                 row: second,
                 column: 1,
             },
-            Some("kept".into()),
+            Entry::Text("kept".into()),
         );
         assert_eq!(edits.delete_rows(&set, &[first]), Deletion::Marked);
         assert_eq!(edits.added_rows(), 1);
@@ -527,7 +577,7 @@ mod tests {
                 row: first,
                 column: 1
             }),
-            Some(Some("kept"))
+            Some(&Entry::Text("kept".into()))
         );
         assert!(edits.changes(&set.columns).deletes.is_empty());
         assert_eq!(edits.delete_rows(&set, &[]), Deletion::Nothing);
@@ -537,7 +587,49 @@ mod tests {
     fn cells_outside_the_rows_are_ignored() {
         let set = customers();
         let mut edits = edits();
-        assert!(!edits.set(&set, Cell { row: 9, column: 0 }, Some("x".into())));
+        assert!(!edits.set(&set, Cell { row: 9, column: 0 }, Entry::Text("x".into())));
         assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn null_and_default_are_entries_of_their_own() {
+        let mut set = customers();
+        set.columns[0].sql_type = "integer".into();
+        let mut edits = edits();
+        let note_1 = Cell { row: 0, column: 2 };
+        // The note read is NULL already: setting NULL changes nothing.
+        assert!(!edits.set(&set, note_1, Entry::Null));
+        // DEFAULT always does: the server decides what it becomes.
+        assert!(edits.set(&set, note_1, Entry::Default));
+        assert!(edits.set(&set, NAME_2, Entry::Null));
+        assert!(!edits.set(&set, NAME_2, Entry::Null));
+        // The text "NULL" is a value, not NULL.
+        assert!(edits.set(&set, Cell { row: 1, column: 2 }, Entry::Text("NULL".into())));
+        let updates = edits.changes(&set.columns).updates;
+        assert_eq!(updates[0].defaults, ["note"]);
+        assert!(updates[0].set.is_empty());
+        assert_eq!(updates[1].set[0].value, None, "name is NULL");
+        assert_eq!(updates[1].set[1].value.as_deref(), Some("NULL"));
+        // Back to the value read: the edit goes.
+        assert!(edits.set(&set, NAME_2, Entry::Text("Grace".into())));
+        assert!(edits.get(NAME_2).is_none());
+    }
+
+    #[test]
+    fn an_added_row_writes_null_and_leaves_out_default() {
+        let set = customers();
+        let mut edits = edits();
+        let row = edits.add_row();
+        edits.set(&set, Cell { row, column: 1 }, Entry::Text("Edsger".into()));
+        edits.set(&set, Cell { row, column: 2 }, Entry::Null);
+        let values = &edits.changes(&set.columns).inserts[0].values;
+        assert_eq!(
+            values
+                .iter()
+                .map(|cell| (cell.column.as_str(), cell.value.as_deref()))
+                .collect::<Vec<_>>(),
+            [("name", Some("Edsger")), ("note", None)],
+            "id is left to its default; note is written as NULL"
+        );
     }
 }
