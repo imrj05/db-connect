@@ -152,6 +152,8 @@ leave empty take the column's default. Delete (or Backspace) marks the selected
 rows for deletion, struck through on red; Delete again takes the mark off.
 ⌥⌫ sets the selected cell to NULL and ⌥⇧⌫ to its column's default (Alt+Backspace
 and Alt+Shift+Backspace elsewhere), for each selected row when there are several.
+The inspector's fields can be edited too: click a value, type, and press Enter;
+it becomes the same pending edit as the cell's.
 **Review** shows the exact SQL a commit
 runs, with **Copy**; **Commit** (⌘S) writes them all in one transaction and
 reads the page again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any

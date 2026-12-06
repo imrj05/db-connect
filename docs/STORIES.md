@@ -92,7 +92,7 @@ Depends: S-001
 Acceptance:
 - [snap] Each inspector field is an editable box with its type label.
 - [unit] An inspector edit and a grid edit of the same cell are one pending change.
-Status: todo
+Status: done (2026-12-06)
 
 ### S-008 Cancel a running query
 As the user, I press ⌘. or a Cancel button while a query runs.

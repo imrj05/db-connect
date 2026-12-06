@@ -5,6 +5,11 @@
 //! With two or more rows selected (Space or ⌘-click), it describes them
 //! together, as Finder's Get Info does: a value they share is shown, and a
 //! field where they differ says "Multiple values" and how many.
+//!
+//! On a table that can be edited, each value sits in a box: clicking it opens
+//! an editor there, and Enter (or clicking away) keeps what was typed as a
+//! pending edit of that cell, the same edit the grid makes, and of each
+//! selected row when several are described. Esc puts the value back.
 
 use std::rc::Rc;
 
@@ -73,6 +78,9 @@ pub struct Inspector {
     details: Option<RowDetails>,
     search: Entity<TextField>,
     on_pick: OnPick,
+    on_edit: Option<OnPick>,
+    /// The open editor: the field it edits, by column.
+    editor: Option<(usize, Entity<TextField>)>,
 }
 
 impl Inspector {
@@ -86,7 +94,21 @@ impl Inspector {
             details,
             search,
             on_pick: Rc::new(on_pick),
+            on_edit: None,
+            editor: None,
         }
+    }
+
+    /// Editable fields: `on_edit` gets a field's column when its box is
+    /// clicked, and `editor` is drawn in place of the field it edits.
+    pub fn editing(
+        mut self,
+        editor: Option<(usize, Entity<TextField>)>,
+        on_edit: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.editor = editor;
+        self.on_edit = Some(Rc::new(on_edit));
+        self
     }
 
     fn field(
@@ -94,6 +116,7 @@ impl Inspector {
         field: &Field,
         selected: bool,
         on_pick: OnPick,
+        edit: Option<(OnPick, Option<Entity<TextField>>)>,
         theme: Theme,
     ) -> AnyElement {
         let value = match &field.value {
@@ -163,7 +186,40 @@ impl Inspector {
                             .child(field.type_name.clone()),
                     ),
             )
-            .child(value.font_family(MONO).text_size(px(12.0)))
+            .map(|row| {
+                let value = value.font_family(MONO).text_size(px(12.0));
+                match edit {
+                    None => row.child(value),
+                    Some((_, Some(editor))) => row.child(editor),
+                    // design.md §7: an editable value sits in a box, tinted
+                    // amber while it has a pending edit, as its grid cell is.
+                    Some((on_edit, None)) => row.child(
+                        div()
+                            .id(ElementId::Name(format!("field-value-{index}").into()))
+                            .min_h(px(28.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if field.pending {
+                                theme.env_staging
+                            } else {
+                                theme.border
+                            })
+                            .bg(if field.pending {
+                                theme.cell_dirty_bg
+                            } else {
+                                theme.surface
+                            })
+                            .cursor_text()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_edit(index, window, cx);
+                            })
+                            .child(value),
+                    ),
+                }
+            })
             .into_any_element()
     }
 }
@@ -202,43 +258,55 @@ impl RenderOnce for Inspector {
                     .child(rows_text(details))
             }));
 
-        let body: AnyElement = match &self.details {
-            None => div()
-                .p(px(16.0))
-                .child(
-                    EmptyState::new("No row selected")
-                        .description("Select a row to see its fields here.")
-                        .on_sidebar(),
-                )
-                .into_any_element(),
-            Some(details) => {
-                let query = self.search.read(cx).text().to_string();
-                let matches = matching_fields(&details.fields, &query);
+        let body: AnyElement =
+            match &self.details {
+                None => div()
+                    .p(px(16.0))
+                    .child(
+                        EmptyState::new("No row selected")
+                            .description("Select a row to see its fields here.")
+                            .on_sidebar(),
+                    )
+                    .into_any_element(),
+                Some(details) => {
+                    let query = self.search.read(cx).text().to_string();
+                    let matches = matching_fields(&details.fields, &query);
 
-                if matches.is_empty() {
-                    div()
-                        .p(px(16.0))
-                        .text_size(px(12.0))
-                        .text_color(theme.sidebar_text_muted)
-                        .child(format!("No fields match \u{201c}{}\u{201d}.", query.trim()))
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(matches.into_iter().map(|index| {
-                            Self::field(
-                                index,
-                                &details.fields[index],
-                                index == details.selected_column,
-                                self.on_pick.clone(),
-                                theme,
-                            )
-                        }))
-                        .into_any_element()
+                    if matches.is_empty() {
+                        div()
+                            .p(px(16.0))
+                            .text_size(px(12.0))
+                            .text_color(theme.sidebar_text_muted)
+                            .child(format!("No fields match \u{201c}{}\u{201d}.", query.trim()))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .children(matches.into_iter().map(|index| {
+                                let edit = self.on_edit.clone().filter(|_| details.editable).map(
+                                    |on_edit| {
+                                        let editor = self
+                                            .editor
+                                            .as_ref()
+                                            .filter(|(column, _)| *column == index)
+                                            .map(|(_, editor)| editor.clone());
+                                        (on_edit, editor)
+                                    },
+                                );
+                                Self::field(
+                                    index,
+                                    &details.fields[index],
+                                    index == details.selected_column,
+                                    self.on_pick.clone(),
+                                    edit,
+                                    theme,
+                                )
+                            }))
+                            .into_any_element()
+                    }
                 }
-            }
-        };
+            };
 
         div()
             .size_full()
@@ -280,6 +348,7 @@ mod tests {
             primary_key: false,
             value: None,
             distinct: 1,
+            pending: false,
         }
     }
 
@@ -289,6 +358,8 @@ mod tests {
             row,
             selected_column: 0,
             rows,
+            indices: Vec::new(),
+            editable: false,
             fields: Vec::new(),
         };
         assert_eq!(rows_text(&details(11, 1)), "Row 12");

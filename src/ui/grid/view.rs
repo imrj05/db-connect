@@ -1206,4 +1206,55 @@ mod tests {
         assert!(notice(&view, cx).ends_with("This row will be deleted: press Delete to keep it"));
         cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
     }
+
+    #[gpui::test]
+    fn an_inspector_edit_and_a_grid_edit_of_a_cell_are_one_change(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        let results = cx.update(|_, cx| view.read(cx).results.clone());
+        // Row 1's name has the grid's "Ada"; the inspector types over it.
+        cx.update(|_, cx| {
+            let details = results.read(cx).details().unwrap();
+            assert_eq!(details.indices, [0]);
+            assert!(details.editable && details.fields[1].pending);
+            assert!(!details.fields[0].pending);
+            results.update(cx, |grid, cx| grid.set_text_at(&[0], 1, "Lovelace", cx));
+        });
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            ["update \"public\".\"customers\" set \"name\" = 'Lovelace'::text where \"id\" = '1'::integer;"]
+        );
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
+
+        // Back to the value read: no change left, as in the grid.
+        cx.update(|_, cx| results.update(cx, |grid, cx| grid.set_text_at(&[0], 1, "Name 1", cx)));
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 0));
+    }
+
+    #[gpui::test]
+    fn an_inspector_edit_of_several_rows_skips_rows_to_delete(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        let results = cx.update(|_, cx| view.read(cx).results.clone());
+        // Rows 2 and 3 selected; row 3 marked for deletion first.
+        cx.simulate_keystrokes("down down delete up space down space");
+        cx.update(|_, cx| {
+            let rows = results.read(cx).details().unwrap().indices;
+            assert_eq!(rows, [1, 2]);
+            results.update(cx, |grid, cx| {
+                assert!(grid.may_edit_rows(&rows, cx));
+                grid.set_text_at(&rows, 1, "Same", cx);
+                assert!(!grid.may_edit_rows(&[2], cx), "only a row to delete");
+            });
+        });
+        assert!(notice(&view, cx).ends_with("This row will be deleted: press Delete to keep it"));
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            [
+                "update \"public\".\"customers\" set \"name\" = 'Ada'::text where \"id\" = '1'::integer;",
+                "update \"public\".\"customers\" set \"name\" = 'Same'::text where \"id\" = '2'::integer;",
+                "delete from \"public\".\"customers\" where \"id\" in ('3'::integer);",
+            ]
+        );
+    }
 }

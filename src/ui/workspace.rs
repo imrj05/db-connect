@@ -15,6 +15,7 @@ use gpui::{
     Pixels, SharedString, Subscription, Task, Window,
 };
 
+use super::components::{Cancelled, Submitted};
 use super::components::{EmptyState, IconButton};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use super::connections::{environment_color, Target};
@@ -288,6 +289,8 @@ pub struct Workspace {
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
+    /// A field being edited in the inspector.
+    field_editor: Option<FieldEditor>,
     /// design.md §10: a production window opens read-only; the toolbar lock
     /// opens writes for this window only, until it closes. Never saved.
     writes_unlocked: bool,
@@ -432,6 +435,7 @@ impl Workspace {
             query_history,
             saved_list,
             field_search,
+            field_editor: None,
             writes_unlocked: false,
             focus,
             _subscriptions,
@@ -2047,6 +2051,102 @@ impl Workspace {
         }
     }
 
+    /// Opens an editor in the inspector's field for `column`, holding the
+    /// value the rows described share (empty when they differ).
+    fn edit_field(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(results) = self.active_results(cx) else {
+            return;
+        };
+        self.finish_field_edit(true, window, cx);
+        let Some(details) = results.read(cx).details() else {
+            return;
+        };
+        let Some(field) = details.fields.get(column) else {
+            return;
+        };
+        let rows = details.indices.clone();
+        let several = field.distinct > 1;
+        let initial = match (&field.value, several) {
+            (Some(text), false) => text.clone(),
+            _ => String::new(),
+        };
+        if !results.update(cx, |grid, cx| {
+            grid.select_column(column, cx);
+            grid.may_edit_rows(&rows, cx)
+        }) {
+            return;
+        }
+        let editor = cx.new(|cx| {
+            let mut editor = TextField::new(if several { "Multiple values" } else { "" }, cx)
+                .with_text(initial.clone());
+            editor.select_all_text(cx);
+            editor
+        });
+        let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        let _subscriptions = vec![
+            cx.subscribe_in(
+                &editor,
+                window,
+                |workspace, _, _: &Submitted, window, cx| {
+                    workspace.finish_field_edit(true, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &editor,
+                window,
+                |workspace, _, _: &Cancelled, window, cx| {
+                    workspace.finish_field_edit(false, window, cx);
+                },
+            ),
+            // Clicking elsewhere keeps what was typed, as in the grid.
+            cx.on_blur(&focus, window, |workspace, _, cx| {
+                workspace.keep_field_edit(cx);
+            }),
+        ];
+        window.focus(&focus);
+        self.field_editor = Some(FieldEditor {
+            results,
+            rows,
+            column,
+            initial,
+            editor,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    /// Closes the inspector's editor, keeping its value or not, and gives the
+    /// grid its focus back.
+    fn finish_field_edit(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let results = self
+            .field_editor
+            .as_ref()
+            .map(|editor| editor.results.clone());
+        if keep {
+            self.keep_field_edit(cx);
+        } else if self.field_editor.take().is_some() {
+            cx.notify();
+        }
+        if let Some(results) = results {
+            window.focus(&results.read(cx).focus_handle().clone());
+        }
+    }
+
+    /// Closes the inspector's editor and keeps a changed value as a pending
+    /// edit of each row it described.
+    fn keep_field_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.field_editor.take() else {
+            return;
+        };
+        let text = editor.editor.read(cx).text().to_string();
+        if text != editor.initial {
+            editor.results.update(cx, |grid, cx| {
+                grid.set_text_at(&editor.rows, editor.column, &text, cx);
+            });
+        }
+        cx.notify();
+    }
+
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The rows in front: a table's, or a query's results.
         let grid = match (self.active_grid(), self.active_query()) {
@@ -2055,6 +2155,13 @@ impl Workspace {
             _ => None,
         };
         let details = grid.as_ref().and_then(|grid| grid.read(cx).details());
+        // The editor shows only on the grid it was opened for.
+        let editor = self
+            .field_editor
+            .as_ref()
+            .filter(|editor| Some(&editor.results) == grid.as_ref())
+            .map(|editor| (editor.column, editor.editor.clone()));
+        let workspace = cx.entity().downgrade();
 
         Inspector::new(
             details,
@@ -2068,6 +2175,11 @@ impl Workspace {
                 }
             },
         )
+        .editing(editor, move |column, window, cx| {
+            workspace
+                .update(cx, |workspace, cx| workspace.edit_field(column, window, cx))
+                .ok();
+        })
     }
 
     fn sidebar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2399,6 +2511,17 @@ impl Render for Workspace {
                 )
             })
     }
+}
+
+/// The inspector's editor: which rows and column it edits, in which grid,
+/// and the value it opened with.
+struct FieldEditor {
+    results: Entity<ResultGrid>,
+    rows: Vec<usize>,
+    column: usize,
+    initial: String,
+    editor: Entity<TextField>,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[cfg(test)]

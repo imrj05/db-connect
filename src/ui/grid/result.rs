@@ -132,6 +132,10 @@ pub struct RowDetails {
     /// How many rows the fields describe: 1, or the rows selected with
     /// Space or ⌘-click when there are two or more.
     pub rows: usize,
+    /// Those rows, in order.
+    pub indices: Vec<usize>,
+    /// Whether the fields can be edited: a table's rows with a primary key.
+    pub editable: bool,
     pub fields: Vec<Field>,
 }
 
@@ -144,6 +148,8 @@ pub struct Field {
     /// How many different values the rows hold here (NULL counts as one);
     /// 1 when they agree, and always 1 for a single row.
     pub distinct: usize,
+    /// Whether any of the rows has a pending edit here.
+    pub pending: bool,
 }
 
 /// Rows plus what is computed once from them.
@@ -610,24 +616,63 @@ impl ResultGrid {
             return;
         };
         let text = editor.field.read(cx).text().to_string();
+        self.keep_text(editor.cell, text);
+        cx.notify();
+    }
+
+    /// Keeps `text`, as typed into an editor, as `cell`'s pending edit.
+    fn keep_text(&mut self, cell: Cell, text: String) {
         let Some(grid) = &self.grid else {
             return;
         };
+        if cell.row >= grid.set.rows.len() + self.added_rows()
+            || cell.column >= grid.set.columns.len()
+        {
+            return;
+        }
         // An untouched NULL or DEFAULT stays as it is: the editor shows it as
         // empty, and an empty string is a different value.
-        let shown = self.entry(grid, editor.cell);
+        let shown = self.entry(grid, cell);
         if text.is_empty() && shown.text().is_none() {
-            cx.notify();
             return;
         }
         if let Ok(edits) = &mut self.edits {
             // Emptied, a new row's cell goes back to the column's default.
-            let entry = if text.is_empty() && edits.is_added(editor.cell.row) {
+            let entry = if text.is_empty() && edits.is_added(cell.row) {
                 Entry::Default
             } else {
                 Entry::Text(text)
             };
-            edits.set(&grid.set, editor.cell, entry);
+            edits.set(&grid.set, cell, entry);
+        }
+    }
+
+    /// Whether the inspector may edit `rows`; if not, the footer says why.
+    pub fn may_edit_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) -> bool {
+        let reason: SharedString = match &self.edits {
+            Err(reason) => reason.clone(),
+            Ok(edits) if rows.iter().all(|&row| edits.is_deleted(row)) => {
+                "This row will be deleted: press Delete to keep it".into()
+            }
+            Ok(_) => return true,
+        };
+        self.notice = Some(reason);
+        cx.notify();
+        false
+    }
+
+    /// The inspector's edit: `text` in `column` of each of `rows` (rows to
+    /// delete are skipped), as pending edits, the same ones the grid's editor
+    /// makes.
+    pub fn set_text_at(
+        &mut self,
+        rows: &[usize],
+        column: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        for &row in rows {
+            self.keep_text(Cell { row, column }, text.to_string());
         }
         cx.notify();
     }
@@ -655,6 +700,8 @@ impl ResultGrid {
             row: cell.row,
             selected_column: cell.column,
             rows: rows.len(),
+            editable: self.edits.is_ok(),
+            indices: rows.clone(),
             fields: grid
                 .set
                 .columns
@@ -671,6 +718,10 @@ impl ResultGrid {
                         primary_key: column.primary_key,
                         value: values[0].clone(),
                         distinct: model::distinct_values(values.iter().map(Option::as_deref)),
+                        pending: self.edits.as_ref().is_ok_and(|edits| {
+                            rows.iter()
+                                .any(|&row| edits.get(Cell { row, column: index }).is_some())
+                        }),
                     }
                 })
                 .collect(),

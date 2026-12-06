@@ -272,6 +272,7 @@ checkbox above.
 - [x] Add a row with ⌘I or + Row (S-004, 2026-12-06).
 - [x] Delete selected rows (S-005, 2026-12-06).
 - [x] Set a cell to NULL or its default (S-006, 2026-12-06).
+- [x] Edit fields in the inspector (S-007, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -375,6 +376,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Edit fields in the inspector (S-007). On a table that can be
+  edited, each inspector value sits in a box under its name and type; clicking
+  it opens an editor there with the value selected. Enter, or clicking away,
+  keeps what was typed as a pending edit of that cell, the same edit the grid
+  makes, so a grid edit and an inspector edit of one cell are one change, and
+  typing the value read back drops it. Esc puts the value back. With several
+  rows selected, a field they disagree on opens empty with "Multiple values"
+  and sets every selected row, skipping rows to delete; a box left as it opened
+  changes nothing. A field with a pending edit is tinted amber, as its cell is.
+  Query results, views, and keyless tables keep plain values. 2 GPUI tests;
+  driven on macOS: editing notes in the inspector, Review, Discard.
 
 - **2026-12-06** — Set a cell to NULL or its default (S-006). ⌥⌫ sets the
   selected cell to NULL and ⌥⇧⌫ to its column's default (Alt+Backspace and
