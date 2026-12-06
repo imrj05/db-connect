@@ -158,6 +158,10 @@ pub struct Layout {
     /// resized first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub column_widths: BTreeMap<String, Vec<TableWidths>>,
+    /// The schema the sidebar tree is limited to, by
+    /// `user@host:port/database`; absent lists every schema.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schemas: BTreeMap<String, String>,
 }
 
 impl Default for Layout {
@@ -171,6 +175,7 @@ impl Default for Layout {
             window: None,
             tabs: BTreeMap::new(),
             column_widths: BTreeMap::new(),
+            schemas: BTreeMap::new(),
         }
     }
 }
@@ -227,6 +232,28 @@ impl WorkspaceState {
                 layout.tabs.remove(&key);
             } else {
                 layout.tabs.insert(key, tabs);
+            }
+        });
+    }
+
+    /// The schema chosen in `server` / `database`'s sidebar footer.
+    pub fn schema(&self, server: &str, database: &str) -> Option<&str> {
+        self.layout
+            .schemas
+            .get(&target_key(server, database))
+            .map(String::as_str)
+    }
+
+    /// Limits `server` / `database`'s tree to `schema`, or lists every schema
+    /// for `None`.
+    pub fn set_schema(&mut self, server: &str, database: &str, schema: Option<&str>) {
+        let key = target_key(server, database);
+        self.update(|layout| match schema {
+            Some(schema) => {
+                layout.schemas.insert(key, schema.to_string());
+            }
+            None => {
+                layout.schemas.remove(&key);
             }
         });
     }
@@ -405,6 +432,25 @@ mod tests {
             .is_none());
         // Restoring tabs and panels doesn't touch them, nor they the layout.
         assert!(reopened.tabs(SERVER, "app").is_none());
+    }
+
+    #[test]
+    fn the_chosen_schema_is_saved_per_connection_and_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = WorkspaceState::open(dir.path());
+        state.set_schema(SERVER, "app", Some("sales"));
+        state.set_schema(SERVER, "other", Some("hr"));
+
+        let mut reopened = WorkspaceState::open(dir.path());
+        assert_eq!(reopened.schema(SERVER, "app"), Some("sales"));
+        assert_eq!(reopened.schema(SERVER, "other"), Some("hr"));
+        assert_eq!(reopened.schema("me@db.example:5432", "app"), None);
+
+        // All Schemas forgets the choice.
+        reopened.set_schema(SERVER, "app", None);
+        let again = WorkspaceState::open(dir.path());
+        assert_eq!(again.schema(SERVER, "app"), None);
+        assert_eq!(again.schema(SERVER, "other"), Some("hr"));
     }
 
     #[test]

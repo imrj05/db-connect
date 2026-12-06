@@ -279,6 +279,7 @@ checkbox above.
 - [x] Add or drop an index from the Index view (S-015, 2026-12-06).
 - [x] Columns, functions and materialized views in the sidebar tree (S-020, 2026-12-06).
 - [x] Preview a table with a single click (S-021, 2026-12-06).
+- [x] Switch schema from the sidebar footer (S-022, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -382,6 +383,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Schema pop-up in the sidebar footer (S-022). Beside the
+  database name, a pop-up lists All Schemas and then each schema; it opens
+  upward and closes on a click elsewhere. Choosing a schema lists only its
+  objects, one level up and without its row; All Schemas lists them all
+  again. The choice is saved per connection and database in the workspace
+  file and restored at launch; a saved schema that no longer exists lists them
+  all. Tests: which schemas are shown, the saved choice surviving a reopen per
+  database, and a GPUI test that clicks through the pop-up. On macOS, a saved
+  choice restored the tree to one schema. Choosing from the open list could not
+  be clicked there, because background clicks reach an open overlay at
+  (-1, -1), so the GPUI test covers it.
 
 - **2026-12-06** — Preview tabs (S-021). A single click on a table in the tree
   shows it in one preview tab, its title in italics; the next single click

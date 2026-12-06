@@ -73,6 +73,9 @@ const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(500);
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
 
 /// Monospace for anything that is data: names of servers, databases, tables.
+/// The schema pop-up's first choice: the tree lists every schema.
+const ALL_SCHEMAS: &str = "All Schemas";
+
 const MONO: &str = "Menlo";
 /// ⌘K: how long another database on the server gets to answer.
 const DATABASE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -332,6 +335,8 @@ pub struct Workspace {
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The open palette is ⌘K's database picker, and its listing or opening.
     database_picker: bool,
+    /// The footer's schema pop-up is open.
+    schema_menu: bool,
     database_task: Option<Task<()>>,
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
@@ -364,6 +369,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let explorer = cx.new(|cx| Explorer::new(connection.clone(), cx));
+        // The tree opens limited to the schema chosen last time here.
+        let only = stores
+            .state
+            .borrow()
+            .schema(&target.server(), &target.database)
+            .map(str::to_string);
+        explorer.update(cx, |explorer, cx| explorer.show_only(only, cx));
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
         let focus = cx.focus_handle();
         window.focus(&focus);
@@ -385,6 +397,8 @@ impl Workspace {
         let _subscriptions = vec![
             // The field list filters as you type.
             cx.observe(&field_search, |_, _, cx| cx.notify()),
+            // The footer's schema pop-up lists the schemas once they are read.
+            cx.observe(&explorer, |_, _, cx| cx.notify()),
             cx.subscribe(&explorer, |workspace, _, open: &OpenTable, cx| {
                 if open.keep {
                     workspace.visit(open.table.clone(), cx);
@@ -486,6 +500,7 @@ impl Workspace {
             catalog_loaded: false,
             palette: None,
             database_picker: false,
+            schema_menu: false,
             database_task: None,
             palette_return: None,
             export: None,
@@ -2659,38 +2674,46 @@ impl Workspace {
         let label = self.target.database.clone();
         // design.md §11: ⌘K's visible control. Click the database to open
         // another one on this server.
-        let footer =
-            div()
-                .id("open-database")
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w(px(0.0))
-                .px(px(6.0))
-                .py(px(3.0))
-                .mx(px(-6.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.sidebar_hover))
-                .tooltip(|_, cx| {
-                    super::components::Tooltip::view(
-                        "Open Database…".into(),
-                        Some(shortcut("⌘K", "Ctrl+K").into()),
-                        cx,
-                    )
-                })
-                .on_click(cx.listener(|workspace, _, window, cx| {
-                    workspace.toggle_database_picker(window, cx)
-                }))
-                .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(MONO)
-                        .text_size(px(12.0))
-                        .text_color(theme.sidebar_text_muted)
-                        .child(label),
-                );
+        let database = div()
+            .id("open-database")
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w(px(0.0))
+            .px(px(6.0))
+            .py(px(3.0))
+            .ml(px(-6.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.sidebar_hover))
+            .tooltip(|_, cx| {
+                super::components::Tooltip::view(
+                    "Open Database…".into(),
+                    Some(shortcut("⌘K", "Ctrl+K").into()),
+                    cx,
+                )
+            })
+            .on_click(cx.listener(|workspace, _, window, cx| {
+                workspace.toggle_database_picker(window, cx)
+            }))
+            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+            .child(
+                div()
+                    .truncate()
+                    .font_family(MONO)
+                    .text_size(px(12.0))
+                    .text_color(theme.sidebar_text_muted)
+                    .child(label),
+            );
+        let footer = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(database)
+            .child(self.schema_picker(theme, cx));
 
         Sidebar::new(
             self.sidebar_tab,
@@ -2704,6 +2727,118 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The footer's schema pop-up: All Schemas, then each schema. The tree
+    /// lists only the one chosen, and the choice is kept for this database.
+    fn schema_picker(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let explorer = self.explorer.read(cx);
+        let current = explorer.only().map(str::to_string);
+        let schemas = explorer.schemas().map(<[String]>::to_vec);
+        let label = current.clone().unwrap_or_else(|| ALL_SCHEMAS.to_string());
+
+        let menu = (self.schema_menu)
+            .then_some(schemas)
+            .flatten()
+            .map(|schemas| {
+                let choices = std::iter::once(None).chain(schemas.into_iter().map(Some));
+                let list = div()
+                    .id("schema-menu")
+                    .min_w(px(160.0))
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .py(px(4.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(px(6.0))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
+                        workspace.schema_menu = false;
+                        cx.notify();
+                    }))
+                    .children(choices.enumerate().map(|(index, schema)| {
+                        let chosen = schema == current;
+                        let text = schema.clone().unwrap_or_else(|| ALL_SCHEMAS.to_string());
+                        let selector = text.clone();
+                        div()
+                            .id(ElementId::Name(format!("schema-choice-{index}").into()))
+                            .debug_selector(move || format!("schema-choice {selector}"))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .text_color(theme.text)
+                            .when(chosen, |item| item.font_weight(FontWeight::SEMIBOLD))
+                            .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                            .on_click(cx.listener(move |workspace, _, _, cx| {
+                                workspace.choose_schema(schema.clone(), cx)
+                            }))
+                            .child(text)
+                    }));
+                // Opens upward from the footer, kept inside the window.
+                div().absolute().bottom(px(28.0)).right_0().child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .anchor(gpui::Corner::BottomRight)
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(list),
+                    )
+                    .with_priority(1),
+                )
+            });
+
+        let trigger = div()
+            .id("schema-picker")
+            .debug_selector(|| "schema-picker".to_owned())
+            .max_w(px(120.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(6.0))
+            .py(px(3.0))
+            .mr(px(-6.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(theme.sidebar_text_muted)
+            .hover(move |style| style.bg(theme.sidebar_hover))
+            .tooltip(|_, cx| super::components::Tooltip::view("Show Schema".into(), None, cx))
+            .on_click(cx.listener(|workspace, _, _, cx| {
+                workspace.schema_menu = !workspace.schema_menu;
+                cx.notify();
+            }))
+            .child(div().min_w(px(0.0)).truncate().child(label))
+            .child(
+                gpui::svg()
+                    .path(IconKind::ChevronUpDown.path(crate::icons::IconTone::Muted))
+                    .size(px(12.0))
+                    .text_color(theme.sidebar_text_muted)
+                    .flex_shrink_0(),
+            );
+
+        // The list sits beside the trigger, not in it, so choosing an item
+        // isn't also a click on the trigger.
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(trigger)
+            .children(menu)
+    }
+
+    /// Limits the tree to `schema` (all for `None`) and keeps the choice for
+    /// this connection and database.
+    fn choose_schema(&mut self, schema: Option<String>, cx: &mut Context<Self>) {
+        self.schema_menu = false;
+        let (server, database) = &self.scope;
+        self.stores
+            .state
+            .borrow_mut()
+            .set_schema(server, database, schema.as_deref());
+        self.explorer
+            .update(cx, |explorer, cx| explorer.show_only(schema, cx));
+        cx.notify();
+    }
+
     fn side_panel(
         &self,
         panel: SidePanel,
@@ -3301,6 +3436,82 @@ mod window_tests {
             });
         }
     }
+
+    #[gpui::test]
+    fn the_footer_schema_pop_up_limits_the_tree_and_is_kept_per_database(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Rc::new(RefCell::new(WorkspaceState::open(dir.path())));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let stores = WorkspaceStores {
+                state: state.clone(),
+                drafts: Rc::new(RefCell::new(Drafts::open(dir.path()))),
+                saved: cx.new(|_| SavedQueries::open(dir.path())),
+                log: cx.new(|_| QueryLog::open(dir.path())),
+            };
+            let target = Target {
+                host: "localhost".into(),
+                port: 5432,
+                database: "test".into(),
+                user: "test".into(),
+                tls_mode: TlsMode::Disable,
+                environment: Environment::Local,
+                name: None,
+            };
+            Workspace::new(stores, Connection::unconnected(), target, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.0), px(750.0)));
+        // The unconnected pool's own schema read fails first.
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.explorer.update(cx, |explorer, cx| {
+                    explorer.set_test_schemas(vec!["public".into(), "sales".into()], cx)
+                })
+            })
+        });
+        cx.run_until_parked();
+
+        let only = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).explorer.read(cx).only().map(str::to_string))
+        };
+        assert_eq!(only(cx), None);
+        assert!(cx.debug_bounds("schema-choice sales").is_none());
+
+        let picker = cx.debug_bounds("schema-picker").unwrap();
+        cx.simulate_click(picker.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).schema_menu), "the click opened the list");
+        let sales = cx.debug_bounds("schema-choice sales").unwrap();
+        // The list opens upward, above the footer.
+        assert!(sales.bottom() <= picker.top());
+        cx.simulate_click(sales.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(only(cx), Some("sales".into()));
+        assert!(!cx.update(|_, cx| view.read(cx).schema_menu), "the list closed");
+        assert_eq!(state.borrow().schema("test@localhost:5432", "test"), Some("sales"));
+
+        // Clicking away closes the list and changes nothing.
+        cx.simulate_click(picker.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("schema-choice All Schemas").is_some());
+        cx.simulate_click(gpui::point(px(700.0), px(300.0)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| view.read(cx).schema_menu));
+        assert_eq!(only(cx), Some("sales".into()));
+
+        // All Schemas lists every schema again and forgets the choice.
+        cx.simulate_click(picker.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let all = cx.debug_bounds("schema-choice All Schemas").unwrap();
+        cx.simulate_click(all.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(only(cx), None);
+        assert_eq!(state.borrow().schema("test@localhost:5432", "test"), None);
+    }
+
 }
 
 #[cfg(test)]
@@ -3352,4 +3563,5 @@ mod panel_sizing_tests {
         assert_eq!(resized(SidePanel::Sidebar, -150.0), 200.0);
         assert_eq!(resized(SidePanel::Inspector, 150.0), 200.0);
     }
+
 }

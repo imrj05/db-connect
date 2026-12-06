@@ -195,7 +195,7 @@ Screens: 08-workspace-empty.jpg
 Acceptance:
 - [snap] The footer shows the schema pop-up next to +.
 - [unit] The choice is saved per connection and database.
-Status: todo
+Status: done
 
 ### S-023 Find saved queries and history in the sidebar
 As the user, I switch the sidebar to Queries or History and search them.

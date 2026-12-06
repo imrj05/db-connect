@@ -6,6 +6,9 @@
 //! the preview tab, a double-click keeps it in a tab of its own. Each level
 //! is read the first time it is opened.
 //!
+//! With one schema chosen in the sidebar footer, only that schema's objects
+//! are listed, one level up, without its row.
+//!
 //! Uses the workspace's connection to load metadata; the workspace closes the pool.
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +49,17 @@ pub struct Explorer {
     columns: HashMap<TableRef, Load<Vec<Column>>>,
     /// The table in front in the tab strip, highlighted in the tree.
     selected: Option<TableRef>,
+    /// The schema chosen in the footer; `None` lists them all.
+    only: Option<String>,
+}
+
+/// What the tree lists: every schema, or the one chosen (`Some`) when it
+/// exists. A chosen schema that is gone (dropped, renamed) lists them all.
+fn shown<'a>(schemas: &'a [String], only: Option<&str>) -> Result<&'a str, &'a [String]> {
+    match only.and_then(|only| schemas.iter().find(|schema| *schema == only)) {
+        Some(schema) => Ok(schema),
+        None => Err(schemas),
+    }
 }
 
 impl EventEmitter<OpenTable> for Explorer {}
@@ -76,6 +90,52 @@ impl Explorer {
             columns_open: HashSet::new(),
             columns: HashMap::new(),
             selected: None,
+            only: None,
+        }
+    }
+
+    /// The schemas read, once they are.
+    pub fn schemas(&self) -> Option<&[String]> {
+        match &self.schemas {
+            Load::Ready(schemas) => Some(schemas),
+            _ => None,
+        }
+    }
+
+    /// Stands in for the schemas read from a server.
+    #[cfg(test)]
+    pub fn set_test_schemas(&mut self, schemas: Vec<String>, cx: &mut Context<Self>) {
+        self.schemas = Load::Ready(schemas);
+        cx.notify();
+    }
+
+    /// The schema the tree is limited to, if any.
+    pub fn only(&self) -> Option<&str> {
+        self.only.as_deref()
+    }
+
+    /// Lists only `schema`'s objects, or every schema for `None`. The chosen
+    /// schema's tables and functions are read if they aren't yet.
+    pub fn show_only(&mut self, schema: Option<String>, cx: &mut Context<Self>) {
+        if let Some(schema) = &schema {
+            self.load_schema(schema, cx);
+        }
+        self.only = schema;
+        cx.notify();
+    }
+
+    fn load_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
+        if !matches!(
+            self.tables.get(schema),
+            Some(Load::Ready(_) | Load::Loading)
+        ) {
+            self.load_tables(schema, cx);
+        }
+        if !matches!(
+            self.functions.get(schema),
+            Some(Load::Ready(_) | Load::Loading)
+        ) {
+            self.load_functions(schema, cx);
         }
     }
 
@@ -94,18 +154,7 @@ impl Explorer {
         }
 
         self.expanded.insert(schema.to_string());
-        if !matches!(
-            self.tables.get(schema),
-            Some(Load::Ready(_) | Load::Loading)
-        ) {
-            self.load_tables(schema, cx);
-        }
-        if !matches!(
-            self.functions.get(schema),
-            Some(Load::Ready(_) | Load::Loading)
-        ) {
-            self.load_functions(schema, cx);
-        }
+        self.load_schema(schema, cx);
         cx.notify();
     }
 
@@ -211,9 +260,19 @@ impl Explorer {
         .on_click(cx.listener(move |explorer, _, _, cx| explorer.toggle(&name, cx)))
     }
 
-    fn tables(&self, schema: &str, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `schema`'s objects, indented under its row unless it is listed alone.
+    fn tables(
+        &self,
+        schema: &str,
+        indent: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         // design.md §3: the tree indents 16px per level.
-        let mut column = div().flex().flex_col().pl(px(16.0));
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .pl(px(if indent { 16.0 } else { 0.0 }));
 
         match self.tables.get(schema) {
             Some(Load::Failed(message)) => {
@@ -429,15 +488,20 @@ impl Render for Explorer {
             Load::Ready(schemas) if schemas.is_empty() => {
                 column = column.child(EmptyState::new("No schemas").on_sidebar());
             }
-            Load::Ready(schemas) => {
-                for schema in schemas {
-                    column = column.child(self.schema_row(schema, cx));
+            Load::Ready(schemas) => match shown(schemas, self.only.as_deref()) {
+                Ok(schema) => {
+                    column = column.child(self.tables(schema, false, theme, cx));
+                }
+                Err(schemas) => {
+                    for schema in schemas {
+                        column = column.child(self.schema_row(schema, cx));
 
-                    if self.expanded.contains(schema) {
-                        column = column.child(self.tables(schema, theme, cx));
+                        if self.expanded.contains(schema) {
+                            column = column.child(self.tables(schema, true, theme, cx));
+                        }
                     }
                 }
-            }
+            },
         }
 
         column
@@ -447,6 +511,14 @@ impl Render for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_schema_is_listed_alone_and_a_missing_one_lists_them_all() {
+        let schemas = vec!["public".to_string(), "sales".to_string()];
+        assert_eq!(shown(&schemas, Some("sales")), Ok("sales"));
+        assert_eq!(shown(&schemas, None), Err(&schemas[..]));
+        assert_eq!(shown(&schemas, Some("gone")), Err(&schemas[..]));
+    }
 
     #[test]
     fn long_details_are_cut_with_an_ellipsis() {
