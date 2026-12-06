@@ -3,6 +3,7 @@
 //! GPUI's executors are not Tokio reactors, so every SQLx future is handed to
 //! the Tokio runtime owned by [`runtime`]; see [`run`].
 
+mod alter;
 mod constraints;
 mod ddl;
 mod metadata;
@@ -13,6 +14,7 @@ mod rows;
 mod runtime;
 mod write;
 
+pub use alter::{alter_column, ColumnDraft};
 pub use constraints::{Check, Trigger};
 pub use ddl::TableDdl;
 pub use metadata::{

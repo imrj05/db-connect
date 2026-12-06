@@ -275,6 +275,7 @@ checkbox above.
 - [x] Edit fields in the inspector (S-007, 2026-12-06).
 - [x] Cancel a running query or a slow table load with ⌘. (S-008, 2026-12-06).
 - [x] Structure, Index and DDL views, with Checks and Triggers panels (S-010 to S-013, 2026-12-06).
+- [x] Add or change a column from the Structure view (S-014, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -378,6 +379,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Add or change a column (S-014). Clicking a column in the
+  Structure view opens an editor under the grid (name, type, nullable,
+  default, comment), and **+ Column** opens it empty. Enter or **Commit…**
+  builds the `ALTER TABLE` statements for the fields that changed (type,
+  nullability, default and comment under the old name, the rename last; a new
+  column is one `add column` and its comment) and always asks first, in any
+  environment; a locked production window shows them without running. They
+  run in one transaction, each as one prepared statement, so a failure (NOT
+  NULL over existing NULLs) leaves the table as it was, and a `;` typed into
+  the type can't run a second statement. Names are quoted; the type and the
+  default are SQL as typed. 5 unit tests, 2 GPUI tests, a live test; driven on
+  macOS: a comment on `orders.total`, confirmed, then removed with psql.
 
 - **2026-12-06** — A table's structure (S-010 to S-013). The footer's Data /
   Structure / Index control and a DDL button switch a table tab between four

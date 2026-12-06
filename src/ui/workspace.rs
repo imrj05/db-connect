@@ -32,7 +32,7 @@ use super::query::{QueryRan, QueryView, SaveRequest, Saved, WriteHeld};
 use super::query_history::{AskClear, OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
-use super::structure::StructureView;
+use super::structure::{AlterHeld, StructureView};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::triggers::TriggersView;
 use super::{Button, Explorer, FocusNext, FocusPrevious, TextField};
@@ -40,7 +40,7 @@ use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
 use crate::export;
 use crate::icons::IconKind;
-use crate::profiles::Environment;
+use crate::profiles::{Environment, WriteGuard};
 use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::saved_queries::SavedQueries;
 use crate::sql::Catalog;
@@ -227,6 +227,8 @@ enum Subject {
     Write(Entity<QueryView>),
     /// A table tab's pending edits.
     Commit(Entity<TableView>),
+    /// A column change in a table's Structure view.
+    Alter(Entity<StructureView>),
     DeleteSaved(u64),
     ClearHistory,
 }
@@ -248,6 +250,8 @@ struct TableTab {
     panel: Option<TablePanel>,
     pane: TablePane,
     _subscriptions: [Subscription; 3],
+    /// Asks before a Structure edit runs.
+    _structure_subscription: Option<Subscription>,
 }
 
 /// A list that opens under a pane rather than replacing it.
@@ -611,6 +615,7 @@ impl Workspace {
                 panel: None,
                 pane: TablePane::Data,
                 _subscriptions: [observing, saving, committing],
+                _structure_subscription: None,
             });
         }
     }
@@ -1327,6 +1332,40 @@ impl Workspace {
 
     /// Opens the confirmation modal (design.md §9) over the window. Whatever
     /// it already asked is cancelled first; nothing is ever confirmed unseen.
+    /// What the confirmation shows before a Structure edit runs. Changing a
+    /// table always asks, wherever it is; a locked production window shows
+    /// the statements without letting them run.
+    fn alter_request(&self, view: &Entity<StructureView>, cx: &App) -> Option<Request> {
+        let view = view.read(cx);
+        let statements: Vec<String> = view
+            .statements(cx)
+            .into_iter()
+            .map(|statement| statement + ";")
+            .collect();
+        if statements.is_empty() {
+            return None;
+        }
+        let database = &self.target.database;
+        let environment = self.target.environment;
+        let what = match environment {
+            Environment::Production => format!("{database} is a production database."),
+            other => format!("{database} is a {} database.", other.label().to_lowercase()),
+        };
+        let running = match statements.len() {
+            1 => "this statement".to_string(),
+            count => format!("these {count} statements in one transaction"),
+        };
+        Some(Request {
+            title: view.alter_title(cx)?,
+            message: format!("{what} Nothing has changed yet. Committing runs {running}."),
+            statements,
+            verb: format!("Commit to {database}"),
+            copy: true,
+            blocked: (environment.write_guard(self.writes_unlocked) == WriteGuard::Locked)
+                .then(|| "Production is locked: unlock writes to commit".to_string()),
+        })
+    }
+
     fn ask(
         &mut self,
         request: Request,
@@ -1383,6 +1422,8 @@ impl Workspace {
             }),
             Subject::Commit(grid) if confirmed => grid.update(cx, TableView::commit),
             Subject::Commit(_) => {}
+            Subject::Alter(view) if confirmed => view.update(cx, StructureView::alter),
+            Subject::Alter(_) => {}
             Subject::DeleteSaved(id) if confirmed => {
                 self.saved_list.update(cx, |list, cx| list.delete(id, cx));
             }
@@ -1482,7 +1523,7 @@ impl Workspace {
         if !unlocked
             && matches!(
                 self.confirmation.as_ref().map(|asking| &asking.subject),
-                Some(Subject::Write(_) | Subject::Commit(_))
+                Some(Subject::Write(_) | Subject::Commit(_) | Subject::Alter(_))
             )
         {
             self.confirmation = None;
@@ -2219,8 +2260,27 @@ impl Workspace {
                 if let Some(view) = &tab.structure {
                     view.update(cx, |view, cx| view.reload(cx));
                 } else {
-                    tab.structure =
-                        Some(cx.new(|cx| StructureView::new(table, self.connection.clone(), cx)));
+                    let view = cx.new(|cx| StructureView::new(table, self.connection.clone(), cx));
+                    tab._structure_subscription =
+                        Some(cx.subscribe(&view, |workspace, view, _: &AlterHeld, cx| {
+                            let this = cx.entity().downgrade();
+                            let handle = workspace.window;
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    let _ = this.update(cx, |workspace, cx| {
+                                        if let Some(request) = workspace.alter_request(&view, cx) {
+                                            workspace.ask(
+                                                request,
+                                                Subject::Alter(view),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                        }));
+                    tab.structure = Some(view);
                 }
                 self.keep_field_edit(cx);
             }

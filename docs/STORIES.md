@@ -154,7 +154,7 @@ Depends: S-010, S-002
 Acceptance:
 - [unit] Name, type, null, default and comment edits become the matching `ALTER TABLE` statements.
 - [self] The commit goes through the confirmation modal, which lists the statements.
-Status: todo
+Status: done (2026-12-06). One column at a time: the editor opens under the grid.
 
 ### S-015 Add or drop an index
 As the user, I add an index with + Index, or delete one, and commit it.

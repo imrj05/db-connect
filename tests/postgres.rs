@@ -2104,3 +2104,89 @@ async fn loads_the_completion_catalog_in_one_query() {
         .expect("could not drop the test schema");
     connection.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn alters_a_column_in_one_transaction_or_not_at_all() {
+    use db_connect_gpui::db::{alter_column, ColumnDraft};
+
+    let connection = connect_fixture().await;
+    let schema = "db_connect_alter";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.orders (id int primary key, total numeric(12,2))"),
+        format!("insert into {schema}.orders values (1, 9.5), (2, null)"),
+    ] {
+        connection.execute(&statement).await.expect("fixture");
+    }
+    let columns = || async {
+        connection
+            .table_structure(schema, "orders")
+            .await
+            .expect("structure")
+    };
+    let total = ColumnDraft::from(&columns().await[1]);
+    assert_eq!(total.type_name, "numeric(12,2)");
+
+    // Every field at once: type, default, comment, then the rename.
+    let changed = ColumnDraft {
+        name: "amount".into(),
+        type_name: "numeric(14,2)".into(),
+        nullable: true,
+        default: Some("0".into()),
+        comment: Some("Order's total".into()),
+    };
+    connection
+        .run_ddl(&alter_column(schema, "orders", Some(&total), &changed))
+        .await
+        .expect("alter");
+    let amount = &columns().await[1];
+    assert_eq!(amount.name, "amount");
+    assert_eq!(amount.type_name, "numeric(14,2)");
+    assert_eq!(amount.default.as_deref(), Some("0"));
+    assert_eq!(amount.comment.as_deref(), Some("Order's total"));
+
+    // NOT NULL fails on row 2's NULL, so the comment before it is undone too.
+    let refused = ColumnDraft {
+        nullable: false,
+        comment: Some("kept?".into()),
+        ..changed.clone()
+    };
+    let statements = alter_column(schema, "orders", Some(&changed), &refused);
+    assert_eq!(statements.len(), 2);
+    let error = connection.run_ddl(&statements).await.expect_err("nulls");
+    assert!(error.to_string().contains("null"), "{error}");
+    let amount = &columns().await[1];
+    assert!(amount.nullable);
+    assert_eq!(amount.comment.as_deref(), Some("Order's total"));
+
+    // A new column; a second statement typed into the type is refused whole.
+    let note = ColumnDraft {
+        name: "note".into(),
+        type_name: "text".into(),
+        nullable: true,
+        default: None,
+        comment: None,
+    };
+    connection
+        .run_ddl(&alter_column(schema, "orders", None, &note))
+        .await
+        .expect("add");
+    assert_eq!(columns().await[2].name, "note");
+    let sneaky = ColumnDraft {
+        name: "extra".into(),
+        type_name: format!("text; drop table {schema}.orders"),
+        ..note
+    };
+    connection
+        .run_ddl(&alter_column(schema, "orders", None, &sneaky))
+        .await
+        .expect_err("two statements");
+    assert_eq!(columns().await.len(), 3, "the table is still there");
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("drop schema");
+}

@@ -126,6 +126,9 @@ types, defaults, keys, checks and comments), **Index** (its indexes) and **DDL**
 (the table's CREATE script, with Copy). **Triggers** and **Checks** open as
 panels under Structure and Index. These views are read-only and read the
 catalog again each time they come to the front; Data keeps its pending edits.
+In Structure, click a column to change its name, type, nullability, default or
+comment, or use **+ Column** to add one; **Commit…** shows the `ALTER TABLE`
+statements and runs them in one transaction once you confirm.
 
 ## Exporting
 

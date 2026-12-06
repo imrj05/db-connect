@@ -1,12 +1,39 @@
-//! The read-only column grid in a table tab's Structure view.
+//! The column grid in a table tab's Structure view.
+//!
+//! Clicking a column opens an editor under the grid (name, type, nullable,
+//! default, comment), and **+ Column** opens it empty. **Commit…** turns the
+//! edit into `ALTER TABLE` statements and asks the workspace to confirm them
+//! ([`AlterHeld`]); confirming runs them in one transaction and reads the
+//! columns again. Nothing changes on the server before that.
 
-use gpui::{div, prelude::*, px, Context, Entity, Subscription, Task, Window};
+use std::rc::Rc;
 
+use gpui::{
+    div, prelude::*, px, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription,
+    Task, Window,
+};
+
+use super::components::{Cancelled, Submitted};
 use super::metadata_grid::{self, Cell, Column};
 use super::tabs::TableRef;
 use super::{Button, EmptyState, TextField};
-use crate::db::{self, Connection, StructureColumn};
+use crate::db::{self, alter_column, ColumnDraft, Connection, StructureColumn};
 use crate::theme::Theme;
+
+/// The column edit is ready: the workspace asks before running it.
+pub struct AlterHeld;
+
+/// The editor under the grid, for one column or a new one.
+struct ColumnEditor {
+    /// The column as read; `None` for a new column.
+    original: Option<ColumnDraft>,
+    name: Entity<TextField>,
+    type_name: Entity<TextField>,
+    default: Entity<TextField>,
+    comment: Entity<TextField>,
+    nullable: bool,
+    _subscriptions: Vec<Subscription>,
+}
 
 const COLUMNS: [Column; 7] = [
     Column {
@@ -46,8 +73,15 @@ pub(super) struct StructureView {
     search: Entity<TextField>,
     result: Option<Result<Vec<StructureColumn>, db::DbError>>,
     load: Option<Task<()>>,
+    editor: Option<ColumnEditor>,
+    /// The confirmed statements on their way to the server.
+    saving: Option<Task<()>>,
+    /// Why the editor can't commit, or why the server refused.
+    error: Option<SharedString>,
     _search_observer: Subscription,
 }
+
+impl EventEmitter<AlterHeld> for StructureView {}
 
 impl StructureView {
     pub(super) fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
@@ -59,6 +93,9 @@ impl StructureView {
             search,
             result: None,
             load: None,
+            editor: None,
+            saving: None,
+            error: None,
         };
         view.reload(cx);
         view
@@ -88,7 +125,291 @@ impl StructureView {
         cx.notify();
     }
 
-    fn grid(&self, columns: &[StructureColumn], query: &str, theme: Theme) -> impl IntoElement {
+    /// Opens the editor on the column `name`, or empty for a new column.
+    pub(super) fn edit_column(
+        &mut self,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving.is_some() {
+            return;
+        }
+        let original = match name {
+            None => None,
+            Some(name) => {
+                let Some(Ok(columns)) = &self.result else {
+                    return;
+                };
+                let Some(column) = columns.iter().find(|column| column.name == name) else {
+                    return;
+                };
+                Some(ColumnDraft::from(column))
+            }
+        };
+        let draft = original.clone().unwrap_or(ColumnDraft {
+            nullable: true,
+            ..ColumnDraft::default()
+        });
+        let field = |placeholder: &str, text: String, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                TextField::new(SharedString::from(placeholder.to_owned()), cx).with_text(text)
+            })
+        };
+        let name = field("Name", draft.name.clone(), cx);
+        let type_name = field("Type, e.g. text", draft.type_name.clone(), cx);
+        let default = field("No default", draft.default.clone().unwrap_or_default(), cx);
+        let comment = field("No comment", draft.comment.clone().unwrap_or_default(), cx);
+        let mut _subscriptions = Vec::new();
+        for field in [&name, &type_name, &default, &comment] {
+            _subscriptions.push(cx.observe(field, |_, _, cx| cx.notify()));
+            _subscriptions.push(
+                cx.subscribe_in(field, window, |view, _, _: &Submitted, _, cx| {
+                    view.review(cx);
+                }),
+            );
+            _subscriptions.push(
+                cx.subscribe_in(field, window, |view, _, _: &Cancelled, _, cx| {
+                    view.close_editor(cx);
+                }),
+            );
+        }
+        let focus = gpui::Focusable::focus_handle(name.read(cx), cx);
+        window.focus(&focus);
+        self.error = None;
+        self.editor = Some(ColumnEditor {
+            original,
+            name,
+            type_name,
+            default,
+            comment,
+            nullable: draft.nullable,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_editor(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_none() {
+            self.editor = None;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    /// The column as the editor holds it. An empty default or comment is none.
+    fn draft(&self, cx: &gpui::App) -> Option<ColumnDraft> {
+        let editor = self.editor.as_ref()?;
+        let text = |field: &Entity<TextField>| field.read(cx).text().to_string();
+        let optional = |field: &Entity<TextField>| {
+            let text = text(field);
+            (!text.trim().is_empty()).then_some(text)
+        };
+        Some(ColumnDraft {
+            name: text(&editor.name),
+            type_name: text(&editor.type_name),
+            nullable: editor.nullable,
+            default: optional(&editor.default),
+            comment: optional(&editor.comment),
+        })
+    }
+
+    /// The statements the editor's change runs; empty when nothing changed.
+    pub(super) fn statements(&self, cx: &gpui::App) -> Vec<String> {
+        let (Some(editor), Some(draft)) = (&self.editor, self.draft(cx)) else {
+            return Vec::new();
+        };
+        alter_column(
+            &self.table.schema,
+            &self.table.name,
+            editor.original.as_ref(),
+            &draft,
+        )
+    }
+
+    /// The confirmation's title: what the statements do, and to which table.
+    pub(super) fn alter_title(&self, cx: &gpui::App) -> Option<String> {
+        let editor = self.editor.as_ref()?;
+        let draft = self.draft(cx)?;
+        Some(match &editor.original {
+            None => format!("Add column “{}” to {}?", draft.name, self.table.qualified()),
+            Some(original) => format!(
+                "Change column “{}” of {}?",
+                original.name,
+                self.table.qualified()
+            ),
+        })
+    }
+
+    /// Commit…: checks the edit and asks the workspace to confirm it.
+    pub(super) fn review(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(cx) else {
+            return;
+        };
+        let problem = if draft.name.trim().is_empty() {
+            Some("Enter a column name")
+        } else if draft.type_name.trim().is_empty() {
+            Some("Enter a type")
+        } else if self.statements(cx).is_empty() {
+            Some("Nothing has changed")
+        } else {
+            None
+        };
+        match problem {
+            Some(problem) => self.error = Some(problem.into()),
+            None => {
+                self.error = None;
+                cx.emit(AlterHeld);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Runs the confirmed statements in one transaction; on success closes
+    /// the editor and reads the columns again, on failure keeps it open and
+    /// says why.
+    pub(super) fn alter(&mut self, cx: &mut Context<Self>) {
+        let statements = self.statements(cx);
+        if statements.is_empty() || self.saving.is_some() {
+            return;
+        }
+        let connection = self.connection.clone();
+        self.error = None;
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let result = db::run(async move { connection.run_ddl(&statements).await }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.saving = None;
+                match result {
+                    Ok(()) => {
+                        view.editor = None;
+                        view.reload(cx);
+                    }
+                    Err(error) => {
+                        view.error =
+                            Some(format!("Nothing was changed: {}", alter_error(&error)).into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn editor_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let editor = self.editor.as_ref()?;
+        let saving = self.saving.is_some();
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(text)
+        };
+        let labelled = |text: &'static str, field: &Entity<TextField>, width: f32| {
+            div()
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label(text))
+                .child(field.clone())
+        };
+        let title = match &editor.original {
+            None => "New column".to_string(),
+            Some(original) => format!("Edit column “{}”", original.name),
+        };
+        let changes = self.statements(cx).len();
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(8.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.surface_muted)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                        .children(
+                            self.error
+                                .clone()
+                                .map(|error| div().text_color(theme.danger).child(error)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_2()
+                        .child(labelled("Name", &editor.name, 150.0))
+                        .child(labelled("Type", &editor.type_name, 150.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(label("Nullable"))
+                                .child(
+                                    Button::new(
+                                        "column-nullable",
+                                        if editor.nullable { "Yes" } else { "No" },
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            if let Some(editor) = &mut view.editor {
+                                                editor.nullable = !editor.nullable;
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(labelled("Default", &editor.default, 150.0))
+                        .child(labelled("Comment", &editor.comment, 180.0))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("column-cancel", "Cancel")
+                                        .disabled(saving)
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.close_editor(cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(
+                                        "column-commit",
+                                        if saving { "Committing…" } else { "Commit…" },
+                                    )
+                                    .primary()
+                                    .disabled(saving || changes == 0)
+                                    .on_click(cx.listener(|view, _, _, cx| view.review(cx))),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    fn grid(
+        &self,
+        columns: &[StructureColumn],
+        query: &str,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let chip = |name: &str| {
             div()
                 .px(px(7.0))
@@ -139,18 +460,47 @@ impl StructureView {
                     )
                     .child(
                         div()
-                            .w(px(192.0))
+                            .flex()
                             .flex_shrink_0()
-                            .child(self.search.clone()),
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("add-column", "+ Column")
+                                    .disabled(self.saving.is_some())
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.edit_column(None, window, cx)
+                                    })),
+                            )
+                            .child(div().w(px(192.0)).child(self.search.clone())),
                     ),
             )
-            .child(metadata_grid::grid(
-                "structure",
-                &COLUMNS,
-                rows(columns, query),
-                empty,
-                theme,
-            ))
+            .child({
+                let names: Vec<String> = matching_columns(columns, query)
+                    .map(|column| column.name.clone())
+                    .collect();
+                let selected = self
+                    .editor
+                    .as_ref()
+                    .and_then(|editor| editor.original.as_ref())
+                    .and_then(|original| names.iter().position(|name| *name == original.name));
+                let view = cx.entity().downgrade();
+                let on_row: metadata_grid::OnRow = Rc::new(move |index, window, cx| {
+                    let Some(name) = names.get(index).cloned() else {
+                        return;
+                    };
+                    let _ = view.update(cx, |view, cx| view.edit_column(Some(&name), window, cx));
+                });
+                metadata_grid::clickable_grid(
+                    "structure",
+                    &COLUMNS,
+                    rows(columns, query),
+                    empty,
+                    theme,
+                    selected,
+                    Some(on_row),
+                )
+            })
+            .children(self.editor_panel(theme, cx))
     }
 }
 
@@ -162,8 +512,10 @@ impl Render for StructureView {
                 EmptyState::new("Couldn’t load Structure").description(error.to_string())
             }
             Some(Ok(columns)) => {
+                let columns = columns.clone();
+                let query = self.search.read(cx).text().to_string();
                 return self
-                    .grid(columns, self.search.read(cx).text(), Theme::default())
+                    .grid(&columns, &query, Theme::default(), cx)
                     .into_any_element();
             }
         };
@@ -183,6 +535,14 @@ impl Render for StructureView {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// A refusal from the server is its own message, not a connection failure.
+fn alter_error(error: &db::DbError) -> String {
+    match error {
+        db::DbError::Failed(detail) => detail.clone(),
+        other => other.to_string(),
     }
 }
 
@@ -274,5 +634,141 @@ mod tests {
         assert_eq!(rows[0][3], None, "no check");
         assert_eq!(rows[0][5].as_deref(), Some("public.customers.id"));
         assert_eq!(rows[0][6].as_deref(), Some("Who placed it"));
+    }
+
+    fn orders(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<StructureView>, &mut gpui::VisualTestContext) {
+        cx.update(crate::ui::components::bind_text_field_keys);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            StructureView::new(
+                TableRef::new("public", "orders"),
+                Connection::unconnected(),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                // Whatever the unconnected read says, these are the columns.
+                view.load = None;
+                let mut total = column("total", None);
+                total.type_name = "numeric(12,2)".into();
+                total.nullable = true;
+                view.result = Some(Ok(vec![column("id", Some(1)), total]));
+                cx.notify();
+            });
+        });
+        (view, cx)
+    }
+
+    fn held(
+        view: &Entity<StructureView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<std::cell::Cell<usize>> {
+        let count = Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, _: &AlterHeld, _| seen.set(seen.get() + 1))
+                .detach()
+        });
+        count
+    }
+
+    #[gpui::test]
+    fn editing_a_column_asks_with_its_alter_statements(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = orders(cx);
+        let held = held(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.edit_column(Some("total"), window, cx))
+        });
+        // Nothing changed yet: Commit… says so instead of asking.
+        cx.update(|_, cx| view.update(cx, |view, cx| view.review(cx)));
+        assert_eq!(held.get(), 0);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).error.clone())
+                .as_ref()
+                .map(|error| error.to_string())
+                .as_deref(),
+            Some("Nothing has changed")
+        );
+
+        // The name field has focus with its text: type a new name over it.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let editor = view.editor.as_ref().unwrap();
+                editor
+                    .name
+                    .update(cx, |field, cx| field.set_text("amount", cx));
+                editor
+                    .default
+                    .update(cx, |field, cx| field.set_text("0", cx));
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(held.get(), 1, "Enter asks to commit");
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(
+                view.statements(cx),
+                [
+                    "alter table \"public\".\"orders\" alter column \"total\" set default 0",
+                    "alter table \"public\".\"orders\" rename column \"total\" to \"amount\"",
+                ]
+            );
+            assert_eq!(
+                view.alter_title(cx).as_deref(),
+                Some("Change column “total” of public.orders?")
+            );
+        });
+        // Esc closes the editor without running anything.
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| assert!(view.read(cx).editor.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_new_column_needs_a_name_and_a_type(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = orders(cx);
+        let held = held(&view, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.edit_column(None, window, cx)));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.review(cx)));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).error.clone())
+                .as_ref()
+                .map(|error| error.to_string())
+                .as_deref(),
+            Some("Enter a column name")
+        );
+        cx.simulate_input("note");
+        cx.update(|_, cx| view.update(cx, |view, cx| view.review(cx)));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).error.clone())
+                .as_ref()
+                .map(|error| error.to_string())
+                .as_deref(),
+            Some("Enter a type")
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let editor = view.editor.as_mut().unwrap();
+                editor
+                    .type_name
+                    .update(cx, |field, cx| field.set_text("text", cx));
+                editor.nullable = false;
+                view.review(cx);
+            })
+        });
+        assert_eq!(held.get(), 1);
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(
+                view.statements(cx),
+                ["alter table \"public\".\"orders\" add column \"note\" text not null"]
+            );
+            assert_eq!(
+                view.alter_title(cx).as_deref(),
+                Some("Add column “note” to public.orders?")
+            );
+        });
     }
 }
