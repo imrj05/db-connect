@@ -217,7 +217,9 @@ ask in the same dialog first.
 The app never decides from keywords whether SQL writes: PostgreSQL does, by
 refusing it in a read-only transaction. A connection with no saved profile counts
 as Local.
-In the editor, use **Cancel** (⌘. on macOS, Ctrl+. elsewhere) to stop a run.
+In the editor, the run button turns into **Cancel** while a run is going; it (or
+⌘. on macOS, Ctrl+. elsewhere) stops the run. ⌘. also stops a table tab that is
+still loading rows; the rows already shown stay, with **Retry**.
 Cancellation needs an additional connection as the same role and permission to
 signal that role's own backend. If the server rejects that connection or the
 app cannot confirm cancellation, it reports that rather than claiming success.

@@ -11,6 +11,7 @@
 //! and the bar says why. While edits are pending, sorting, filtering, and
 //! paging are refused, because new rows would drop them.
 
+use crate::ui::query::shortcut;
 use std::rc::Rc;
 
 use gpui::{
@@ -28,7 +29,7 @@ use crate::ui::components::Button;
 use crate::ui::confirm::Request;
 use crate::ui::tabs::TableRef;
 
-actions!(table_view, [CommitEdits, DiscardEdits, AddRow]);
+actions!(table_view, [CommitEdits, DiscardEdits, AddRow, CancelLoad]);
 
 const CONTEXT: &str = "TableView";
 
@@ -37,6 +38,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-s", CommitEdits, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-backspace", DiscardEdits, Some(CONTEXT)),
         KeyBinding::new("secondary-i", AddRow, Some(CONTEXT)),
+        KeyBinding::new("secondary-.", CancelLoad, Some(CONTEXT)),
     ]);
 }
 
@@ -99,6 +101,7 @@ impl PageRequest {
                     request: self,
                     message,
                     retryable: true,
+                    cancelled: false,
                 })
             }
             Ok(page) => {
@@ -116,6 +119,7 @@ impl PageRequest {
             Err(error) => Err(FailedRead {
                 request: self,
                 retryable: !matches!(error, db::DbError::UnsupportedSort(_)),
+                cancelled: matches!(error, db::DbError::Cancelled),
                 message: error.to_string(),
             }),
         }
@@ -126,7 +130,12 @@ struct FailedRead {
     request: PageRequest,
     message: String,
     retryable: bool,
+    /// Stopped by the person, not by a failure: said without alarm.
+    cancelled: bool,
 }
+
+/// What a table tab says after ⌘. stops its read.
+const LOAD_CANCELLED: &str = "Loading cancelled";
 
 struct VisiblePage {
     request: PageRequest,
@@ -565,6 +574,33 @@ impl TableView {
         cx.notify();
     }
 
+    /// Whether rows are being read.
+    pub fn is_loading(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
+
+    /// ⌘. or Cancel: stops the read on the server at once. Rows already shown
+    /// stay; the tab says the read was cancelled, with Retry.
+    pub fn cancel_load(&mut self, cx: &mut Context<Self>) {
+        let State::Loading(request) = &self.state else {
+            return;
+        };
+        let request = request.as_ref().clone();
+        if let Some(handle) = self.load_handle.take() {
+            handle.cancel();
+        }
+        self.load_task = None;
+        self.filters
+            .update(cx, |bar, cx| bar.set_applying(false, cx));
+        self.state = State::Failed(FailedRead {
+            request,
+            message: format!("{LOAD_CANCELLED}."),
+            retryable: true,
+            cancelled: true,
+        });
+        cx.notify();
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         if let State::Failed(failure) = &self.state {
             self.load(failure.request.clone(), cx);
@@ -606,9 +642,10 @@ impl TableView {
     /// The visible page, its row count or selection, and the read status.
     pub fn summary(&self, cx: &App) -> SharedString {
         let Some(page) = &self.page else {
-            return match self.state {
+            return match &self.state {
                 State::Waiting | State::Ready => "",
                 State::Loading(_) => "Loading rows…",
+                State::Failed(failure) if failure.cancelled => LOAD_CANCELLED,
                 State::Failed(_) => "Could not load rows",
             }
             .into();
@@ -648,11 +685,22 @@ impl TableView {
                     let _ = view.update(cx, |table, cx| table.add_row(window, cx));
                 })
         };
+        let cancel = busy.then(|| {
+            let view = view.downgrade();
+            Button::new(
+                "cancel-load",
+                format!("Cancel  {}", shortcut("⌘.", "Ctrl+.")),
+            )
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |table, cx| table.cancel_load(cx));
+            })
+        });
         Some(
             div()
                 .flex()
                 .flex_shrink_0()
                 .gap_1()
+                .children(cancel)
                 .child(add)
                 .child(button("page-prev", "Prev", Turn::Prev))
                 .child(button("page-next", "Next", Turn::Next)),
@@ -694,10 +742,20 @@ impl Render for TableView {
                     Self::message(theme, failure.message.clone())
                         .when(failure.retryable, |message| message.child(retry())),
                 ),
-                None => root.child(Self::message(
-                    theme,
-                    format!("Loading {}…", self.table.qualified()),
-                )),
+                None => root.child(
+                    Self::message(theme, format!("Loading {}…", self.table.qualified())).when(
+                        self.is_loading(),
+                        |message| {
+                            message.child(
+                                Button::new(
+                                    "cancel-first-load",
+                                    format!("Cancel  {}", shortcut("⌘.", "Ctrl+.")),
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| view.cancel_load(cx))),
+                            )
+                        },
+                    ),
+                ),
             };
         };
         root.key_context(CONTEXT)
@@ -706,6 +764,7 @@ impl Render for TableView {
             )
             .on_action(cx.listener(|view, _: &DiscardEdits, _, cx| view.discard(cx)))
             .on_action(cx.listener(|view, _: &AddRow, window, cx| view.add_row(window, cx)))
+            .on_action(cx.listener(|view, _: &CancelLoad, _, cx| view.cancel_load(cx)))
             .child(self.filters.clone())
             .when_some(failure, |root, failure| {
                 let recover_at_first = failure.request.offset > 0;
@@ -725,7 +784,11 @@ impl Render for TableView {
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(12.0))
-                                .text_color(theme.danger)
+                                .text_color(if failure.cancelled {
+                                    theme.text_muted
+                                } else {
+                                    theme.danger
+                                })
                                 .child(failure.message.clone()),
                         )
                         .when(failure.retryable, |banner| banner.child(retry()))
@@ -1256,5 +1319,46 @@ mod tests {
                 "delete from \"public\".\"customers\" where \"id\" in ('3'::integer);",
             ]
         );
+    }
+
+    #[gpui::test]
+    fn command_period_cancels_a_load_and_keeps_the_rows(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        // Drop the Ada edit, then start reading the next page.
+        cx.simulate_keystrokes("cmd-shift-backspace");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let request = PageRequest {
+                    offset: ROW_LIMIT,
+                    ..view.current_request()
+                };
+                view.load(request, cx);
+            })
+        });
+        cx.update(|_, cx| assert!(view.read(cx).is_loading()));
+        cx.simulate_keystrokes("cmd-.");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.is_loading());
+            let State::Failed(failure) = &view.state else {
+                panic!("not cancelled");
+            };
+            assert!(failure.cancelled && failure.retryable);
+            assert_eq!(failure.message, "Loading cancelled.");
+            assert_eq!(
+                failure.request.offset, ROW_LIMIT,
+                "Retry reads that page again"
+            );
+            // The rows on screen stay.
+            assert_eq!(view.page.as_ref().unwrap().request.offset, 0);
+            assert_eq!(
+                view.results.read(cx).summary().as_deref(),
+                Some("Row 1 of 3")
+            );
+        });
+        // ⌘. with nothing loading does nothing.
+        cx.simulate_keystrokes("cmd-.");
+        cx.update(|_, cx| assert!(matches!(view.read(cx).state, State::Failed(_))));
     }
 }

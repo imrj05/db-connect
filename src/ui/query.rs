@@ -42,7 +42,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+pub(crate) fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
     } else {
@@ -537,7 +537,13 @@ impl QueryView {
         }
     }
 
-    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+    /// Whether a run is on its way to the server.
+    pub fn is_running(&self) -> bool {
+        matches!(self.status, Status::Running | Status::Cancelling)
+    }
+
+    /// ⌘. or Cancel: stops the run on the server.
+    pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.run_handle.take() {
             handle.cancel();
             self.status = Status::Cancelling;
@@ -773,15 +779,7 @@ impl Render for QueryView {
             .bg(theme.surface_muted)
             .border_y_1()
             .border_color(theme.border)
-            .child(
-                Button::new(
-                    "run-current",
-                    format!("Run current  {}", shortcut("⌘↵", "Ctrl+Enter")),
-                )
-                .primary()
-                .disabled(running)
-                .on_click(cx.listener(|view, _, _, cx| view.run(false, cx))),
-            )
+            // While a run is going, the run button becomes Cancel.
             .child(if running {
                 Button::new(
                     "cancel-run",
@@ -791,11 +789,20 @@ impl Render for QueryView {
                 .on_click(cx.listener(|view, _, _, cx| view.cancel_run(cx)))
             } else {
                 Button::new(
+                    "run-current",
+                    format!("Run current  {}", shortcut("⌘↵", "Ctrl+Enter")),
+                )
+                .primary()
+                .on_click(cx.listener(|view, _, _, cx| view.run(false, cx)))
+            })
+            .child(
+                Button::new(
                     "run-all",
                     format!("Run all  {}", shortcut("⇧⌘↵", "Ctrl+Shift+Enter")),
                 )
-                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx)))
-            })
+                .disabled(running)
+                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx))),
+            )
             .child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
             .child(self.save_controls(theme, cx))
             .child(div().flex_1())

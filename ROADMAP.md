@@ -273,6 +273,7 @@ checkbox above.
 - [x] Delete selected rows (S-005, 2026-12-06).
 - [x] Set a cell to NULL or its default (S-006, 2026-12-06).
 - [x] Edit fields in the inspector (S-007, 2026-12-06).
+- [x] Cancel a running query or a slow table load with ⌘. (S-008, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -376,6 +377,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Cancel a running query (S-008); M1 is done. The query tab
+  already stopped a run with ⌘. and a Cancel button; now the run button itself
+  turns into Cancel while a run is going (Run all is disabled beside it). A
+  table tab's read can be cancelled too: ⌘. (Ctrl+. elsewhere), a Cancel
+  button in the footer while a page loads, or one under "Loading …" on the
+  first read. The server read stops at once, the rows already shown stay, and
+  a muted banner says "Loading cancelled." with Retry, which reads that page
+  again. "Cancel Query" is in the command palette while something runs. 1 GPUI
+  test; the live cancel test now asserts the server stops within a second;
+  driven on macOS: `select pg_sleep(30)`, Cancel, "Query cancelled".
 
 - **2026-12-06** — Edit fields in the inspector (S-007). On a table that can be
   edited, each inspector value sits in a box under its name and type; clicking

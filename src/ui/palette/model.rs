@@ -24,6 +24,8 @@ pub enum Action {
     GoForward,
     RunCurrent,
     RunAll,
+    /// Stops the front tab's running query or loading rows.
+    CancelQuery,
     SaveQuery,
     ShowItems,
     ShowQueries,
@@ -54,6 +56,7 @@ impl Action {
             Self::GoForward => "Go Forward",
             Self::RunCurrent => "Run Current Statement",
             Self::RunAll => "Run All Statements",
+            Self::CancelQuery => "Cancel Query",
             Self::SaveQuery => "Save Query",
             Self::ShowItems => "Show Items",
             Self::ShowQueries => "Show Saved Queries",
@@ -83,6 +86,7 @@ impl Action {
             Self::GoForward => pick(mac, "⌘]", "Alt+Right"),
             Self::RunCurrent => pick(mac, "⌘↵", "Ctrl+Enter"),
             Self::RunAll => pick(mac, "⇧⌘↵", "Ctrl+Shift+Enter"),
+            Self::CancelQuery => pick(mac, "⌘.", "Ctrl+."),
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
             Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
             Self::ShowItems

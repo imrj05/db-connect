@@ -100,7 +100,8 @@ Screens: 26-open-anything.jpg
 Acceptance:
 - [live] Cancel stops a `pg_sleep(30)` within a second, and the tab shows "Cancelled".
 - [snap] The run button turns into Cancel while a query runs.
-Status: todo
+Status: done (2026-12-06). The query tab says "Query cancelled"; a table tab
+says "Loading cancelled".
 
 ## M2 Structure
 

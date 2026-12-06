@@ -1125,6 +1125,15 @@ impl Workspace {
         if table_tab {
             actions.push(Action::ShowFilters);
         }
+        let busy = self
+            .active_query()
+            .is_some_and(|query| query.read(cx).is_running())
+            || self
+                .active_grid()
+                .is_some_and(|grid| grid.read(cx).is_loading());
+        if busy {
+            actions.push(Action::CancelQuery);
+        }
         if self.active_results(cx).is_some_and(|results| {
             results.read(cx).has_selection() && !results.read(cx).viewer_open()
         }) {
@@ -1382,6 +1391,13 @@ impl Workspace {
             }
             Action::GoBack => self.go_back(cx),
             Action::GoForward => self.go_forward(cx),
+            Action::CancelQuery => {
+                if let Some(query) = self.active_query().cloned() {
+                    query.update(cx, |query, cx| query.cancel_run(cx));
+                } else if let Some(grid) = self.active_grid().cloned() {
+                    grid.update(cx, |grid, cx| grid.cancel_load(cx));
+                }
+            }
             Action::RunCurrent | Action::RunAll | Action::SaveQuery => {
                 if let Some(query) = self.active_query().cloned() {
                     query.update(cx, |query, cx| match action {

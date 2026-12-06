@@ -1379,12 +1379,18 @@ async fn cancels_one_read_when_both_pool_slots_are_busy_and_disconnects_the_othe
 
     wait_for_sleep(&observer, "explicit cancel", true).await;
     wait_for_sleep(&observer, "disconnect read", true).await;
+    let started = std::time::Instant::now();
     handle.cancel();
     let error = tokio::time::timeout(TIMEOUT, cancelled)
         .await
         .expect("cancel did not finish")
         .expect("join cancel")
         .expect_err("read was cancelled");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "cancel took {:?}",
+        started.elapsed()
+    );
     assert!(error.cancelled, "{error}");
     assert_eq!(error.statement, 1);
     wait_for_sleep(&observer, "explicit cancel", false).await;
