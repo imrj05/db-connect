@@ -116,8 +116,9 @@ DB_CONNECT_SECRETS=memory cargo run
 
 In the sidebar, a schema lists its tables, views and materialized views, each
 with its own icon, then its functions. The chevron beside a table shows its
-columns and their types, with a key on the primary key; clicking the name opens
-it.
+columns and their types, with a key on the primary key. A single click shows a
+table in one preview tab, its title in italics, which the next single click
+replaces; double-click it (in the tree or on the tab), or edit a row, to keep it.
 
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary

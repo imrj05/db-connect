@@ -278,6 +278,7 @@ checkbox above.
 - [x] Add or change a column from the Structure view (S-014, 2026-12-06).
 - [x] Add or drop an index from the Index view (S-015, 2026-12-06).
 - [x] Columns, functions and materialized views in the sidebar tree (S-020, 2026-12-06).
+- [x] Preview a table with a single click (S-021, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -381,6 +382,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Preview tabs (S-021). A single click on a table in the tree
+  shows it in one preview tab, its title in italics; the next single click
+  replaces that tab in place (and drops its view) instead of adding one. A
+  table that already has a tab is just brought forward. A double-click in the
+  tree, a double-click on the tab, or an edit in its grid keeps it as an
+  ordinary tab, so pending edits are never replaced. The palette's Open Table,
+  back / forward, and tabs restored at launch open kept tabs. The rules live
+  in `OpenTabs` (plain data): 3 unit tests, and a GPUI test that an edit keeps
+  a preview; driven on macOS: invoices then order_items in one italic tab,
+  double-clicks keeping each.
 
 - **2026-12-06** — The sidebar tree (S-020). A schema lists tables, views and
   materialized views, each with its own icon (views and materialized views also

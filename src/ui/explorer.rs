@@ -2,8 +2,9 @@
 //!
 //! A schema lists its tables, views and materialized views (each with its own
 //! icon), then a Functions group. A relation's chevron shows its columns with
-//! their types, the primary key marked; clicking the relation opens it. Each
-//! level is read the first time it is opened.
+//! their types, the primary key marked. A single click shows a relation in
+//! the preview tab, a double-click keeps it in a tab of its own. Each level
+//! is read the first time it is opened.
 //!
 //! Uses the workspace's connection to load metadata; the workspace closes the pool.
 
@@ -17,8 +18,12 @@ use crate::db::{self, Column, Connection, Function, Table, TableKind};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
-/// A table row was clicked: open it in a tab.
-pub struct OpenTable(pub TableRef);
+/// A table row was clicked: show it in the preview tab, or with a
+/// double-click (`keep`) in a tab of its own.
+pub struct OpenTable {
+    pub table: TableRef,
+    pub keep: bool,
+}
 
 /// A value that arrives asynchronously.
 enum Load<T> {
@@ -244,9 +249,16 @@ impl Explorer {
                     .icon(icon.path(IconTone::Muted))
                     .on_sidebar()
                     .selected(selected)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenTable(opened.clone()));
-                    }));
+                    // The first click of a double-click previews; the second
+                    // keeps the same tab.
+                    .on_click(cx.listener(
+                        move |_, event: &gpui::ClickEvent, _, cx| {
+                            cx.emit(OpenTable {
+                                table: opened.clone(),
+                                keep: event.click_count() >= 2,
+                            });
+                        },
+                    ));
                     if let Some(detail) = detail {
                         row = row.detail(detail);
                     }

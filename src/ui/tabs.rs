@@ -2,7 +2,11 @@
 //! in front.
 //!
 //! Plain data with no GPUI types, so the rules (one tab per table, which tab
-//! takes over when one closes) are tested without a window.
+//! takes over when one closes, the preview tab) are tested without a window.
+//!
+//! At most one tab is a preview: a table opened with a single click shows in
+//! it, and the next single click replaces it rather than adding a tab. Keeping
+//! it (a double-click, or an edit) makes it an ordinary tab.
 
 /// A table open in a tab.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +65,8 @@ impl Tab {
 pub struct OpenTabs<T = Tab> {
     tabs: Vec<T>,
     active: Option<usize>,
+    /// The preview tab, by index.
+    preview: Option<usize>,
 }
 
 impl<T> Default for OpenTabs<T> {
@@ -68,6 +74,7 @@ impl<T> Default for OpenTabs<T> {
         Self {
             tabs: Vec::new(),
             active: None,
+            preview: None,
         }
     }
 }
@@ -97,6 +104,47 @@ impl<T: PartialEq> OpenTabs<T> {
         self.active = Some(index);
     }
 
+    /// A single click: brings `tab` to the front if it is open; otherwise
+    /// shows it in the preview tab, in place of what was previewed, or in a
+    /// new preview tab at the end. Returns the tab it replaced.
+    pub fn preview(&mut self, tab: T) -> Option<T> {
+        if let Some(index) = self.tabs.iter().position(|open| *open == tab) {
+            self.active = Some(index);
+            return None;
+        }
+        match self.preview {
+            Some(index) => {
+                self.active = Some(index);
+                Some(std::mem::replace(&mut self.tabs[index], tab))
+            }
+            None => {
+                self.tabs.push(tab);
+                let index = self.tabs.len() - 1;
+                self.preview = Some(index);
+                self.active = Some(index);
+                None
+            }
+        }
+    }
+
+    /// Whether the tab at `index` is the preview tab.
+    pub fn is_preview(&self, index: usize) -> bool {
+        self.preview == Some(index)
+    }
+
+    /// The preview tab, if there is one.
+    pub fn previewed(&self) -> Option<&T> {
+        self.preview.map(|index| &self.tabs[index])
+    }
+
+    /// Makes `tab` an ordinary tab if it is the preview; the next single
+    /// click opens another preview instead of replacing it.
+    pub fn keep(&mut self, tab: &T) {
+        if self.previewed() == Some(tab) {
+            self.preview = None;
+        }
+    }
+
     /// Brings the tab at `index` to the front; ignored if there is none.
     pub fn activate(&mut self, index: usize) {
         if index < self.tabs.len() {
@@ -111,6 +159,11 @@ impl<T: PartialEq> OpenTabs<T> {
             return;
         }
         self.tabs.remove(index);
+        self.preview = match self.preview {
+            Some(preview) if preview == index => None,
+            Some(preview) if preview > index => Some(preview - 1),
+            other => other,
+        };
 
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
@@ -218,6 +271,56 @@ mod tests {
 
         assert_eq!(names(&tabs), ["a"]);
         assert_eq!(tabs.active_index(), Some(0));
+    }
+
+    #[test]
+    fn single_clicks_replace_the_preview_tab() {
+        let mut tabs = tabs(&["users"]);
+        assert_eq!(tabs.preview(TableRef::new("public", "orders")), None);
+        assert_eq!(names(&tabs), ["users", "orders"]);
+        assert!(tabs.is_preview(1) && !tabs.is_preview(0));
+
+        // The next single click replaces it, in place, and says what went.
+        let replaced = tabs.preview(TableRef::new("public", "items"));
+        assert_eq!(replaced.map(|tab| tab.name), Some("orders".to_string()));
+        assert_eq!(names(&tabs), ["users", "items"]);
+        assert_eq!(tabs.active().unwrap().name, "items");
+
+        // A table that has a tab is brought forward, not previewed.
+        assert_eq!(tabs.preview(TableRef::new("public", "users")), None);
+        assert_eq!(names(&tabs), ["users", "items"]);
+        assert_eq!(tabs.active_index(), Some(0));
+        assert!(tabs.is_preview(1));
+    }
+
+    #[test]
+    fn a_kept_preview_stays_and_the_next_click_previews_anew() {
+        let mut tabs = tabs(&["users"]);
+        tabs.preview(TableRef::new("public", "orders"));
+        // Keeping another table changes nothing.
+        tabs.keep(&TableRef::new("public", "users"));
+        assert!(tabs.is_preview(1));
+        // A double-click or an edit keeps it.
+        tabs.keep(&TableRef::new("public", "orders"));
+        assert!(!tabs.is_preview(1));
+        assert_eq!(tabs.preview(TableRef::new("public", "items")), None);
+        assert_eq!(names(&tabs), ["users", "orders", "items"]);
+        assert!(tabs.is_preview(2));
+        // Opening the previewed table again doesn't keep it.
+        tabs.open(TableRef::new("public", "items"));
+        assert!(tabs.is_preview(2));
+    }
+
+    #[test]
+    fn closing_tabs_moves_or_ends_the_preview() {
+        let mut tabs = tabs(&["a", "b"]);
+        tabs.preview(TableRef::new("public", "c"));
+        tabs.close(0);
+        assert!(tabs.is_preview(1), "the preview moved left with its tab");
+        tabs.close(1);
+        assert_eq!(tabs.previewed(), None);
+        tabs.preview(TableRef::new("public", "d"));
+        assert_eq!(names(&tabs), ["b", "d"]);
     }
 }
 

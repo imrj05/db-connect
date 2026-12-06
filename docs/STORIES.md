@@ -185,7 +185,8 @@ Screens: 10-customers-grid.jpg
 Acceptance:
 - [unit] A preview tab is replaced by the next single click and kept by a double-click or an edit.
 - [snap] The preview tab's title is italic.
-Status: todo
+Status: done (2026-12-06). Restored tabs come back kept; the palette's Open
+Table keeps too.
 
 ### S-022 Switch schema from the sidebar footer
 As the user, I pick a schema from the sidebar footer and the tree shows only

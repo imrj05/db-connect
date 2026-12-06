@@ -385,8 +385,13 @@ impl Workspace {
         let _subscriptions = vec![
             // The field list filters as you type.
             cx.observe(&field_search, |_, _, cx| cx.notify()),
-            cx.subscribe(&explorer, |workspace, _, OpenTable(table), cx| {
-                workspace.visit(table.clone(), cx);
+            cx.subscribe(&explorer, |workspace, _, open: &OpenTable, cx| {
+                if open.keep {
+                    workspace.visit(open.table.clone(), cx);
+                    workspace.tabs.keep(&Tab::Table(open.table.clone()));
+                } else {
+                    workspace.preview(open.table.clone(), cx);
+                }
             }),
             cx.subscribe_in(
                 &query_history,
@@ -534,6 +539,16 @@ impl Workspace {
         self.open_table(table, cx);
     }
 
+    /// A single click in the tree: shows `table` in the preview tab, in place
+    /// of the table there, unless it already has a tab. A preview with
+    /// pending edits was kept when they were made, so none is lost.
+    fn preview(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        self.history.visit(table.clone());
+        self.add_table(table.clone(), cx);
+        self.tabs.preview(Tab::Table(table));
+        self.tabs_changed(cx);
+    }
+
     fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(table) = self.history.back().cloned() {
             self.open_table(table, cx);
@@ -583,8 +598,15 @@ impl Workspace {
                     });
                 });
             });
-            // The footer shows the grid's count and selection.
-            let observing = cx.observe(&grid, |_, _, cx| cx.notify());
+            // The footer shows the grid's count and selection; an edit keeps
+            // a preview tab, so the next single click can't replace it.
+            let kept = Tab::Table(table.clone());
+            let observing = cx.observe(&grid, move |workspace, grid, cx| {
+                if grid.read(cx).pending_count(cx) > 0 {
+                    workspace.tabs.keep(&kept);
+                }
+                cx.notify();
+            });
             // Columns come back at the widths they were left at, and are
             // saved each time a resize finishes.
             let results = grid.read(cx).results().clone();
@@ -1952,11 +1974,18 @@ impl Workspace {
                 .on_click({
                     let tab = tab.clone();
                     // A table tab is a visit for back / forward; a query isn't.
-                    cx.listener(move |workspace, _, _, cx| match &tab {
-                        Tab::Table(table) => workspace.visit(table.clone(), cx),
-                        Tab::Query(_) => {
-                            workspace.tabs.open(tab.clone());
-                            workspace.tabs_changed(cx);
+                    // A double-click keeps a preview tab.
+                    cx.listener(move |workspace, event: &gpui::ClickEvent, _, cx| {
+                        match &tab {
+                            Tab::Table(table) => workspace.visit(table.clone(), cx),
+                            Tab::Query(_) => {
+                                workspace.tabs.open(tab.clone());
+                                workspace.tabs_changed(cx);
+                            }
+                        }
+                        if event.click_count() >= 2 {
+                            workspace.tabs.keep(&tab);
+                            cx.notify();
                         }
                     })
                 })
@@ -1976,6 +2005,8 @@ impl Workspace {
                         .max_w(px(180.0))
                         .truncate()
                         .text_size(px(12.0))
+                        // A preview tab's title is italic until it is kept.
+                        .when(self.tabs.is_preview(index), |title| title.italic())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_active {
                             theme.text
@@ -2969,6 +3000,86 @@ mod window_tests {
         secrets::MemorySecrets,
         ui::ConnectionForm,
     };
+
+    #[gpui::test]
+    fn single_clicks_share_a_preview_tab_until_an_edit_keeps_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::ui::bind_grid_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let stores = WorkspaceStores {
+                state: Rc::new(RefCell::new(WorkspaceState::open(dir.path()))),
+                drafts: Rc::new(RefCell::new(Drafts::open(dir.path()))),
+                saved: cx.new(|_| SavedQueries::open(dir.path())),
+                log: cx.new(|_| QueryLog::open(dir.path())),
+            };
+            let target = Target {
+                host: "localhost".into(),
+                port: 5432,
+                database: "test".into(),
+                user: "test".into(),
+                tls_mode: TlsMode::Disable,
+                environment: Environment::Local,
+                name: None,
+            };
+            Workspace::new(stores, Connection::unconnected(), target, window, cx)
+        });
+        let table = |name: &str| TableRef::new("public", name);
+        let open = |view: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let view = view.read(cx);
+                let names: Vec<String> = view.tabs.iter().map(|tab| tab.label()).collect();
+                let preview = view.tabs.previewed().map(|tab| tab.label());
+                (names, preview, view.tables.len())
+            })
+        };
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.preview(table("orders"), cx);
+                view.preview(table("customers"), cx);
+            })
+        });
+        // One tab, and the replaced table's view went with it.
+        assert_eq!(
+            open(&view, cx),
+            (vec!["customers".into()], Some("customers".into()), 1)
+        );
+
+        // An edit in the previewed table keeps its tab.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let grid = view.active_grid().unwrap().clone();
+                grid.update(cx, |grid, cx| {
+                    grid.show_test_page(
+                        db::RowSet {
+                            columns: vec![db::Column {
+                                name: "id".into(),
+                                type_name: "integer".into(),
+                                sql_type: "integer".into(),
+                                primary_key: true,
+                            }],
+                            rows: vec![vec![Some("1".into())]],
+                            truncated: false,
+                        },
+                        cx,
+                    );
+                    grid.results()
+                        .update(cx, |results, cx| results.set_text_at(&[0], 0, "2", cx));
+                });
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(open(&view, cx).1, None, "the edit kept the tab");
+        cx.update(|_, cx| view.update(cx, |view, cx| view.preview(table("items"), cx)));
+        assert_eq!(
+            open(&view, cx),
+            (
+                vec!["customers".into(), "items".into()],
+                Some("items".into()),
+                2
+            )
+        );
+    }
 
     #[gpui::test]
     fn the_footer_preserves_pending_data_edits_and_restores_commit_shortcut(
