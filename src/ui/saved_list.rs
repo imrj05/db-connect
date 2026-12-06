@@ -54,6 +54,7 @@ pub fn delete_request(query: &SavedQuery) -> Request {
         ),
         statements: Vec::new(),
         verb: "Delete query".to_string(),
+        ..Default::default()
     }
 }
 

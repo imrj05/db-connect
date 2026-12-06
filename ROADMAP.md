@@ -268,7 +268,7 @@ checkbox above.
 - [ ] Paging for SQL editor results (capped at 1,000 rows today).
 - [x] Edit a cell in the grid, kept as a pending edit (S-001, 2026-12-06).
 - [x] Commit or discard pending edits with ⌘S (S-002, 2026-12-06).
-- [ ] Review the SQL of pending edits before committing (S-003).
+- [x] Review the SQL of pending edits before committing (S-003, 2026-12-06).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -372,6 +372,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Review pending edits (S-003). Review in the pending bar opens the
+  confirmation modal with every statement a commit runs, on any connection: on a
+  locked production window too, where the verb is held back with the reason. The
+  preview is made from the statement that is sent, each `$n::text` parameter
+  replaced in one pass by its quoted value (`'O''Brien'::text`, `null::integer`),
+  so it can't differ from what runs and a value that looks like a parameter stays
+  as typed. Every confirmation now draws its statements as highlighted SQL (the
+  editor's colours, via `sql_highlights`) and can offer Copy, which puts the
+  statements on the clipboard ready to run; the editor's held writes offer it too.
+  Tab visits Copy, Cancel, and the verb only when it can be pressed. 3 unit tests
+  and 3 GPUI tests; driven on macOS: Review, Copy (checked on the clipboard),
+  Cancel keeping the edits, Discard.
 
 - **2026-12-06** — Commit or discard edits (S-002). With pending edits a 32px bar
   above the footer counts them, with Discard (⌘⇧⌫) and Commit (⌘S, which keeps an

@@ -236,6 +236,8 @@ pub fn write_request(environment: Environment, database: &str, pending: &Pending
         ),
         statements: pending.pieces.clone(),
         verb: format!("Run on {database}"),
+        copy: true,
+        blocked: None,
     }
 }
 

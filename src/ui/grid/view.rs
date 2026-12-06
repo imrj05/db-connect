@@ -1,7 +1,9 @@
 //! One table's tab: its filter bar over a [`ResultGrid`] of its rows.
 //!
-//! With pending edits a bar above the footer counts them, with Discard
-//! (⌘⇧⌫) and Commit (⌘S). How a commit goes depends on the connection's
+//! With pending edits a bar above the footer counts them, with Review,
+//! Discard (⌘⇧⌫) and Commit (⌘S). Review shows the exact statements a commit
+//! runs, values written in, with Copy, in the confirmation modal; on any
+//! connection, and even when locked, where it can't commit. How a commit goes depends on the connection's
 //! environment: local writes at once, staging and an unlocked production
 //! window ask first ([`CommitHeld`]; the workspace shows the confirmation),
 //! and a locked production window can't commit. All of a commit's statements
@@ -37,7 +39,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// A commit waits for the person to confirm it; the workspace asks.
+/// A commit waits for the person to confirm it, or they asked to review
+/// it; the workspace shows the confirmation.
 pub struct CommitHeld;
 
 /// Said instead of sorting, filtering or paging over pending edits.
@@ -272,8 +275,19 @@ impl TableView {
         }
     }
 
+    /// Review: shows what a commit would run, in the confirmation, whatever
+    /// the environment. An open editor's value counts.
+    pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.results
+            .update(cx, |grid, cx| grid.close_editor(window, cx));
+        if self.pending_count(cx) > 0 && self.saving.is_none() {
+            cx.emit(CommitHeld);
+        }
+    }
+
     /// What the confirmation shows before a commit: every statement, with
-    /// its values written in.
+    /// its values written in, and Copy. A locked window shows it without
+    /// letting it commit.
     pub fn commit_request(&self, cx: &App) -> Option<Request> {
         let (table, updates) = self.results.read(cx).pending_updates()?;
         let rows = updates.len();
@@ -302,6 +316,9 @@ impl TableView {
                 .map(|update| db::update_preview(&table.schema, &table.name, update))
                 .collect(),
             verb: format!("Commit to {database}"),
+            copy: true,
+            blocked: (self.guard() == WriteGuard::Locked)
+                .then(|| "Production is locked: unlock writes to commit".to_string()),
         })
     }
 
@@ -405,6 +422,11 @@ impl TableView {
                             .child("Locked: unlock writes to commit"),
                     )
                 })
+                .child(
+                    Button::new("review-edits", "Review")
+                        .disabled(saving)
+                        .on_click(cx.listener(|view, _, window, cx| view.review(window, cx))),
+                )
                 .child(
                     Button::new("discard-edits", "Discard")
                         .disabled(saving)
@@ -917,7 +939,7 @@ mod tests {
         );
         assert_eq!(
             request.statements,
-            ["update \"public\".\"customers\" set \"name\" = 'Ada' where \"id\" = '1';"]
+            ["update \"public\".\"customers\" set \"name\" = 'Ada'::text where \"id\" = '1'::integer;"]
         );
         // Asking wrote nothing: the edit is still pending.
         cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
@@ -987,5 +1009,42 @@ mod tests {
             results.update(cx, |_, cx| cx.emit(SortColumn("name".into())));
         });
         assert!(loading(cx));
+    }
+
+    #[gpui::test]
+    fn review_shows_the_statements_anywhere_but_locked_cannot_commit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // A local connection commits on ⌘S without asking; Review still shows it.
+        let (view, cx) = customers_tab(cx, Environment::Local, false);
+        let held = held(&view, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.review(window, cx)));
+        assert_eq!(held.get(), 1);
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert!(request.copy);
+        assert_eq!(request.blocked, None);
+        let commit = cx.update(|_, cx| view.read(cx).results.read(cx).pending_updates().unwrap());
+        assert_eq!(
+            request.statements,
+            commit
+                .1
+                .iter()
+                .map(|update| db::update_preview("public", "customers", update))
+                .collect::<Vec<_>>(),
+            "the review shows exactly what the commit sends"
+        );
+    }
+
+    #[gpui::test]
+    fn a_locked_window_reviews_without_committing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Production, false);
+        let held = held(&view, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.review(window, cx)));
+        assert_eq!(held.get(), 1);
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.blocked.as_deref(),
+            Some("Production is locked: unlock writes to commit")
+        );
     }
 }

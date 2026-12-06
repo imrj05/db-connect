@@ -50,7 +50,7 @@ Depends: S-002
 Acceptance:
 - [snap] A sheet lists the statements in a read-only, highlighted editor, with a Copy button.
 - [unit] The preview text matches the statements that commit runs.
-Status: todo
+Status: done (2026-12-06)
 
 ### S-004 Add a row
 As the user, I press ⌘I (or + Row) to append an empty row, fill it, and

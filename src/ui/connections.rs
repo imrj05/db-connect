@@ -1694,6 +1694,7 @@ fn delete_request(profile: &Profile) -> Request {
         ),
         statements: Vec::new(),
         verb: "Delete connection".to_string(),
+        ..Default::default()
     }
 }
 

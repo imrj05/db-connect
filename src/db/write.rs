@@ -64,23 +64,40 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> Update
     }
 }
 
-/// The same statement with its values written in, for a person to read
-/// before confirming. Never sent to the server.
+/// The statement that runs, with each `$n::text` parameter replaced by its
+/// value as a quoted literal (`'Ada'::text`, `null::integer`), for a person
+/// to read or copy. Made from [`update_statement`], so it can't differ from
+/// what a commit sends; it is never sent itself.
 pub fn update_preview(schema: &str, table: &str, update: &RowUpdate) -> String {
-    let pair = |cell: &CellValue| format!("{} = {}", quote_ident(&cell.column), literal(cell));
-    let set: Vec<String> = update.set.iter().map(pair).collect();
-    let key: Vec<String> = update.key.iter().map(pair).collect();
-    format!(
-        "update {}.{} set {} where {};",
-        quote_ident(schema),
-        quote_ident(table),
-        set.join(", "),
-        key.join(" and ")
-    )
+    let statement = update_statement(schema, table, update);
+    // One pass, left to right: a value written in is never read again, so
+    // text like `$2::text` inside a value stays as typed.
+    let mut preview = String::with_capacity(statement.sql.len());
+    let mut rest = statement.sql.as_str();
+    while let Some(at) = rest.find('$') {
+        preview.push_str(&rest[..at]);
+        let digits = rest[at + 1..]
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len() - at - 1);
+        let number = rest[at + 1..at + 1 + digits].parse::<usize>().ok();
+        let after = &rest[at + 1 + digits..];
+        match (number, after.strip_prefix("::text")) {
+            (Some(number), Some(after)) if (1..=statement.values.len()).contains(&number) => {
+                preview.push_str(&literal(statement.values[number - 1].as_deref()));
+                rest = after;
+            }
+            _ => {
+                preview.push('$');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    preview.push_str(rest);
+    preview + ";"
 }
 
-fn literal(cell: &CellValue) -> String {
-    match &cell.value {
+fn literal(value: Option<&str>) -> String {
+    match value {
         Some(text) => format!("'{}'", text.replace('\'', "''")),
         None => "null".into(),
     }
@@ -200,12 +217,45 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_writes_values_in_as_quoted_literals() {
+    fn the_preview_is_the_statement_with_its_values_written_in() {
         assert_eq!(
             update_preview("public", "orders", &update()),
-            "update \"public\".\"orders\" set \"title\" = 'It''s new', \"status\" = null \
-             where \"id\" = '2';"
+            "update \"public\".\"orders\" set \"title\" = 'It''s new'::text, \
+             \"status\" = null::public.order_status where \"id\" = '2'::integer;"
         );
+    }
+
+    #[test]
+    fn the_preview_matches_the_statement_for_every_parameter() {
+        // Ten values, so `$1` and `$10` are both there.
+        let update = RowUpdate {
+            key: vec![cell("id", "integer", Some("7"))],
+            set: (0..9)
+                .map(|n| cell(&format!("c{n}"), "text", Some(&format!("v{n}"))))
+                .collect(),
+        };
+        let statement = update_statement("s", "t", &update);
+        let preview = update_preview("s", "t", &update);
+        let mut expected = statement.sql.clone();
+        for (index, value) in statement.values.iter().enumerate().rev() {
+            let value = value.as_deref().unwrap();
+            expected = expected.replace(&format!("${}::text", index + 1), &format!("'{value}'"));
+        }
+        assert_eq!(preview, expected + ";");
+        assert!(preview.contains("\"c8\" = 'v8'::text where \"id\" = '7'::integer"));
+        assert!(!preview.contains('$'));
+    }
+
+    #[test]
+    fn a_value_that_looks_like_a_parameter_stays_as_typed() {
+        let mut update = update();
+        update.set[0].value = Some("$3::text costs $5".into());
+        let preview = update_preview("public", "orders", &update);
+        assert!(
+            preview.contains("\"title\" = '$3::text costs $5'::text"),
+            "{preview}"
+        );
+        assert!(preview.ends_with("where \"id\" = '2'::integer;"));
     }
 
     #[test]

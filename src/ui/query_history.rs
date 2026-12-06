@@ -53,6 +53,7 @@ pub fn clear_request(database: &str, runs: usize) -> Request {
         ),
         statements: Vec::new(),
         verb: format!("Clear {what}"),
+        ..Default::default()
     }
 }
 

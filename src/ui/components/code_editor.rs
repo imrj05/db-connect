@@ -157,6 +157,25 @@ fn token_color(kind: TokenKind, theme: Theme) -> Option<Hsla> {
     }
 }
 
+/// The colours of `text` as SQL, for drawing it read-only with
+/// `StyledText`: the editor's own colours, so SQL looks the same everywhere.
+pub fn sql_highlights(text: &str) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+    let theme = Theme::default();
+    lex(text)
+        .into_iter()
+        .filter_map(|token| {
+            let color = token_color(token.kind, theme)?;
+            Some((
+                token.range,
+                gpui::HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Suggestions for `text` with the caret at a byte offset; the editor calls it
 /// as you type and shows what it returns.
 pub type CompletionSource = Rc<dyn Fn(&str, usize) -> Vec<Suggestion>>;
