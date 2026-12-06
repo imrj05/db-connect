@@ -12,8 +12,8 @@
 use std::time::Duration;
 
 use db_connect_gpui::db::{
-    cancellable_read, Access, Condition, ConfigError, Connection, ConnectionConfig, DbError,
-    Operator, Sort, SortDirection, TableKind, TablePage, TlsMode,
+    cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
+    DbError, Operator, RowUpdate, Sort, SortDirection, TableKind, TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
@@ -788,6 +788,136 @@ async fn exports_whole_tables_with_filters_sort_and_cancellation() {
         .file_name()
         .to_string_lossy()
         .contains("cancelled")));
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("could not drop the test schema");
+    connection.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn commits_grid_edits_in_one_transaction_or_none() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_edits";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create type {schema}.mood as enum ('ok', 'great')"),
+        format!(
+            "create table {schema}.people (id int primary key, name text, \
+             mood {schema}.mood, score numeric, tags text[])"
+        ),
+        format!(
+            "insert into {schema}.people values \
+             (1, 'Ada', 'ok', 1.5, '{{a}}'), (2, 'Grace', 'ok', 2, null)"
+        ),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+    let cell = |column: &str, sql_type: &str, value: Option<&str>| CellValue {
+        column: column.into(),
+        sql_type: sql_type.into(),
+        value: value.map(str::to_string),
+    };
+    let key = |id: &str| vec![cell("id", "integer", Some(id))];
+    let read = || async {
+        connection
+            .run_statements(
+                &[format!(
+                    "select id::text, name, mood::text, score::text, tags::text \
+                     from {schema}.people order by id"
+                )],
+                10,
+            )
+            .await
+            .expect("read back")
+            .result
+            .unwrap()
+            .rows
+    };
+
+    // Two rows, typed values (an enum, a number, an array, NULL), one commit.
+    let changed = connection
+        .update_rows(
+            schema,
+            "people",
+            &[
+                RowUpdate {
+                    key: key("1"),
+                    set: vec![
+                        cell("name", "text", Some("Ada's")),
+                        cell("mood", &format!("{schema}.mood"), Some("great")),
+                        cell("tags", "text[]", Some("{a,b}")),
+                    ],
+                },
+                RowUpdate {
+                    key: key("2"),
+                    set: vec![
+                        cell("score", "numeric", Some("3.25")),
+                        cell("name", "text", None),
+                    ],
+                },
+            ],
+        )
+        .await
+        .expect("commit");
+    assert_eq!(changed, 2);
+    let committed = read().await;
+    assert_eq!(
+        committed[0],
+        [
+            Some("1".into()),
+            Some("Ada's".into()),
+            Some("great".into()),
+            Some("1.5".into()),
+            Some("{a,b}".into())
+        ]
+    );
+    assert_eq!(committed[1][1], None);
+    assert_eq!(committed[1][3].as_deref(), Some("3.25"));
+
+    // A bad value in the second row rolls back the first row's change too.
+    let error = connection
+        .update_rows(
+            schema,
+            "people",
+            &[
+                RowUpdate {
+                    key: key("1"),
+                    set: vec![cell("name", "text", Some("lost"))],
+                },
+                RowUpdate {
+                    key: key("2"),
+                    set: vec![cell("score", "numeric", Some("not a number"))],
+                },
+            ],
+        )
+        .await
+        .expect_err("bad numeric");
+    assert!(error.to_string().contains("numeric"), "{error}");
+    assert_eq!(read().await, committed);
+
+    // A row that no longer exists stops the commit, naming the row.
+    let error = connection
+        .update_rows(
+            schema,
+            "people",
+            &[RowUpdate {
+                key: key("9"),
+                set: vec![cell("name", "text", Some("ghost"))],
+            }],
+        )
+        .await
+        .expect_err("missing row");
+    assert_eq!(
+        error.to_string(),
+        "The row where id = 9 no longer exists. Nothing was saved."
+    );
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

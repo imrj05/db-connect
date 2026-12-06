@@ -97,6 +97,9 @@ pub enum DbError {
     UnsupportedSort(String),
     /// The statement would write, and its transaction is read-only (`25006`).
     ReadOnly(String),
+    /// The app stopped a write itself, such as an edit whose row is gone; the
+    /// message says what happened and is shown as it is.
+    Refused(String),
     Failed(String),
 }
 
@@ -135,7 +138,7 @@ impl fmt::Display for DbError {
                 f,
                 "PostgreSQL can’t sort the column “{column}”. Choose another column."
             ),
-            Self::ReadOnly(detail) => f.write_str(detail),
+            Self::ReadOnly(detail) | Self::Refused(detail) => f.write_str(detail),
             Self::Failed(detail) => write!(f, "The connection failed: {detail}"),
         }
     }
@@ -239,6 +242,23 @@ impl Connection {
 
     pub fn is_closed(&self) -> bool {
         self.pool.is_closed()
+    }
+}
+
+/// A connection that never connects, for UI tests that send nothing to a server.
+#[cfg(test)]
+impl Connection {
+    pub(crate) fn unconnected() -> Self {
+        let _runtime = super::runtime::enter();
+        let options = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(9)
+            .database("none");
+        Self {
+            pool: PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy_with(options),
+        }
     }
 }
 

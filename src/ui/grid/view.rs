@@ -1,16 +1,47 @@
 //! One table's tab: its filter bar over a [`ResultGrid`] of its rows.
+//!
+//! With pending edits a bar above the footer counts them, with Discard
+//! (⌘⇧⌫) and Commit (⌘S). How a commit goes depends on the connection's
+//! environment: local writes at once, staging and an unlocked production
+//! window ask first ([`CommitHeld`]; the workspace shows the confirmation),
+//! and a locked production window can't commit. All of a commit's statements
+//! run in one transaction; when it fails, nothing is written, the edits stay,
+//! and the bar says why. While edits are pending, sorting, filtering, and
+//! paging are refused, because new rows would drop them.
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, App, Context, Entity, SharedString, Subscription, Task, Window};
+use gpui::{
+    actions, div, prelude::*, px, App, Context, Entity, EventEmitter, KeyBinding, SharedString,
+    Subscription, Task, Window,
+};
 
 use super::filters::{ApplyFilters, FilterBar};
 use super::model::thousands;
 use super::result::{ResultGrid, SortColumn};
 use crate::db::{self, Condition, Connection, RowSet, Sort, SortDirection, TablePage};
+use crate::profiles::{Environment, WriteGuard};
 use crate::theme::Theme;
 use crate::ui::components::Button;
+use crate::ui::confirm::Request;
 use crate::ui::tabs::TableRef;
+
+actions!(table_view, [CommitEdits, DiscardEdits]);
+
+const CONTEXT: &str = "TableView";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-s", CommitEdits, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-backspace", DiscardEdits, Some(CONTEXT)),
+    ]);
+}
+
+/// A commit waits for the person to confirm it; the workspace asks.
+pub struct CommitHeld;
+
+/// Said instead of sorting, filtering or paging over pending edits.
+const PENDING_FIRST: &str = "Commit or discard your changes first";
 
 /// Rows per table page, also the cap for SQL query results.
 pub const ROW_LIMIT: usize = 1_000;
@@ -137,24 +168,45 @@ pub struct TableView {
     /// The handle stops the server read; dropping the task stops UI delivery.
     load_handle: Option<db::ReadHandle>,
     load_task: Option<Task<()>>,
+    /// The connection's environment and whether this window's production
+    /// lock is open: together, how a commit is guarded.
+    environment: Environment,
+    unlocked: bool,
+    /// The database's name, for the confirmation.
+    database: String,
+    /// A commit on its way to the server.
+    saving: Option<Task<()>>,
+    /// Why the last commit wrote nothing.
+    commit_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<CommitHeld> for TableView {}
 
 impl TableView {
     /// A tab for `table`. It reads nothing until [`Self::ensure_loaded`], so
     /// tabs restored behind the front one cost the database nothing.
-    pub fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        table: TableRef,
+        connection: Connection,
+        environment: Environment,
+        unlocked: bool,
+        database: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filters = cx.new(|_| FilterBar::new());
         let results = cx.new(ResultGrid::new);
         let _subscriptions = vec![
             cx.subscribe(&filters, |view, _, event: &ApplyFilters, cx| {
                 let request = view.current_request();
-                if request.conditions != event.0 {
+                if request.conditions != event.0 && view.allow_new_rows(cx) {
                     view.load(request.with_filters(event.0.clone()), cx);
                 }
             }),
             cx.subscribe(&results, |view, _, event: &SortColumn, cx| {
-                view.load(view.current_request().with_sort(&event.0), cx);
+                if view.allow_new_rows(cx) {
+                    view.load(view.current_request().with_sort(&event.0), cx);
+                }
             }),
             // The footer and inspector follow the grid's selection.
             cx.observe(&results, |_, _, cx| cx.notify()),
@@ -168,8 +220,205 @@ impl TableView {
             filters,
             load_handle: None,
             load_task: None,
+            environment,
+            unlocked,
+            database,
+            saving: None,
+            commit_error: None,
             _subscriptions,
         }
+    }
+
+    /// Whether new rows may replace the shown ones; with pending edits they
+    /// may not, and the footer says so.
+    fn allow_new_rows(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending_count(cx) == 0 {
+            return true;
+        }
+        self.results
+            .update(cx, |grid, cx| grid.set_notice(PENDING_FIRST, cx));
+        false
+    }
+
+    /// How many cells have pending edits.
+    pub fn pending_count(&self, cx: &App) -> usize {
+        self.results.read(cx).pending_count().unwrap_or(0)
+    }
+
+    fn guard(&self) -> WriteGuard {
+        self.environment.write_guard(self.unlocked)
+    }
+
+    /// The workspace keeps this window's production lock current.
+    pub fn set_unlocked(&mut self, unlocked: bool, cx: &mut Context<Self>) {
+        self.unlocked = unlocked;
+        cx.notify();
+    }
+
+    /// ⌘S: commits now, asks first ([`CommitHeld`]), or says the window is
+    /// locked. An open editor's value counts.
+    pub fn request_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.results
+            .update(cx, |grid, cx| grid.close_editor(window, cx));
+        if self.pending_count(cx) == 0 || self.saving.is_some() {
+            return;
+        }
+        match self.guard() {
+            WriteGuard::Allowed => self.commit(cx),
+            WriteGuard::Confirm => cx.emit(CommitHeld),
+            WriteGuard::Locked => self.results.update(cx, |grid, cx| {
+                grid.set_notice("Production is locked: unlock writes to commit", cx)
+            }),
+        }
+    }
+
+    /// What the confirmation shows before a commit: every statement, with
+    /// its values written in.
+    pub fn commit_request(&self, cx: &App) -> Option<Request> {
+        let (table, updates) = self.results.read(cx).pending_updates()?;
+        let rows = updates.len();
+        let database = &self.database;
+        let what = match self.environment {
+            Environment::Production => {
+                format!("{database} is a production database, unlocked in this window.")
+            }
+            other => format!("{database} is a {} database.", other.label().to_lowercase()),
+        };
+        let statements = if rows == 1 {
+            "this statement".to_string()
+        } else {
+            format!("these {rows} statements in one transaction")
+        };
+        Some(Request {
+            title: format!(
+                "Save {} {} of {} to {database}?",
+                thousands(rows),
+                if rows == 1 { "row" } else { "rows" },
+                table.qualified()
+            ),
+            message: format!("{what} Nothing has been written yet. Committing runs {statements}."),
+            statements: updates
+                .iter()
+                .map(|update| db::update_preview(&table.schema, &table.name, update))
+                .collect(),
+            verb: format!("Commit to {database}"),
+        })
+    }
+
+    /// Writes the pending edits in one transaction, then reads the page
+    /// again. On failure nothing was written and the edits stay.
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        let Some((table, updates)) = self.results.read(cx).pending_updates() else {
+            return;
+        };
+        if self.saving.is_some() {
+            return;
+        }
+        self.commit_error = None;
+        let connection = self.connection.clone();
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let result = db::run(async move {
+                connection
+                    .update_rows(&table.schema, &table.name, &updates)
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.saving = None;
+                match result {
+                    Ok(_) => {
+                        view.results.update(cx, |grid, cx| grid.discard_edits(cx));
+                        view.load(view.current_request(), cx);
+                    }
+                    Err(error) => view.commit_error = Some(commit_error_text(&error)),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// ⌘⇧⌫: drops every pending edit.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        self.commit_error = None;
+        self.results.update(cx, |grid, cx| grid.discard_edits(cx));
+        cx.notify();
+    }
+
+    /// The bar above the footer while edits are pending.
+    fn pending_bar(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let count = self.pending_count(cx);
+        if count == 0 {
+            return None;
+        }
+        let saving = self.saving.is_some();
+        let locked = self.guard() == WriteGuard::Locked;
+        let status = match (&self.commit_error, saving) {
+            (_, true) => "Committing…".to_string(),
+            (Some(error), false) => error.clone(),
+            (None, false) => format!(
+                "{} {}",
+                thousands(count),
+                if count == 1 { "change" } else { "changes" }
+            ),
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .h(px(32.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(theme.surface_muted)
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(theme.env_staging),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(if self.commit_error.is_some() && !saving {
+                            theme.danger
+                        } else {
+                            theme.text
+                        })
+                        .child(status),
+                )
+                .when(locked, |bar| {
+                    bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child("Locked: unlock writes to commit"),
+                    )
+                })
+                .child(
+                    Button::new("discard-edits", "Discard")
+                        .disabled(saving)
+                        .on_click(cx.listener(|view, _, _, cx| view.discard(cx))),
+                )
+                .child(
+                    Button::new("commit-edits", "Commit")
+                        .primary()
+                        .disabled(saving || locked)
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.request_commit(window, cx)),
+                        ),
+                ),
+        )
     }
 
     /// Reads the rows the first time the tab is shown.
@@ -290,6 +539,9 @@ impl TableView {
     }
 
     fn turn_page(&mut self, turn: Turn, cx: &mut Context<Self>) {
+        if !self.allow_new_rows(cx) {
+            return;
+        }
         let Some(page) = &self.page else {
             return;
         };
@@ -383,6 +635,7 @@ impl Render for TableView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
         let root = div().size_full().flex().flex_col().bg(theme.surface);
+        let pending = self.pending_bar(theme, cx);
         let retry = || {
             Button::new("retry-rows", "Retry")
                 .on_click(cx.listener(|view, _, _, cx| view.retry(cx)))
@@ -404,7 +657,12 @@ impl Render for TableView {
                 )),
             };
         };
-        root.child(self.filters.clone())
+        root.key_context(CONTEXT)
+            .on_action(
+                cx.listener(|view, _: &CommitEdits, window, cx| view.request_commit(window, cx)),
+            )
+            .on_action(cx.listener(|view, _: &DiscardEdits, _, cx| view.discard(cx)))
+            .child(self.filters.clone())
             .when_some(failure, |root, failure| {
                 let recover_at_first = failure.request.offset > 0;
                 root.child(
@@ -443,6 +701,16 @@ impl Render for TableView {
                 )
             })
             .child(div().flex_1().min_h(px(0.0)).child(self.results.clone()))
+            .children(pending)
+    }
+}
+
+/// Why a commit wrote nothing, in the bar. A server error is the server's
+/// own message, not a connection failure.
+fn commit_error_text(error: &db::DbError) -> String {
+    match error {
+        db::DbError::Failed(detail) => format!("Nothing was saved: {detail}"),
+        other => other.to_string(),
     }
 }
 
@@ -554,5 +822,170 @@ mod tests {
         };
         assert_eq!(page.request.page_number(), 1);
         assert_eq!(page.target_offset(Turn::Next, false), None);
+    }
+
+    /// A `customers` tab in `environment`, showing three rows, with the
+    /// grid focused. `unlocked` is the window's production lock.
+    fn customers_tab(
+        cx: &mut gpui::TestAppContext,
+        environment: Environment,
+        unlocked: bool,
+    ) -> (Entity<TableView>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            TableView::new(
+                TableRef::new("public", "customers"),
+                Connection::unconnected(),
+                environment,
+                unlocked,
+                "billing".into(),
+                cx,
+            )
+        });
+        let column = |name: &str, sql_type: &str, primary_key| db::Column {
+            name: name.into(),
+            type_name: sql_type.into(),
+            sql_type: sql_type.into(),
+            primary_key,
+        };
+        let rows = RowSet {
+            columns: vec![column("id", "integer", true), column("name", "text", false)],
+            rows: (1..=3)
+                .map(|id| vec![Some(id.to_string()), Some(format!("Name {id}"))])
+                .collect(),
+            truncated: false,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.state = State::Ready;
+                view.page = Some(VisiblePage {
+                    request: PageRequest::default(),
+                    pageable: true,
+                    has_more: false,
+                });
+                let table = view.table.clone();
+                view.results.update(cx, |grid, cx| {
+                    grid.set_table_rows(rows, None, cx);
+                    grid.set_editable(Some(table), cx);
+                });
+            });
+            window.focus(view.read(cx).results.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        // Row 1's name becomes "Ada".
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_input("Ada");
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
+        (view, cx)
+    }
+
+    fn held(
+        view: &Entity<TableView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<std::cell::Cell<usize>> {
+        let count = Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, _: &CommitHeld, _| seen.set(seen.get() + 1))
+                .detach()
+        });
+        count
+    }
+
+    fn notice(view: &Entity<TableView>, cx: &mut gpui::VisualTestContext) -> String {
+        cx.update(|_, cx| view.read(cx).summary(cx).to_string())
+    }
+
+    #[gpui::test]
+    fn staging_asks_with_every_statement_before_committing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        let held = held(&view, cx);
+        cx.simulate_keystrokes("cmd-s");
+        assert_eq!(held.get(), 1);
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(request.title, "Save 1 row of public.customers to billing?");
+        assert_eq!(request.verb, "Commit to billing");
+        assert_eq!(
+            request.message,
+            "billing is a staging database. Nothing has been written yet. \
+             Committing runs this statement."
+        );
+        assert_eq!(
+            request.statements,
+            ["update \"public\".\"customers\" set \"name\" = 'Ada' where \"id\" = '1';"]
+        );
+        // Asking wrote nothing: the edit is still pending.
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 1));
+    }
+
+    #[gpui::test]
+    fn the_editors_value_counts_when_committing_from_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        let held = held(&view, cx);
+        // ⌘S while still typing in row 2: that value is part of the commit.
+        cx.simulate_keystrokes("down enter");
+        cx.simulate_input("Grace");
+        cx.simulate_keystrokes("cmd-s");
+        assert_eq!(held.get(), 1);
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.pending_count(cx), 2);
+            assert_eq!(view.commit_request(cx).unwrap().statements.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn locked_production_refuses_and_unlocked_production_asks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Production, false);
+        let held = held(&view, cx);
+        cx.simulate_keystrokes("cmd-s");
+        assert_eq!(held.get(), 0);
+        assert!(
+            notice(&view, cx).ends_with("Production is locked: unlock writes to commit"),
+            "{}",
+            notice(&view, cx)
+        );
+        cx.update(|_, cx| view.update(cx, |view, cx| view.set_unlocked(true, cx)));
+        cx.simulate_keystrokes("cmd-s");
+        assert_eq!(held.get(), 1);
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert!(request
+            .message
+            .starts_with("billing is a production database, unlocked in this window."));
+    }
+
+    #[gpui::test]
+    fn pending_edits_refuse_new_rows_until_discarded(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        let loading = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| matches!(view.read(cx).state, State::Loading(_)))
+        };
+        // Sorting would replace the rows, and with them the edit.
+        cx.update(|_, cx| {
+            let results = view.read(cx).results.clone();
+            results.update(cx, |_, cx| cx.emit(SortColumn("name".into())));
+        });
+        assert!(!loading(cx));
+        assert!(notice(&view, cx).ends_with(PENDING_FIRST));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(Turn::Next, cx)));
+        assert!(!loading(cx));
+
+        // ⌘⇧⌫ drops the edit; then sorting reads again.
+        cx.simulate_keystrokes("cmd-shift-backspace");
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 0));
+        assert!(
+            !notice(&view, cx).contains(PENDING_FIRST),
+            "the notice goes too"
+        );
+        cx.update(|_, cx| {
+            let results = view.read(cx).results.clone();
+            results.update(cx, |_, cx| cx.emit(SortColumn("name".into())));
+        });
+        assert!(loading(cx));
     }
 }

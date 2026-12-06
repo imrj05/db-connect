@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use super::model::Cell;
-use crate::db::RowSet;
+use crate::db::{CellValue, Column, RowSet, RowUpdate};
 use crate::ui::tabs::TableRef;
 
 /// One changed cell.
@@ -42,7 +42,6 @@ impl Edits {
         })
     }
 
-    #[allow(dead_code)] // Read by the commit (S-002).
     pub fn table(&self) -> &TableRef {
         &self.table
     }
@@ -92,7 +91,6 @@ impl Edits {
         self.cells.len()
     }
 
-    #[allow(dead_code)] // Read by the commit (S-002).
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }
@@ -101,10 +99,36 @@ impl Edits {
         self.cells.clear();
     }
 
-    #[allow(dead_code)] // Read by the commit (S-002).
-    /// Every edit, in row then column order.
-    pub fn iter(&self) -> impl Iterator<Item = (Cell, &PendingEdit)> {
-        self.cells.iter().map(|(cell, edit)| (*cell, edit))
+    /// One update per changed row, in row order, typed by `columns` (the
+    /// columns of the rows the edits were made on).
+    pub fn updates(&self, columns: &[Column]) -> Vec<RowUpdate> {
+        let typed = |name: &str, value: &Option<String>| CellValue {
+            column: name.to_string(),
+            sql_type: columns
+                .iter()
+                .find(|column| column.name == name)
+                .map_or_else(|| "text".to_string(), |column| column.sql_type.clone()),
+            value: value.clone(),
+        };
+        let mut updates: Vec<(usize, RowUpdate)> = Vec::new();
+        for (cell, edit) in &self.cells {
+            let value = typed(&edit.column, &edit.new);
+            match updates.last_mut() {
+                Some((row, update)) if *row == cell.row => update.set.push(value),
+                _ => updates.push((
+                    cell.row,
+                    RowUpdate {
+                        key: edit
+                            .key
+                            .iter()
+                            .map(|(name, value)| typed(name, value))
+                            .collect(),
+                        set: vec![value],
+                    },
+                )),
+            }
+        }
+        updates.into_iter().map(|(_, update)| update).collect()
     }
 }
 
@@ -221,6 +245,38 @@ mod tests {
         assert_eq!(
             Edits::new(TableRef::new("public", "log"), &set).unwrap_err(),
             NO_KEY
+        );
+    }
+
+    #[test]
+    fn edits_become_one_typed_update_per_row() {
+        let mut set = customers();
+        set.columns[0].sql_type = "integer".into();
+        let mut edits = edits();
+        edits.set(&set, Cell { row: 1, column: 2 }, None);
+        edits.set(&set, NAME_2, Some("Hopper".into()));
+        edits.set(&set, Cell { row: 0, column: 1 }, Some("Lovelace".into()));
+        let value = |column: &str, sql_type: &str, value: Option<&str>| CellValue {
+            column: column.into(),
+            sql_type: sql_type.into(),
+            value: value.map(str::to_string),
+        };
+        assert_eq!(
+            edits.updates(&set.columns),
+            [
+                RowUpdate {
+                    key: vec![value("id", "integer", Some("1"))],
+                    set: vec![value("name", "text", Some("Lovelace"))],
+                },
+                RowUpdate {
+                    key: vec![value("id", "integer", Some("2"))],
+                    // Columns in grid order, whatever order they were edited in.
+                    set: vec![
+                        value("name", "text", Some("Hopper")),
+                        value("note", "text", None)
+                    ],
+                },
+            ]
         );
     }
 

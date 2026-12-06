@@ -9,6 +9,7 @@ mod query;
 mod read;
 mod rows;
 mod runtime;
+mod write;
 
 pub use metadata::{Column, Table, TableColumns, TableKind, CATALOG_COLUMN_LIMIT};
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
@@ -19,3 +20,4 @@ pub use rows::{
     Sort, SortDirection, TablePage, WhereClause,
 };
 pub use runtime::{run, spawn};
+pub use write::{update_preview, update_statement, CellValue, RowUpdate, UpdateStatement};

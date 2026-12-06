@@ -20,7 +20,7 @@ use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use super::connections::{environment_color, Target};
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
-use super::grid::{ColumnsResized, ResultGrid, TableView};
+use super::grid::{ColumnsResized, CommitHeld, ResultGrid, TableView};
 use super::history::History;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Group, Item, Note, PaletteEvent};
@@ -219,6 +219,8 @@ impl WorkspaceStores {
 enum Subject {
     /// A query tab's held write.
     Write(Entity<QueryView>),
+    /// A table tab's pending edits.
+    Commit(Entity<TableView>),
     DeleteSaved(u64),
     ClearHistory,
 }
@@ -249,7 +251,7 @@ pub struct Workspace {
     /// One grid per open tab, kept while the tab is open so switching back
     /// shows the same rows and selection without reading them again.
     /// With the subscriptions that redraw the footer and save column widths.
-    grids: HashMap<TableRef, (Entity<TableView>, [Subscription; 2])>,
+    grids: HashMap<TableRef, (Entity<TableView>, [Subscription; 3])>,
     /// One view per open query tab, by query number, with the subscriptions
     /// that redraw the footer, record its runs, and save it.
     queries: HashMap<usize, (Entity<QueryView>, [Subscription; 4])>,
@@ -498,7 +500,31 @@ impl Workspace {
     /// comes to the front (`tabs_changed`).
     fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.grids.entry(table.clone()) {
-            let grid = cx.new(|cx| TableView::new(table.clone(), self.connection.clone(), cx));
+            let grid = cx.new(|cx| {
+                TableView::new(
+                    table.clone(),
+                    self.connection.clone(),
+                    self.target.environment,
+                    self.writes_unlocked,
+                    self.target.database.clone(),
+                    cx,
+                )
+            });
+            // ⌘S on staging, or on unlocked production, asks first; ask once
+            // the event is over and the window is free.
+            let committing = cx.subscribe(&grid, |workspace, grid, _: &CommitHeld, cx| {
+                let this = cx.entity().downgrade();
+                let handle = workspace.window;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |workspace, cx| {
+                            if let Some(request) = grid.read(cx).commit_request(cx) {
+                                workspace.ask(request, Subject::Commit(grid), window, cx);
+                            }
+                        });
+                    });
+                });
+            });
             // The footer shows the grid's count and selection.
             let observing = cx.observe(&grid, |_, _, cx| cx.notify());
             // Columns come back at the widths they were left at, and are
@@ -527,7 +553,7 @@ impl Workspace {
                         .collect(),
                 );
             });
-            entry.insert((grid, [observing, saving]));
+            entry.insert((grid, [observing, saving, committing]));
         }
     }
 
@@ -1280,6 +1306,8 @@ impl Workspace {
                     query.decline_write(cx)
                 }
             }),
+            Subject::Commit(grid) if confirmed => grid.update(cx, TableView::commit),
+            Subject::Commit(_) => {}
             Subject::DeleteSaved(id) if confirmed => {
                 self.saved_list.update(cx, |list, cx| list.delete(id, cx));
             }
@@ -1363,13 +1391,16 @@ impl Workspace {
         if !unlocked
             && matches!(
                 self.confirmation.as_ref().map(|asking| &asking.subject),
-                Some(Subject::Write(_))
+                Some(Subject::Write(_) | Subject::Commit(_))
             )
         {
             self.confirmation = None;
         }
         for (query, _) in self.queries.values() {
             query.update(cx, |query, cx| query.set_unlocked(unlocked, cx));
+        }
+        for (grid, _) in self.grids.values() {
+            grid.update(cx, |grid, cx| grid.set_unlocked(unlocked, cx));
         }
         cx.notify();
     }

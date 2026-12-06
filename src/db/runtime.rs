@@ -40,3 +40,9 @@ where
 pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
     handle().spawn(future);
 }
+
+/// Enters the database runtime, for building a pool outside a task in tests.
+#[cfg(test)]
+pub(crate) fn enter() -> tokio::runtime::EnterGuard<'static> {
+    handle().enter()
+}

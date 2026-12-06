@@ -267,7 +267,8 @@ checkbox above.
 - [x] Horizontal arrow-key scrolling in the grid (2026-12-05).
 - [ ] Paging for SQL editor results (capped at 1,000 rows today).
 - [x] Edit a cell in the grid, kept as a pending edit (S-001, 2026-12-06).
-- [ ] Commit or discard pending edits with ⌘S (S-002).
+- [x] Commit or discard pending edits with ⌘S (S-002, 2026-12-06).
+- [ ] Review the SQL of pending edits before committing (S-003).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -301,9 +302,13 @@ checkbox above.
 
 ## Known gaps and risks
 
-- **Pending edits are dropped when the rows change.** Sorting, filtering,
-  paging, or reloading a table tab replaces its rows and clears unsaved edits
-  without asking. S-002 (commit and discard) adds the guard.
+- **Pending edits can still be lost.** Sorting, filtering and paging are
+  refused while a tab has pending edits, but closing the tab, switching
+  database, or disconnecting drops them without asking, and an edit typed while
+  a commit is on its way is dropped when the page is read again.
+- **A commit finds rows by the key it read.** A row whose key changed or that
+  was deleted since stops the commit (nothing is written); a row whose other
+  columns changed since is overwritten with the edited values.
 
 - **Persistence is shared within one process.** Concurrent app processes must
   use different data folders. Ambiguous legacy keys for targets containing a
@@ -367,6 +372,25 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Commit or discard edits (S-002). With pending edits a 32px bar
+  above the footer counts them, with Discard (⌘⇧⌫) and Commit (⌘S, which keeps an
+  open editor's value first). Each changed row becomes one `UPDATE … SET … WHERE
+  key = …` with every value bound as text and cast to the column's own type
+  (`$1::text::integer`, enums, arrays, NULL), all in one transaction that commits
+  only if each statement changed exactly one row. A failure writes nothing,
+  keeps the edits, and the bar gives the server's reason ("Nothing was saved:
+  invalid input syntax for type numeric"); a vanished row is named by its key.
+  Local connections commit at once; staging and unlocked production show the
+  confirmation modal with every statement, values written in, and a verb naming
+  the database ("Commit to billing"); locked production disables Commit and
+  says to unlock. After a commit the page is read again. Sorting, filtering and
+  paging are refused while edits are pending. New: `db/write.rs`,
+  `DbError::Refused`, and a test-only `Connection::unconnected`. 6 unit tests, 4
+  GPUI tests, and a live test (typed values, rollback of every row on one bad
+  value, a missing row); driven on macOS against the staging-tagged scratch
+  connection: commit through the modal, a refused value, the sort guard, and
+  Discard.
 
 - **2026-12-06** — Edit a cell (S-001 in [docs/STORIES.md](docs/STORIES.md)). In a
   table whose primary key identifies its rows, Enter or a double-click opens an

@@ -42,7 +42,7 @@ use gpui::{
 
 use super::edits::{self, Edits};
 use super::model::{self, Cell};
-use crate::db::{RowSet, Sort, SortDirection};
+use crate::db::{RowSet, RowUpdate, Sort, SortDirection};
 use crate::export;
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
@@ -325,10 +325,6 @@ impl ResultGrid {
             self.selected,
             self.marked.len(),
         );
-        if let Some(count) = self.pending_count().filter(|&count| count > 0) {
-            let noun = if count == 1 { "change" } else { "changes" };
-            summary.push_str(&format!(" · {} {noun}", model::thousands(count)));
-        }
         // A table tab without a usable key already says so after the summary.
         let said_already = !pageable
             && self
@@ -354,6 +350,37 @@ impl ResultGrid {
         }
         .map_err(SharedString::from);
         cx.notify();
+    }
+
+    /// The pending edits as one update per row, for a commit; `None` when
+    /// there are none.
+    pub(super) fn pending_updates(&self) -> Option<(TableRef, Vec<RowUpdate>)> {
+        let (Some(grid), Ok(edits)) = (&self.grid, &self.edits) else {
+            return None;
+        };
+        (!edits.is_empty()).then(|| (edits.table().clone(), edits.updates(&grid.set.columns)))
+    }
+
+    /// Drops every pending edit and closes the editor.
+    pub(super) fn discard_edits(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        // Whatever it said about pending edits no longer holds.
+        self.notice = None;
+        if let Ok(edits) = &mut self.edits {
+            edits.clear();
+        }
+        cx.notify();
+    }
+
+    /// Says `text` in the footer until the selection moves.
+    pub(super) fn set_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(text.into());
+        cx.notify();
+    }
+
+    /// Keeps what the open editor holds, if one is open, so a commit sees it.
+    pub(super) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor(window, cx);
     }
 
     /// How many cells have pending edits; `None` when the rows are read-only.
@@ -1953,7 +1980,7 @@ mod tests {
             let edit = view.edits.as_ref().unwrap().get(name).unwrap();
             assert_eq!(edit.old.as_deref(), Some("Ada"));
             assert_eq!(edit.key, vec![("id".to_string(), Some("1".to_string()))]);
-            assert_eq!(view.summary().as_deref(), Some("Row 1 of 3 · 1 change"));
+            assert_eq!(view.summary().as_deref(), Some("Row 1 of 3"));
             // The inspector shows the pending value.
             assert_eq!(
                 view.details().unwrap().fields[1].value.as_deref(),

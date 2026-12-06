@@ -41,7 +41,7 @@ Acceptance:
 - [live] A committed edit is read back from the server; a failed one rolls back every statement and keeps the edits pending.
 - [self] On staging the confirmation modal lists the statements and its verb names the environment; on locked production ⌘S is disabled.
 - [snap] The footer shows "N changes" with Commit and Discard buttons while edits are pending.
-Status: todo
+Status: done (2026-12-06)
 
 ### S-003 Preview the SQL of pending changes
 As the user, I open Preview to see the exact statements a commit will run.

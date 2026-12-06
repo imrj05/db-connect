@@ -8,5 +8,11 @@ mod result;
 mod view;
 
 pub use model::thousands;
-pub use result::{bind_keys, ColumnsResized, Field, ResultGrid, RowDetails};
-pub use view::{TableView, ROW_LIMIT};
+pub use result::{ColumnsResized, Field, ResultGrid, RowDetails};
+pub use view::{CommitHeld, TableView, ROW_LIMIT};
+
+/// The grid's keys and its table tab's.
+pub fn bind_keys(cx: &mut gpui::App) {
+    result::bind_keys(cx);
+    view::bind_keys(cx);
+}

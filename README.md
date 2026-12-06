@@ -146,10 +146,15 @@ up and down to keep it in view.
 In a table with a primary key, press Enter or double-click a cell to edit it.
 Enter or Tab keeps the new value (Tab moves to the next column, ↑ and ↓ to the
 next row), and Esc puts the old one back. Edited cells turn amber with a mark in
-the corner, their rows get a dot, and the footer counts the changes. Edits stay
-in the app until you commit them; committing is not built yet, and sorting,
-filtering or paging drops them. Query results, views and tables without a
-primary key are read-only, and Enter there says why.
+the corner, and their rows get a dot. A bar above the footer counts the
+changes: **Commit** (⌘S) writes them all in one transaction and reads the page
+again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any
+statement fails, nothing is written, the edits stay, and the bar says why. On a
+staging connection, or an unlocked production window, Commit first shows every
+statement it will run; a locked production window can't commit. While edits are
+pending, sorting, filtering and paging wait until you commit or discard. Query
+results, views and tables without a primary key are read-only, and Enter there
+says why.
 
 Press ⌘Y (Ctrl+Y elsewhere) to open the cell viewer, or double-click a cell in
 read-only results: the whole value under the cell, JSON pretty-printed, with
