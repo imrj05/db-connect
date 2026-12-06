@@ -828,7 +828,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
     let key = |id: &str| vec![cell("id", "integer", Some(id))];
     let updates = |updates: Vec<RowUpdate>| TableChanges {
         updates,
-        inserts: Vec::new(),
+        ..Default::default()
     };
     let read = || async {
         connection
@@ -937,7 +937,6 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
             schema,
             "notes",
             &TableChanges {
-                updates: Vec::new(),
                 inserts: vec![
                     RowInsert {
                         values: vec![cell("body", "text", Some("first"))],
@@ -949,6 +948,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                         ],
                     },
                 ],
+                ..Default::default()
             },
         )
         .await
@@ -991,13 +991,13 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
             schema,
             "notes",
             &TableChanges {
-                updates: Vec::new(),
                 inserts: vec![
                     RowInsert {
                         values: vec![cell("body", "text", Some("third"))],
                     },
                     RowInsert::default(),
                 ],
+                ..Default::default()
             },
         )
         .await
@@ -1012,6 +1012,60 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
         .rows[0][0]
         .clone();
     assert_eq!(count.as_deref(), Some("2"));
+
+    // Deletes: every key must still be there, or nothing is deleted.
+    let id = |id: &str| vec![cell("id", "integer", Some(id))];
+    let error = connection
+        .write_changes(
+            schema,
+            "notes",
+            &TableChanges {
+                deletes: vec![id("1"), id("99")],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("a missing row");
+    assert_eq!(
+        error.to_string(),
+        "1 of the 2 rows to delete no longer exist. Nothing was saved."
+    );
+    // Delete one row and add another, in one commit.
+    let changed = connection
+        .write_changes(
+            schema,
+            "notes",
+            &TableChanges {
+                deletes: vec![id("1")],
+                inserts: vec![RowInsert {
+                    values: vec![cell("body", "text", Some("third"))],
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("delete and insert");
+    assert_eq!(changed, 2);
+    let bodies = connection
+        .run_statements(
+            &[format!(
+                "select (id > 2)::text || ':' || body from {schema}.notes order by id"
+            )],
+            10,
+        )
+        .await
+        .expect("bodies")
+        .result
+        .unwrap()
+        .rows;
+    assert_eq!(
+        bodies,
+        [
+            vec![Some("false:second".into())],
+            vec![Some("true:third".into())]
+        ],
+        "row 1 deleted; the new row has a fresh key (sequences don't roll back)"
+    );
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

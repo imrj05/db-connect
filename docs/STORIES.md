@@ -71,7 +71,7 @@ Depends: S-002
 Acceptance:
 - [unit] Marked rows become `DELETE … WHERE pk IN (…)`.
 - [snap] Rows that will be deleted are struck through and tinted red.
-Status: todo
+Status: done (2026-12-06)
 
 ### S-006 Set a cell to NULL or to its default
 As the user, I set a cell to NULL or to the column default from the cell's

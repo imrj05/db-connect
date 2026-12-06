@@ -5,7 +5,8 @@
 //! needs to write it as `UPDATE … WHERE key = …`. Editing a cell back to the
 //! value it was read with drops its edit.
 //!
-//! Rows can also be added. They come after the rows read, and each of their
+//! Rows read can be marked for deletion: each keeps its key as read, and its
+//! cell edits are dropped. Rows can also be added. They come after the rows read, and each of their
 //! cells is either filled in or untouched; an untouched cell is left out of
 //! the `INSERT`, so the server fills it from the column's default.
 
@@ -36,6 +37,18 @@ pub struct Edits {
     columns: usize,
     /// Added rows, one value per column; `None` takes the column's default.
     added: Vec<Vec<Option<String>>>,
+    /// Rows read that a commit deletes, with their keys as read.
+    deleted: BTreeMap<usize, Vec<(String, Option<String>)>>,
+}
+
+/// What [`Edits::delete_rows`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Deletion {
+    /// Marked for deletion; added rows among them were removed outright.
+    Marked,
+    /// They were all marked already, and now aren't.
+    Restored,
+    Nothing,
 }
 
 impl Edits {
@@ -51,6 +64,7 @@ impl Edits {
             read_rows: set.rows.len(),
             columns: set.columns.len(),
             added: Vec::new(),
+            deleted: BTreeMap::new(),
         })
     }
 
@@ -81,9 +95,60 @@ impl Edits {
         Some(row.get(cell.column)?.as_deref())
     }
 
+    /// Whether `row` will be deleted by a commit.
+    pub fn is_deleted(&self, row: usize) -> bool {
+        self.deleted.contains_key(&row)
+    }
+
+    /// Delete: marks `rows` of `set` for deletion, dropping their edits, and
+    /// removes added rows among them outright (later added rows move up). If
+    /// every row read among them is marked already, unmarks them instead.
+    pub fn delete_rows(&mut self, set: &RowSet, rows: &[usize]) -> Deletion {
+        let read: Vec<usize> = rows
+            .iter()
+            .copied()
+            .filter(|&row| row < self.read_rows && row < set.rows.len())
+            .collect();
+        let added: Vec<usize> = rows
+            .iter()
+            .filter_map(|&row| row.checked_sub(self.read_rows))
+            .filter(|&index| index < self.added.len())
+            .collect();
+        if added.is_empty() && !read.is_empty() && read.iter().all(|row| self.is_deleted(*row)) {
+            for row in read {
+                self.deleted.remove(&row);
+            }
+            return Deletion::Restored;
+        }
+        if read.is_empty() && added.is_empty() {
+            return Deletion::Nothing;
+        }
+        for row in read {
+            self.cells.retain(|cell, _| cell.row != row);
+            let key = set
+                .columns
+                .iter()
+                .zip(&set.rows[row])
+                .filter(|(column, _)| column.primary_key)
+                .map(|(column, value)| (column.name.clone(), value.clone()))
+                .collect();
+            self.deleted.insert(row, key);
+        }
+        let mut added = added;
+        added.sort_unstable();
+        for index in added.into_iter().rev() {
+            self.added.remove(index);
+        }
+        Deletion::Marked
+    }
+
     /// Sets `cell` of `set` to `new`. True when what is pending changed. In
-    /// an added row, `None` puts the cell back to its default.
+    /// an added row, `None` puts the cell back to its default. A row marked
+    /// for deletion can't be edited.
     pub fn set(&mut self, set: &RowSet, cell: Cell, new: Option<String>) -> bool {
+        if self.is_deleted(cell.row) {
+            return false;
+        }
         if self.is_added(cell.row) {
             let Some(slot) = self
                 .added
@@ -135,25 +200,40 @@ impl Edits {
                 .is_some()
     }
 
-    /// How many changes are pending: each edited cell, and each added row.
+    /// How many changes are pending: each edited cell, each added row, and
+    /// each row to delete.
     pub fn len(&self) -> usize {
-        self.cells.len() + self.added.len()
+        self.cells.len() + self.added.len() + self.deleted.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.added.is_empty()
+        self.cells.is_empty() && self.added.is_empty() && self.deleted.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.cells.clear();
         self.added.clear();
+        self.deleted.clear();
     }
 
     /// Everything a commit writes, typed by `columns` (the columns of the
     /// rows the edits were made on).
     pub fn changes(&self, columns: &[Column]) -> TableChanges {
+        let typed = |name: &str, value: &Option<String>| CellValue {
+            column: name.to_string(),
+            sql_type: columns
+                .iter()
+                .find(|column| column.name == name)
+                .map_or_else(|| "text".to_string(), |column| column.sql_type.clone()),
+            value: value.clone(),
+        };
         TableChanges {
             updates: self.updates(columns),
+            deletes: self
+                .deleted
+                .values()
+                .map(|key| key.iter().map(|(name, value)| typed(name, value)).collect())
+                .collect(),
             inserts: self
                 .added
                 .iter()
@@ -390,6 +470,67 @@ mod tests {
         edits.clear();
         assert!(edits.is_empty());
         assert_eq!(edits.add_row(), 2, "numbering starts again after a clear");
+    }
+
+    #[test]
+    fn deleting_marks_rows_drops_their_edits_and_toggles_back() {
+        let mut set = customers();
+        set.columns[0].sql_type = "integer".into();
+        let mut edits = edits();
+        edits.set(&set, NAME_2, Some("Hopper".into()));
+        assert_eq!(edits.delete_rows(&set, &[1]), Deletion::Marked);
+        assert!(edits.is_deleted(1));
+        assert!(edits.get(NAME_2).is_none(), "the row's edit is dropped");
+        assert_eq!(edits.len(), 1);
+        assert!(
+            !edits.set(&set, NAME_2, Some("x".into())),
+            "a deleted row can't be edited"
+        );
+        let changes = edits.changes(&set.columns);
+        assert!(changes.updates.is_empty());
+        assert_eq!(
+            changes.deletes,
+            [vec![CellValue {
+                column: "id".into(),
+                sql_type: "integer".into(),
+                value: Some("2".into()),
+            }]]
+        );
+
+        // Both rows: one is not marked yet, so both get marked.
+        assert_eq!(edits.delete_rows(&set, &[0, 1]), Deletion::Marked);
+        assert_eq!(edits.len(), 2);
+        // Again: all are marked, so Delete restores them.
+        assert_eq!(edits.delete_rows(&set, &[0, 1]), Deletion::Restored);
+        assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn deleting_an_added_row_removes_it() {
+        let set = customers();
+        let mut edits = edits();
+        let first = edits.add_row();
+        let second = edits.add_row();
+        edits.set(
+            &set,
+            Cell {
+                row: second,
+                column: 1,
+            },
+            Some("kept".into()),
+        );
+        assert_eq!(edits.delete_rows(&set, &[first]), Deletion::Marked);
+        assert_eq!(edits.added_rows(), 1);
+        // The second added row moved up into the first's place.
+        assert_eq!(
+            edits.added_value(Cell {
+                row: first,
+                column: 1
+            }),
+            Some(Some("kept"))
+        );
+        assert!(edits.changes(&set.columns).deletes.is_empty());
+        assert_eq!(edits.delete_rows(&set, &[]), Deletion::Nothing);
     }
 
     #[test]

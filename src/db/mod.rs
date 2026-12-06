@@ -21,6 +21,6 @@ pub use rows::{
 };
 pub use runtime::{run, spawn};
 pub use write::{
-    insert_statement, preview, update_statement, CellValue, RowInsert, RowUpdate, TableChanges,
-    WriteStatement,
+    delete_statement, insert_statement, preview, update_statement, CellValue, RowInsert, RowUpdate,
+    TableChanges, WriteStatement,
 };

@@ -270,7 +270,8 @@ checkbox above.
 - [x] Commit or discard pending edits with ⌘S (S-002, 2026-12-06).
 - [x] Review the SQL of pending edits before committing (S-003, 2026-12-06).
 - [x] Add a row with ⌘I or + Row (S-004, 2026-12-06).
-- [ ] Delete selected rows (S-005).
+- [x] Delete selected rows (S-005, 2026-12-06).
+- [ ] Set a cell to NULL or its default (S-006).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -374,6 +375,21 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Delete rows (S-005). Delete or Backspace marks the selected rows
+  (Space, ⌘-click), or the current one, for deletion: struck through on red with
+  a red dot in the gutter, and each counts as one change. Delete again on rows
+  that are all marked takes the mark off. A marked row's cell edits are dropped
+  and it can't be edited (Enter says how to keep it); an added row is removed
+  outright. A commit runs the updates, then one `DELETE … WHERE key IN (…)` (a
+  row comparison for a composite key), then the inserts, so a row can be
+  deleted and one with its key added in one commit; the delete must remove
+  exactly the rows it names, or nothing is saved ("1 of the 2 rows to delete no
+  longer exist"). Added and deleted rows keep their tint under the pointer. The
+  confirmation now counts statements, not rows. 6 unit tests, 2 GPUI tests, and
+  the live test extended (a missing key refusing the delete; delete and insert
+  in one commit); driven on macOS: marking two rows, Review, unmarking one,
+  Discard.
 
 - **2026-12-06** — Add a row (S-004). ⌘I or **+ Row** (in the footer, by the
   pager) adds an empty row after the others and edits its first column outside

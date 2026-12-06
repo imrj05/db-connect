@@ -1,12 +1,14 @@
 //! Writing a table grid's pending changes: edited rows and added ones.
 //!
-//! Each edited row becomes one `UPDATE … SET … WHERE key = …`, and each added
-//! row one `INSERT` naming only the columns that were filled in, so the server
-//! fills the rest from their defaults (a serial key, `now()`). Every value is
+//! Each edited row becomes one `UPDATE … SET … WHERE key = …`, rows marked for
+//! deletion one `DELETE … WHERE key IN (…)`, and each added row one `INSERT`
+//! naming only the columns that were filled in, so the server fills the rest
+//! from their defaults (a serial key, `now()`). They run in that order, so a
+//! row can be deleted and one with the same key added in a single commit. Every value is
 //! a bound parameter, sent as text and cast to the column's own type
 //! (`$1::text::integer`), so whatever someone typed never becomes SQL text and
 //! the server parses it exactly as `psql` would. Every statement must change
-//! exactly one row, and all of them run in one transaction: one failure (a bad
+//! exactly the rows it names, and all of them run in one transaction: one failure (a bad
 //! value, a row that changed or vanished since it was read) rolls back every
 //! one, and the changes stay pending.
 
@@ -40,20 +42,23 @@ pub struct RowInsert {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableChanges {
     pub updates: Vec<RowUpdate>,
+    /// The primary keys of rows to delete, as they were read.
+    pub deletes: Vec<Vec<CellValue>>,
     pub inserts: Vec<RowInsert>,
 }
 
 impl TableChanges {
     pub fn is_empty(&self) -> bool {
-        self.updates.is_empty() && self.inserts.is_empty()
+        self.updates.is_empty() && self.deletes.is_empty() && self.inserts.is_empty()
     }
 
     /// How many rows the commit touches.
     pub fn rows(&self) -> usize {
-        self.updates.len() + self.inserts.len()
+        self.updates.len() + self.deletes.len() + self.inserts.len()
     }
 
-    /// The statements a commit runs, in order: the updates, then the inserts.
+    /// The statements a commit runs, in order: the updates, the delete, then
+    /// the inserts.
     pub fn statements(&self, schema: &str, table: &str) -> Vec<WriteStatement> {
         let updates = self
             .updates
@@ -63,7 +68,9 @@ impl TableChanges {
             .inserts
             .iter()
             .map(|insert| insert_statement(schema, table, insert));
-        updates.chain(inserts).collect()
+        let deletes =
+            (!self.deletes.is_empty()).then(|| delete_statement(schema, table, &self.deletes));
+        updates.chain(deletes).chain(inserts).collect()
     }
 }
 
@@ -74,6 +81,8 @@ pub struct WriteStatement {
     pub values: Vec<Option<String>>,
     /// For an update, the row it must find, as a refusal names it: `id = 2`.
     pub key: Option<String>,
+    /// How many rows it must change, or nothing is saved.
+    pub rows: u64,
 }
 
 /// The parameterised statement that writes `update` to `schema.table`.
@@ -102,7 +111,52 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteS
             quote_ident(table)
         ),
         values,
-        key: Some(key_text(update)),
+        key: Some(key_text(&update.key)),
+        rows: 1,
+    }
+}
+
+/// The parameterised statement that deletes the rows with `keys` from
+/// `schema.table`: `where "id" in (…)`, or a row comparison for a key of
+/// several columns.
+pub fn delete_statement(schema: &str, table: &str, keys: &[Vec<CellValue>]) -> WriteStatement {
+    let mut values = Vec::new();
+    let columns: Vec<String> = keys
+        .first()
+        .map(|key| key.iter().map(|cell| quote_ident(&cell.column)).collect())
+        .unwrap_or_default();
+    let rows: Vec<String> = keys
+        .iter()
+        .map(|key| {
+            let row: Vec<String> = key
+                .iter()
+                .map(|cell| {
+                    values.push(cell.value.clone());
+                    format!("${}::text::{}", values.len(), cell.sql_type)
+                })
+                .collect();
+            if row.len() == 1 {
+                row[0].clone()
+            } else {
+                format!("({})", row.join(", "))
+            }
+        })
+        .collect();
+    let target = if columns.len() == 1 {
+        columns[0].clone()
+    } else {
+        format!("({})", columns.join(", "))
+    };
+    WriteStatement {
+        sql: format!(
+            "delete from {}.{} where {target} in ({})",
+            quote_ident(schema),
+            quote_ident(table),
+            rows.join(", ")
+        ),
+        values,
+        key: None,
+        rows: keys.len() as u64,
     }
 }
 
@@ -115,6 +169,7 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
             sql: format!("insert into {relation} default values"),
             values: Vec::new(),
             key: None,
+            rows: 1,
         };
     }
     let columns: Vec<String> = insert
@@ -140,6 +195,7 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
             .map(|cell| cell.value.clone())
             .collect(),
         key: None,
+        rows: 1,
     }
 }
 
@@ -182,10 +238,8 @@ fn literal(value: Option<&str>) -> String {
 }
 
 /// Where the key in a refusal names the row: `id = 2`.
-fn key_text(update: &RowUpdate) -> String {
-    update
-        .key
-        .iter()
+fn key_text(key: &[CellValue]) -> String {
+    key.iter()
         .map(|cell| {
             format!(
                 "{} = {}",
@@ -195,6 +249,25 @@ fn key_text(update: &RowUpdate) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Why a statement that changed `changed` rows, not the ones it named,
+/// stopped the commit.
+fn refusal(statement: &WriteStatement, changed: u64) -> String {
+    let what = match (&statement.key, changed) {
+        (Some(key), 0) => format!("The row where {key} no longer exists"),
+        (Some(key), _) => format!("The row where {key} is not unique"),
+        (None, changed) if changed < statement.rows => format!(
+            "{} of the {} rows to delete no longer exist",
+            statement.rows - changed,
+            statement.rows
+        ),
+        (None, changed) => format!(
+            "The statement changed {changed} rows, not {}",
+            statement.rows
+        ),
+    };
+    format!("{what}. Nothing was saved.")
 }
 
 impl Connection {
@@ -219,16 +292,8 @@ impl Connection {
                     .await
                     .map_err(DbError::from_sqlx)?
                     .rows_affected();
-                if changed != 1 {
-                    let row = statement.key.as_deref().unwrap_or("a new row");
-                    return Err(DbError::Refused(format!(
-                        "The row where {row} {}. Nothing was saved.",
-                        if changed == 0 {
-                            "no longer exists"
-                        } else {
-                            "is not unique"
-                        }
-                    )));
+                if changed != statement.rows {
+                    return Err(DbError::Refused(refusal(statement, changed)));
                 }
             }
             Ok(statements.len() as u64)
@@ -377,6 +442,7 @@ mod tests {
         let changes = TableChanges {
             updates: vec![update()],
             inserts: vec![RowInsert::default()],
+            ..Default::default()
         };
         let statements = changes.statements("public", "orders");
         assert_eq!(changes.rows(), 2);
@@ -387,7 +453,72 @@ mod tests {
     }
 
     #[test]
+    fn marked_rows_become_one_delete_by_key() {
+        let keys = vec![
+            vec![cell("id", "integer", Some("2"))],
+            vec![cell("id", "integer", Some("5"))],
+        ];
+        let statement = delete_statement("public", "orders", &keys);
+        assert_eq!(
+            statement.sql,
+            "delete from \"public\".\"orders\" where \"id\" in ($1::text::integer, $2::text::integer)"
+        );
+        assert_eq!(statement.rows, 2);
+        assert_eq!(
+            preview(&statement),
+            "delete from \"public\".\"orders\" where \"id\" in ('2'::integer, '5'::integer);"
+        );
+    }
+
+    #[test]
+    fn a_composite_key_deletes_by_row_comparison() {
+        let keys = vec![vec![
+            cell("order_id", "integer", Some("1")),
+            cell("line", "smallint", Some("3")),
+        ]];
+        assert_eq!(
+            delete_statement("s", "order_items", &keys).sql,
+            "delete from \"s\".\"order_items\" where (\"order_id\", \"line\") \
+             in (($1::text::integer, $2::text::smallint))"
+        );
+    }
+
+    #[test]
+    fn deletes_run_after_updates_and_before_inserts() {
+        let changes = TableChanges {
+            updates: vec![update()],
+            deletes: vec![vec![cell("id", "integer", Some("9"))]],
+            inserts: vec![RowInsert::default()],
+        };
+        let kinds: Vec<String> = changes
+            .statements("public", "orders")
+            .iter()
+            .map(|statement| statement.sql.split(' ').next().unwrap().to_string())
+            .collect();
+        assert_eq!(kinds, ["update", "delete", "insert"]);
+        assert_eq!(changes.rows(), 3);
+    }
+
+    #[test]
+    fn refusals_say_which_rows_were_missing() {
+        let keys = vec![
+            vec![cell("id", "integer", Some("2"))],
+            vec![cell("id", "integer", Some("5"))],
+        ];
+        let delete = delete_statement("public", "orders", &keys);
+        assert_eq!(
+            refusal(&delete, 1),
+            "1 of the 2 rows to delete no longer exist. Nothing was saved."
+        );
+        let update = update_statement("public", "orders", &update());
+        assert_eq!(
+            refusal(&update, 0),
+            "The row where id = 2 no longer exists. Nothing was saved."
+        );
+    }
+
+    #[test]
     fn a_refusal_names_the_row_by_its_key() {
-        assert_eq!(key_text(&update()), "id = 2");
+        assert_eq!(key_text(&update().key), "id = 2");
     }
 }

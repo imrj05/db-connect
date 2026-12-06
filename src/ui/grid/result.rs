@@ -23,7 +23,10 @@
 //! the new value as a pending edit (Tab moves right, the arrow keys up and
 //! down), and Esc reverts. Pending cells are tinted amber with a corner mark,
 //! and their rows get a dot in the gutter. Nothing reaches the server until a
-//! commit. Query results, views, and keyless tables stay read-only, and Enter
+//! commit. Delete (or Backspace) marks the selected rows, or the current one,
+//! for deletion: struck through on red until a commit, and Delete again on
+//! them takes the mark off; an added row is simply removed. Query results,
+//! views, and keyless tables stay read-only, and Enter
 //! there says why in the footer; a double-click opens the cell viewer instead.
 //!
 //! Columns resize by dragging a header's right edge (double-click fits the
@@ -40,7 +43,7 @@ use gpui::{
     ScrollHandle, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
 };
 
-use super::edits::{self, Edits};
+use super::edits::{self, Deletion, Edits};
 use super::model::{self, Cell};
 use crate::db::{RowSet, Sort, SortDirection, TableChanges};
 use crate::export;
@@ -68,7 +71,8 @@ actions!(
         CloseCellViewer,
         ToggleRowSelection,
         CopyRowsAsCsv,
-        EditCell
+        EditCell,
+        DeleteRows
     ]
 );
 
@@ -110,6 +114,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ToggleRowSelection, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-c", CopyRowsAsCsv, Some(CONTEXT)),
         KeyBinding::new("enter", EditCell, Some(CONTEXT)),
+        KeyBinding::new("backspace", DeleteRows, Some(CONTEXT)),
+        KeyBinding::new("delete", DeleteRows, Some(CONTEXT)),
     ]);
 }
 
@@ -362,6 +368,45 @@ impl ResultGrid {
         (!edits.is_empty()).then(|| (edits.table().clone(), edits.changes(&grid.set.columns)))
     }
 
+    /// Delete: marks the selected rows (or the current one) for deletion,
+    /// or takes the mark off when they all have it.
+    pub(super) fn delete_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        let rows: Vec<usize> = if self.marked.is_empty() {
+            self.selected.map(|cell| cell.row).into_iter().collect()
+        } else {
+            self.marked.iter().copied().collect()
+        };
+        let edits = match &mut self.edits {
+            Ok(edits) => edits,
+            Err(reason) => {
+                self.notice = Some(reason.clone());
+                cx.notify();
+                return;
+            }
+        };
+        if edits.delete_rows(&grid.set, &rows) == Deletion::Nothing {
+            return;
+        }
+        // Added rows may be gone, and later ones moved up: keep the
+        // selection on a row that is still there.
+        let total = grid.set.rows.len() + edits.added_rows();
+        let read = grid.set.rows.len();
+        self.marked.retain(|&row| row < read);
+        if let Some(cell) = self.selected.filter(|cell| cell.row >= total) {
+            self.selected = total.checked_sub(1).map(|row| Cell { row, ..cell });
+        }
+        cx.notify();
+    }
+
+    /// Whether a cell's editor is open.
+    #[cfg(test)]
+    pub(super) fn is_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     /// How many rows were added and not committed yet.
     fn added_rows(&self) -> usize {
         self.edits.as_ref().map_or(0, Edits::added_rows)
@@ -449,10 +494,18 @@ impl ResultGrid {
         let Some(grid) = &self.grid else {
             return;
         };
-        if let Err(reason) = &self.edits {
-            self.notice = Some(reason.clone());
-            cx.notify();
-            return;
+        match &self.edits {
+            Err(reason) => {
+                self.notice = Some(reason.clone());
+                cx.notify();
+                return;
+            }
+            Ok(edits) if edits.is_deleted(cell.row) => {
+                self.notice = Some("This row will be deleted: press Delete to keep it".into());
+                cx.notify();
+                return;
+            }
+            Ok(_) => {}
         }
         let text = self.value(grid, cell).unwrap_or_default();
         self.viewer_open = false;
@@ -984,6 +1037,7 @@ impl ResultGrid {
                 let row_selected = selected.is_some_and(|cell| cell.row == row_index);
                 let row_marked = self.marked.contains(&row_index);
                 let row_added = edits.is_some_and(|edits| edits.is_added(row_index));
+                let row_deleted = edits.is_some_and(|edits| edits.is_deleted(row_index));
                 let row_changed =
                     !row_added && edits.is_some_and(|edits| edits.row_changed(row_index));
                 let added_values: Vec<Option<String>>;
@@ -1026,6 +1080,18 @@ impl ResultGrid {
                     })
                     .when(!row_added, |gutter| {
                         gutter.child(model::thousands(row_index + 1))
+                    })
+                    // A row to delete: a red dot before its number.
+                    .when(row_deleted, |gutter| {
+                        gutter.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(ROW_HEIGHT / 2.0 - 3.0))
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(theme.env_prod),
+                        )
                     })
                     // A row with pending edits: an amber dot before its number.
                     .when(row_changed, |gutter| {
@@ -1198,12 +1264,20 @@ impl ResultGrid {
                     .font_family(MONO)
                     .text_size(px(13.0))
                     .when(row_added, |row| row.bg(theme.row_added_bg))
+                    // design.md §8: a row to delete is struck through on red.
+                    .when(row_deleted, |row| {
+                        row.bg(theme.row_deleted_bg)
+                            .line_through()
+                            .text_color(theme.text_muted)
+                    })
                     .when(row_selected || row_marked, |row| {
                         row.bg(theme.selection_muted)
                     })
-                    .when(!row_selected && !row_marked, |row| {
-                        row.hover(move |style| style.bg(theme.surface_muted))
-                    })
+                    // Hover would hide an added or deleted row's tint.
+                    .when(
+                        !row_selected && !row_marked && !row_added && !row_deleted,
+                        |row| row.hover(move |style| style.bg(theme.surface_muted)),
+                    )
                     .child(gutter)
                     .children(cells)
             })
@@ -1422,6 +1496,7 @@ impl Render for ResultGrid {
                 }
             }))
             .on_action(cx.listener(|view, _: &CopyRowsAsCsv, _, cx| view.copy_rows_as_csv(cx)))
+            .on_action(cx.listener(|view, _: &DeleteRows, _, cx| view.delete_rows(cx)))
             .on_action(cx.listener(|view, _: &EditCell, window, cx| {
                 if let Some(cell) = view.selected {
                     view.start_editing(cell, window, cx);

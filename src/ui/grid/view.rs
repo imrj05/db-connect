@@ -299,10 +299,15 @@ impl TableView {
             }
             other => format!("{database} is a {} database.", other.label().to_lowercase()),
         };
-        let statements = if rows == 1 {
-            "this statement".to_string()
-        } else {
-            format!("these {rows} statements in one transaction")
+        let statements: Vec<String> = changes
+            .statements(&table.schema, &table.name)
+            .iter()
+            .map(db::preview)
+            .collect();
+        // One delete covers every row it removes: count statements, not rows.
+        let running = match statements.len() {
+            1 => "this statement".to_string(),
+            count => format!("these {count} statements in one transaction"),
         };
         Some(Request {
             title: format!(
@@ -311,12 +316,8 @@ impl TableView {
                 if rows == 1 { "row" } else { "rows" },
                 table.qualified()
             ),
-            message: format!("{what} Nothing has been written yet. Committing runs {statements}."),
-            statements: changes
-                .statements(&table.schema, &table.name)
-                .iter()
-                .map(db::preview)
-                .collect(),
+            message: format!("{what} Nothing has been written yet. Committing runs {running}."),
+            statements,
             verb: format!("Commit to {database}"),
             copy: true,
             blocked: (self.guard() == WriteGuard::Locked)
@@ -1111,6 +1112,60 @@ mod tests {
             // The selection was on a row that is gone: nothing is selected.
             assert_eq!(grid.summary().as_deref(), Some("3 rows"));
             assert!(grid.details().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn delete_marks_rows_that_commit_as_one_delete(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        // Row 1 has the "Ada" edit. Select rows 2 and 3 with Space and delete.
+        cx.simulate_keystrokes("down space down space backspace");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            [
+                "update \"public\".\"customers\" set \"name\" = 'Ada'::text where \"id\" = '1'::integer;",
+                "delete from \"public\".\"customers\" where \"id\" in ('2'::integer, '3'::integer);",
+            ]
+        );
+        assert_eq!(request.title, "Save 3 rows of public.customers to billing?");
+
+        // A row to delete can't be edited; Enter says how to keep it.
+        cx.simulate_keystrokes("escape enter");
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.results.read(cx).is_editing());
+            assert!(view
+                .summary(cx)
+                .ends_with("This row will be deleted: press Delete to keep it"));
+        });
+
+        // Delete again on row 3 keeps it; on row 1, the edit goes with it.
+        cx.simulate_keystrokes("delete up up delete");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(
+            request.statements,
+            [
+                "delete from \"public\".\"customers\" where \"id\" in ('1'::integer, '2'::integer);",
+            ]
+        );
+        // Two rows, one statement.
+        assert_eq!(request.title, "Save 2 rows of public.customers to billing?");
+        assert!(request.message.ends_with("Committing runs this statement."));
+    }
+
+    #[gpui::test]
+    fn delete_on_an_added_row_removes_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        cx.simulate_keystrokes("cmd-i escape");
+        cx.update(|_, cx| assert_eq!(view.read(cx).pending_count(cx), 2));
+        cx.simulate_keystrokes("delete");
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let grid = view.results.read(cx);
+            assert_eq!(view.pending_count(cx), 1, "only the Ada edit is left");
+            // The selection moves to the last row that is still there.
+            assert_eq!(grid.summary().as_deref(), Some("Row 3 of 3"));
         });
     }
 }

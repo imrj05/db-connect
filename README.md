@@ -148,7 +148,9 @@ Enter or Tab keeps the new value (Tab moves to the next column, ↑ and ↓ to t
 next row), and Esc puts the old one back. Edited cells turn amber with a mark in
 the corner, and their rows get a dot. A bar above the footer counts the
 changes. ⌘I or **+ Row** adds a row, green until it is committed; cells you
-leave empty take the column's default. **Review** shows the exact SQL a commit
+leave empty take the column's default. Delete (or Backspace) marks the selected
+rows for deletion, struck through on red; Delete again takes the mark off.
+**Review** shows the exact SQL a commit
 runs, with **Copy**; **Commit** (⌘S) writes them all in one transaction and
 reads the page again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any
 statement fails, nothing is written, the edits stay, and the bar says why. On a
