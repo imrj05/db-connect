@@ -20,4 +20,7 @@ pub use rows::{
     Sort, SortDirection, TablePage, WhereClause,
 };
 pub use runtime::{run, spawn};
-pub use write::{update_preview, update_statement, CellValue, RowUpdate, UpdateStatement};
+pub use write::{
+    insert_statement, preview, update_statement, CellValue, RowInsert, RowUpdate, TableChanges,
+    WriteStatement,
+};

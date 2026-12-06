@@ -1,12 +1,14 @@
-//! Writing a table grid's pending edits.
+//! Writing a table grid's pending changes: edited rows and added ones.
 //!
-//! Each changed row becomes one `UPDATE … SET … WHERE key = …` whose values
-//! are all bound parameters, sent as text and cast to the column's own type
+//! Each edited row becomes one `UPDATE … SET … WHERE key = …`, and each added
+//! row one `INSERT` naming only the columns that were filled in, so the server
+//! fills the rest from their defaults (a serial key, `now()`). Every value is
+//! a bound parameter, sent as text and cast to the column's own type
 //! (`$1::text::integer`), so whatever someone typed never becomes SQL text and
 //! the server parses it exactly as `psql` would. Every statement must change
 //! exactly one row, and all of them run in one transaction: one failure (a bad
 //! value, a row that changed or vanished since it was read) rolls back every
-//! one, and the edits stay pending.
+//! one, and the changes stay pending.
 
 use super::{quote_ident, Access, Connection, DbError};
 
@@ -28,15 +30,54 @@ pub struct RowUpdate {
     pub set: Vec<CellValue>,
 }
 
-/// An `UPDATE` and the values for its `$1`, `$2`, … parameters.
+/// A new row: the columns filled in. The rest take their defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowInsert {
+    pub values: Vec<CellValue>,
+}
+
+/// Everything a commit writes to one table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableChanges {
+    pub updates: Vec<RowUpdate>,
+    pub inserts: Vec<RowInsert>,
+}
+
+impl TableChanges {
+    pub fn is_empty(&self) -> bool {
+        self.updates.is_empty() && self.inserts.is_empty()
+    }
+
+    /// How many rows the commit touches.
+    pub fn rows(&self) -> usize {
+        self.updates.len() + self.inserts.len()
+    }
+
+    /// The statements a commit runs, in order: the updates, then the inserts.
+    pub fn statements(&self, schema: &str, table: &str) -> Vec<WriteStatement> {
+        let updates = self
+            .updates
+            .iter()
+            .map(|update| update_statement(schema, table, update));
+        let inserts = self
+            .inserts
+            .iter()
+            .map(|insert| insert_statement(schema, table, insert));
+        updates.chain(inserts).collect()
+    }
+}
+
+/// A statement and the values for its `$1`, `$2`, … parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateStatement {
+pub struct WriteStatement {
     pub sql: String,
     pub values: Vec<Option<String>>,
+    /// For an update, the row it must find, as a refusal names it: `id = 2`.
+    pub key: Option<String>,
 }
 
 /// The parameterised statement that writes `update` to `schema.table`.
-pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> UpdateStatement {
+pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteStatement {
     let mut values = Vec::new();
     let mut placeholder = |cell: &CellValue| {
         values.push(cell.value.clone());
@@ -54,22 +95,59 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> Update
         .map(|cell| format!("{} = {}", quote_ident(&cell.column), placeholder(cell)))
         .collect::<Vec<_>>()
         .join(" and ");
-    UpdateStatement {
+    WriteStatement {
         sql: format!(
             "update {}.{} set {set} where {key}",
             quote_ident(schema),
             quote_ident(table)
         ),
         values,
+        key: Some(key_text(update)),
     }
 }
 
-/// The statement that runs, with each `$n::text` parameter replaced by its
-/// value as a quoted literal (`'Ada'::text`, `null::integer`), for a person
-/// to read or copy. Made from [`update_statement`], so it can't differ from
-/// what a commit sends; it is never sent itself.
-pub fn update_preview(schema: &str, table: &str, update: &RowUpdate) -> String {
-    let statement = update_statement(schema, table, update);
+/// The parameterised statement that adds `insert` to `schema.table`; with no
+/// column filled in, a row of defaults.
+pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteStatement {
+    let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    if insert.values.is_empty() {
+        return WriteStatement {
+            sql: format!("insert into {relation} default values"),
+            values: Vec::new(),
+            key: None,
+        };
+    }
+    let columns: Vec<String> = insert
+        .values
+        .iter()
+        .map(|cell| quote_ident(&cell.column))
+        .collect();
+    let placeholders: Vec<String> = insert
+        .values
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| format!("${}::text::{}", index + 1, cell.sql_type))
+        .collect();
+    WriteStatement {
+        sql: format!(
+            "insert into {relation} ({}) values ({})",
+            columns.join(", "),
+            placeholders.join(", ")
+        ),
+        values: insert
+            .values
+            .iter()
+            .map(|cell| cell.value.clone())
+            .collect(),
+        key: None,
+    }
+}
+
+/// `statement` with each `$n::text` parameter replaced by its value as a
+/// quoted literal (`'Ada'::text`, `null::integer`), for a person to read or
+/// copy. Made from the statement that is sent, so it can't differ from what
+/// runs; it is never sent itself.
+pub fn preview(statement: &WriteStatement) -> String {
     // One pass, left to right: a value written in is never read again, so
     // text like `$2::text` inside a value stays as typed.
     let mut preview = String::with_capacity(statement.sql.len());
@@ -120,21 +198,21 @@ fn key_text(update: &RowUpdate) -> String {
 }
 
 impl Connection {
-    /// Writes every update to `schema.table` in one transaction, which
-    /// commits only if each statement changed exactly one row. Returns how
-    /// many rows changed.
-    pub async fn update_rows(
+    /// Writes `changes` to `schema.table` in one transaction, which commits
+    /// only if each statement changed exactly one row. Returns how many rows
+    /// were written.
+    pub async fn write_changes(
         &self,
         schema: &str,
         table: &str,
-        updates: &[RowUpdate],
+        changes: &TableChanges,
     ) -> Result<u64, DbError> {
+        let statements = changes.statements(schema, table);
         self.read_transaction(Access::ReadWrite, None, async |tx| {
-            for update in updates {
-                let statement = update_statement(schema, table, update);
+            for statement in &statements {
                 let mut query = sqlx::query(&statement.sql);
-                for value in statement.values {
-                    query = query.bind(value);
+                for value in &statement.values {
+                    query = query.bind(value.clone());
                 }
                 let changed = query
                     .execute(&mut **tx)
@@ -142,9 +220,9 @@ impl Connection {
                     .map_err(DbError::from_sqlx)?
                     .rows_affected();
                 if changed != 1 {
+                    let row = statement.key.as_deref().unwrap_or("a new row");
                     return Err(DbError::Refused(format!(
-                        "The row where {} {}. Nothing was saved.",
-                        key_text(update),
+                        "The row where {row} {}. Nothing was saved.",
                         if changed == 0 {
                             "no longer exists"
                         } else {
@@ -153,7 +231,7 @@ impl Connection {
                     )));
                 }
             }
-            Ok(updates.len() as u64)
+            Ok(statements.len() as u64)
         })
         .await
     }
@@ -219,7 +297,7 @@ mod tests {
     #[test]
     fn the_preview_is_the_statement_with_its_values_written_in() {
         assert_eq!(
-            update_preview("public", "orders", &update()),
+            preview(&update_statement("public", "orders", &update())),
             "update \"public\".\"orders\" set \"title\" = 'It''s new'::text, \
              \"status\" = null::public.order_status where \"id\" = '2'::integer;"
         );
@@ -235,7 +313,7 @@ mod tests {
                 .collect(),
         };
         let statement = update_statement("s", "t", &update);
-        let preview = update_preview("s", "t", &update);
+        let preview = preview(&statement);
         let mut expected = statement.sql.clone();
         for (index, value) in statement.values.iter().enumerate().rev() {
             let value = value.as_deref().unwrap();
@@ -250,12 +328,62 @@ mod tests {
     fn a_value_that_looks_like_a_parameter_stays_as_typed() {
         let mut update = update();
         update.set[0].value = Some("$3::text costs $5".into());
-        let preview = update_preview("public", "orders", &update);
+        let preview = preview(&update_statement("public", "orders", &update));
         assert!(
             preview.contains("\"title\" = '$3::text costs $5'::text"),
             "{preview}"
         );
         assert!(preview.ends_with("where \"id\" = '2'::integer;"));
+    }
+
+    #[test]
+    fn an_insert_names_only_the_filled_columns() {
+        let insert = RowInsert {
+            values: vec![
+                cell("title", "text", Some("Lamp")),
+                cell("price", "numeric", Some("9.5")),
+                cell("note", "text", None),
+            ],
+        };
+        let statement = insert_statement("public", "products", &insert);
+        assert_eq!(
+            statement.sql,
+            "insert into \"public\".\"products\" (\"title\", \"price\", \"note\") \
+             values ($1::text::text, $2::text::numeric, $3::text::text)"
+        );
+        assert_eq!(
+            statement.values,
+            [Some("Lamp".to_string()), Some("9.5".to_string()), None]
+        );
+        assert_eq!(
+            preview(&statement),
+            "insert into \"public\".\"products\" (\"title\", \"price\", \"note\") \
+             values ('Lamp'::text, '9.5'::numeric, null::text);"
+        );
+    }
+
+    #[test]
+    fn an_untouched_new_row_takes_every_default() {
+        let statement = insert_statement("public", "products", &RowInsert::default());
+        assert_eq!(
+            statement.sql,
+            "insert into \"public\".\"products\" default values"
+        );
+        assert!(statement.values.is_empty());
+    }
+
+    #[test]
+    fn changes_run_updates_then_inserts() {
+        let changes = TableChanges {
+            updates: vec![update()],
+            inserts: vec![RowInsert::default()],
+        };
+        let statements = changes.statements("public", "orders");
+        assert_eq!(changes.rows(), 2);
+        assert!(statements[0].sql.starts_with("update "));
+        assert_eq!(statements[0].key.as_deref(), Some("id = 2"));
+        assert!(statements[1].sql.starts_with("insert "));
+        assert!(TableChanges::default().is_empty());
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub struct Theme {
     pub env_prod: Rgba,
     /// Background of a cell with an unsaved edit.
     pub cell_dirty_bg: Rgba,
+    /// Background of a row added but not committed yet.
+    pub row_added_bg: Rgba,
     /// Ring around a cell matching the current search.
     pub cell_match: Rgba,
     /// Scrim behind modals and sheets.
@@ -106,6 +108,8 @@ impl Default for Theme {
             env_staging: rgb(0xf59e0b),
             env_prod: rgb(0xef4444),
             cell_dirty_bg: rgb(0xfef3c7),
+            // `env_local` at 12%: green owns "new" as it owns "connected".
+            row_added_bg: rgba(0x10b9811f),
             cell_match: rgb(0xef4444),
             overlay_scrim: rgba(0x0a0e1638),
             sidebar: rgb(0xf2f3f6),

@@ -4,11 +4,15 @@
 //! column, and the value before and after, which is everything a later commit
 //! needs to write it as `UPDATE … WHERE key = …`. Editing a cell back to the
 //! value it was read with drops its edit.
+//!
+//! Rows can also be added. They come after the rows read, and each of their
+//! cells is either filled in or untouched; an untouched cell is left out of
+//! the `INSERT`, so the server fills it from the column's default.
 
 use std::collections::BTreeMap;
 
 use super::model::Cell;
-use crate::db::{CellValue, Column, RowSet, RowUpdate};
+use crate::db::{CellValue, Column, RowInsert, RowSet, RowUpdate, TableChanges};
 use crate::ui::tabs::TableRef;
 
 /// One changed cell.
@@ -27,6 +31,11 @@ pub struct PendingEdit {
 pub struct Edits {
     table: TableRef,
     cells: BTreeMap<Cell, PendingEdit>,
+    /// How many rows were read; added rows are numbered after them.
+    read_rows: usize,
+    columns: usize,
+    /// Added rows, one value per column; `None` takes the column's default.
+    added: Vec<Vec<Option<String>>>,
 }
 
 impl Edits {
@@ -39,6 +48,9 @@ impl Edits {
         Ok(Self {
             table,
             cells: BTreeMap::new(),
+            read_rows: set.rows.len(),
+            columns: set.columns.len(),
+            added: Vec::new(),
         })
     }
 
@@ -46,8 +58,42 @@ impl Edits {
         &self.table
     }
 
-    /// Sets `cell` of `set` to `new`. True when what is pending changed.
+    /// Adds an empty row after the others and returns its index.
+    pub fn add_row(&mut self) -> usize {
+        self.added.push(vec![None; self.columns]);
+        self.read_rows + self.added.len() - 1
+    }
+
+    /// Whether `row` is an added row rather than one read.
+    pub fn is_added(&self, row: usize) -> bool {
+        row >= self.read_rows
+    }
+
+    /// How many rows were added.
+    pub fn added_rows(&self) -> usize {
+        self.added.len()
+    }
+
+    /// An added row's cell: `Some(None)` while it takes the default; `None`
+    /// for a cell of a row that was read.
+    pub fn added_value(&self, cell: Cell) -> Option<Option<&str>> {
+        let row = self.added.get(cell.row.checked_sub(self.read_rows)?)?;
+        Some(row.get(cell.column)?.as_deref())
+    }
+
+    /// Sets `cell` of `set` to `new`. True when what is pending changed. In
+    /// an added row, `None` puts the cell back to its default.
     pub fn set(&mut self, set: &RowSet, cell: Cell, new: Option<String>) -> bool {
+        if self.is_added(cell.row) {
+            let Some(slot) = self
+                .added
+                .get_mut(cell.row - self.read_rows)
+                .and_then(|row| row.get_mut(cell.column))
+            else {
+                return false;
+            };
+            return std::mem::replace(slot, new.clone()) != new;
+        }
         let Some(old) = set.rows.get(cell.row).and_then(|row| row.get(cell.column)) else {
             return false;
         };
@@ -74,34 +120,63 @@ impl Edits {
         self.cells.get(&cell)
     }
 
-    /// Whether any cell of `row` has an edit.
+    /// Whether any cell of `row` has an edit, or the row was added.
     pub fn row_changed(&self, row: usize) -> bool {
-        self.cells
-            .range(
-                Cell { row, column: 0 }..=Cell {
-                    row,
-                    column: usize::MAX,
-                },
-            )
-            .next()
-            .is_some()
+        self.is_added(row)
+            || self
+                .cells
+                .range(
+                    Cell { row, column: 0 }..=Cell {
+                        row,
+                        column: usize::MAX,
+                    },
+                )
+                .next()
+                .is_some()
     }
 
+    /// How many changes are pending: each edited cell, and each added row.
     pub fn len(&self) -> usize {
-        self.cells.len()
+        self.cells.len() + self.added.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.cells.is_empty() && self.added.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.cells.clear();
+        self.added.clear();
+    }
+
+    /// Everything a commit writes, typed by `columns` (the columns of the
+    /// rows the edits were made on).
+    pub fn changes(&self, columns: &[Column]) -> TableChanges {
+        TableChanges {
+            updates: self.updates(columns),
+            inserts: self
+                .added
+                .iter()
+                .map(|row| RowInsert {
+                    values: columns
+                        .iter()
+                        .zip(row)
+                        .filter_map(|(column, value)| {
+                            Some(CellValue {
+                                column: column.name.clone(),
+                                sql_type: column.sql_type.clone(),
+                                value: Some(value.clone()?),
+                            })
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
     }
 
     /// One update per changed row, in row order, typed by `columns` (the
     /// columns of the rows the edits were made on).
-    pub fn updates(&self, columns: &[Column]) -> Vec<RowUpdate> {
+    fn updates(&self, columns: &[Column]) -> Vec<RowUpdate> {
         let typed = |name: &str, value: &Option<String>| CellValue {
             column: name.to_string(),
             sql_type: columns
@@ -262,7 +337,7 @@ mod tests {
             value: value.map(str::to_string),
         };
         assert_eq!(
-            edits.updates(&set.columns),
+            edits.changes(&set.columns).updates,
             [
                 RowUpdate {
                     key: vec![value("id", "integer", Some("1"))],
@@ -278,6 +353,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_added_row_inserts_only_its_filled_cells() {
+        let mut set = customers();
+        set.columns[0].sql_type = "integer".into();
+        let mut edits = edits();
+        let row = edits.add_row();
+        assert_eq!(row, 2, "after the two rows read");
+        assert!(edits.is_added(row) && !edits.is_added(1));
+        assert!(edits.row_changed(row));
+        assert_eq!(edits.len(), 1, "an empty new row is one change");
+        assert_eq!(edits.added_value(Cell { row, column: 1 }), Some(None));
+        assert_eq!(edits.added_value(Cell { row: 0, column: 1 }), None);
+
+        assert!(edits.set(&set, Cell { row, column: 1 }, Some("Edsger".into())));
+        assert!(!edits.set(&set, Cell { row, column: 1 }, Some("Edsger".into())));
+        assert_eq!(edits.len(), 1, "filling it in is still one change");
+        let changes = edits.changes(&set.columns);
+        assert!(changes.updates.is_empty());
+        assert_eq!(
+            changes.inserts,
+            [RowInsert {
+                values: vec![CellValue {
+                    column: "name".into(),
+                    sql_type: "text".into(),
+                    value: Some("Edsger".into()),
+                }]
+            }]
+        );
+
+        // Back to the default: left out again.
+        assert!(edits.set(&set, Cell { row, column: 1 }, None));
+        assert!(edits.changes(&set.columns).inserts[0].values.is_empty());
+        edits.clear();
+        assert!(edits.is_empty());
+        assert_eq!(edits.add_row(), 2, "numbering starts again after a clear");
     }
 
     #[test]

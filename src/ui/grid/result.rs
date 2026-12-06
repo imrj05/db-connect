@@ -42,7 +42,7 @@ use gpui::{
 
 use super::edits::{self, Edits};
 use super::model::{self, Cell};
-use crate::db::{RowSet, RowUpdate, Sort, SortDirection};
+use crate::db::{RowSet, Sort, SortDirection, TableChanges};
 use crate::export;
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
@@ -192,8 +192,9 @@ impl Grid {
         }
     }
 
-    fn shape(&self) -> (usize, usize) {
-        (self.set.rows.len(), self.set.columns.len())
+    /// Rows and columns, with `added` rows after the ones read.
+    fn shape(&self, added: usize) -> (usize, usize) {
+        (self.set.rows.len() + added, self.set.columns.len())
     }
 }
 
@@ -320,7 +321,7 @@ impl ResultGrid {
     pub(super) fn page_summary(&self, pageable: bool) -> Option<String> {
         let grid = self.grid.as_ref()?;
         let mut summary = model::summary(
-            grid.set.rows.len(),
+            grid.set.rows.len() + self.added_rows(),
             grid.set.truncated && !pageable,
             self.selected,
             self.marked.len(),
@@ -352,13 +353,46 @@ impl ResultGrid {
         cx.notify();
     }
 
-    /// The pending edits as one update per row, for a commit; `None` when
-    /// there are none.
-    pub(super) fn pending_updates(&self) -> Option<(TableRef, Vec<RowUpdate>)> {
+    /// What a commit writes: an update per edited row, an insert per added
+    /// one; `None` when nothing is pending.
+    pub(super) fn pending_changes(&self) -> Option<(TableRef, TableChanges)> {
         let (Some(grid), Ok(edits)) = (&self.grid, &self.edits) else {
             return None;
         };
-        (!edits.is_empty()).then(|| (edits.table().clone(), edits.updates(&grid.set.columns)))
+        (!edits.is_empty()).then(|| (edits.table().clone(), edits.changes(&grid.set.columns)))
+    }
+
+    /// How many rows were added and not committed yet.
+    fn added_rows(&self) -> usize {
+        self.edits.as_ref().map_or(0, Edits::added_rows)
+    }
+
+    /// ⌘I: adds an empty row after the others and edits its first column
+    /// that isn't part of the key (a key usually fills itself in).
+    pub(super) fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor(window, cx);
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        let column = grid
+            .set
+            .columns
+            .iter()
+            .position(|column| !column.primary_key)
+            .unwrap_or(0);
+        let row = match &mut self.edits {
+            Ok(edits) => edits.add_row(),
+            Err(reason) => {
+                self.notice = Some(reason.clone());
+                cx.notify();
+                return;
+            }
+        };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Bottom);
+        Self::reveal_column(grid, &self.sideways, column);
+        let cell = Cell { row, column };
+        self.select(cell, cx);
+        self.start_editing(cell, window, cx);
     }
 
     /// Drops every pending edit and closes the editor.
@@ -368,6 +402,15 @@ impl ResultGrid {
         self.notice = None;
         if let Ok(edits) = &mut self.edits {
             edits.clear();
+        }
+        // Added rows are gone, and so is a selection on one.
+        if let Some(grid) = &self.grid {
+            let read = grid.set.rows.len();
+            if self.selected.is_some_and(|cell| cell.row >= read) {
+                self.selected = None;
+                self.viewer_open = false;
+            }
+            self.marked.retain(|&row| row < read);
         }
         cx.notify();
     }
@@ -388,8 +431,13 @@ impl ResultGrid {
         self.edits.as_ref().ok().map(Edits::len)
     }
 
-    /// The value `cell` shows: its pending edit, else the value read.
+    /// The value `cell` shows: its pending edit, else the value read. An
+    /// added row's untouched cell shows as `None`.
     fn value(&self, grid: &Grid, cell: Cell) -> Option<String> {
+        let edits = self.edits.as_ref().ok();
+        if let Some(added) = edits.and_then(|edits| edits.added_value(cell)) {
+            return added.map(str::to_string);
+        }
         match self.edits.as_ref().ok().and_then(|edits| edits.get(cell)) {
             Some(edit) => edit.new.clone(),
             None => grid.set.rows[cell.row][cell.column].clone(),
@@ -452,6 +500,13 @@ impl ResultGrid {
         };
         let text = editor.field.read(cx).text().to_string();
         if let (Some(grid), Ok(edits)) = (&self.grid, &mut self.edits) {
+            if edits.is_added(editor.cell.row) {
+                // Left empty, a new row's cell takes the column's default.
+                let value = (!text.is_empty()).then_some(text);
+                edits.set(&grid.set, editor.cell, value);
+                cx.notify();
+                return;
+            }
             let read = &grid.set.rows[editor.cell.row][editor.cell.column];
             // An untouched NULL stays NULL: the editor shows it as empty, and
             // an empty string is a different value.
@@ -531,7 +586,8 @@ impl ResultGrid {
         let Some(grid) = &self.grid else {
             return;
         };
-        let Some(cell) = model::step(self.selected, rows, columns, grid.shape()) else {
+        let shape = grid.shape(self.added_rows());
+        let Some(cell) = model::step(self.selected, rows, columns, shape) else {
             return;
         };
         // Bottom when moving down, so the list scrolls a row at a time instead
@@ -927,8 +983,26 @@ impl ResultGrid {
             .map(|row_index| {
                 let row_selected = selected.is_some_and(|cell| cell.row == row_index);
                 let row_marked = self.marked.contains(&row_index);
-                let row_changed = edits.is_some_and(|edits| edits.row_changed(row_index));
-                let values = &grid.set.rows[row_index];
+                let row_added = edits.is_some_and(|edits| edits.is_added(row_index));
+                let row_changed =
+                    !row_added && edits.is_some_and(|edits| edits.row_changed(row_index));
+                let added_values: Vec<Option<String>>;
+                let values = if row_added {
+                    added_values = (0..grid.set.columns.len())
+                        .map(|column| {
+                            self.value(
+                                grid,
+                                Cell {
+                                    row: row_index,
+                                    column,
+                                },
+                            )
+                        })
+                        .collect();
+                    &added_values
+                } else {
+                    &grid.set.rows[row_index]
+                };
 
                 let gutter = div()
                     .w(px(grid.gutter))
@@ -943,7 +1017,16 @@ impl ResultGrid {
                     .text_color(theme.text_subtle)
                     .border_r_1()
                     .border_color(theme.border_subtle)
-                    .child(model::thousands(row_index + 1))
+                    // An added row has no number yet: a green + instead.
+                    .when(row_added, |gutter| {
+                        gutter
+                            .text_color(theme.env_local)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("+")
+                    })
+                    .when(!row_added, |gutter| {
+                        gutter.child(model::thousands(row_index + 1))
+                    })
                     // A row with pending edits: an amber dot before its number.
                     .when(row_changed, |gutter| {
                         gutter.child(
@@ -976,6 +1059,8 @@ impl ResultGrid {
                     };
                     let is_selected = selected == Some(cell);
                     let pending = edits.and_then(|edits| edits.get(cell));
+                    // A new row's cell left to the column's default.
+                    let default = edits.and_then(|edits| edits.added_value(cell)) == Some(None);
                     let value = match pending {
                         Some(edit) => &edit.new,
                         None => value,
@@ -1012,6 +1097,14 @@ impl ResultGrid {
                     }
 
                     let content = match value {
+                        None if default => div()
+                            .italic()
+                            .text_color(if is_selected {
+                                theme.accent_text
+                            } else {
+                                theme.text_subtle
+                            })
+                            .child("DEFAULT"),
                         Some(text) => div()
                             .truncate()
                             .text_color(if is_selected {
@@ -1104,6 +1197,7 @@ impl ResultGrid {
                     .border_color(theme.border_subtle)
                     .font_family(MONO)
                     .text_size(px(13.0))
+                    .when(row_added, |row| row.bg(theme.row_added_bg))
                     .when(row_selected || row_marked, |row| {
                         row.bg(theme.selection_muted)
                     })
@@ -1368,7 +1462,8 @@ impl Render for ResultGrid {
             }
         }
 
-        let body = if grid.set.rows.is_empty() {
+        let rows = grid.set.rows.len() + self.added_rows();
+        let body = if rows == 0 {
             div()
                 .w(px(grid.width()))
                 .p_4()
@@ -1377,15 +1472,11 @@ impl Render for ResultGrid {
                 .child(self.empty_text.clone())
                 .into_any_element()
         } else {
-            let mut list = uniform_list(
-                "grid-rows",
-                grid.set.rows.len(),
-                cx.processor(Self::render_rows),
-            )
-            .track_scroll(self.scroll.clone())
-            .w(px(grid.width()))
-            .flex_1()
-            .min_h(px(0.0));
+            let mut list = uniform_list("grid-rows", rows, cx.processor(Self::render_rows))
+                .track_scroll(self.scroll.clone())
+                .w(px(grid.width()))
+                .flex_1()
+                .min_h(px(0.0));
             list.style().restrict_scroll_to_axis = Some(true);
             list.into_any_element()
         };

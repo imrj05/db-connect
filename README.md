@@ -147,9 +147,10 @@ In a table with a primary key, press Enter or double-click a cell to edit it.
 Enter or Tab keeps the new value (Tab moves to the next column, ↑ and ↓ to the
 next row), and Esc puts the old one back. Edited cells turn amber with a mark in
 the corner, and their rows get a dot. A bar above the footer counts the
-changes: **Review** shows the exact SQL a commit runs, with **Copy**;
-**Commit** (⌘S) writes them all in one transaction and reads the page
-again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any
+changes. ⌘I or **+ Row** adds a row, green until it is committed; cells you
+leave empty take the column's default. **Review** shows the exact SQL a commit
+runs, with **Copy**; **Commit** (⌘S) writes them all in one transaction and
+reads the page again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere) drops them. If any
 statement fails, nothing is written, the edits stay, and the bar says why. On a
 staging connection, or an unlocked production window, Commit first shows every
 statement it will run; a locked production window can't commit. While edits are

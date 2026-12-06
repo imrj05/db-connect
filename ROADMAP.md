@@ -269,6 +269,8 @@ checkbox above.
 - [x] Edit a cell in the grid, kept as a pending edit (S-001, 2026-12-06).
 - [x] Commit or discard pending edits with ⌘S (S-002, 2026-12-06).
 - [x] Review the SQL of pending edits before committing (S-003, 2026-12-06).
+- [x] Add a row with ⌘I or + Row (S-004, 2026-12-06).
+- [ ] Delete selected rows (S-005).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -372,6 +374,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-06** — Add a row (S-004). ⌘I or **+ Row** (in the footer, by the
+  pager) adds an empty row after the others and edits its first column outside
+  the key, which usually fills itself in. The row is tinted green with a `+` in
+  the gutter, its untouched cells say DEFAULT, and it counts as one change. A
+  commit sends updates and then one `INSERT` per added row naming only the
+  filled columns (`default values` when none are), so serial keys and column
+  defaults apply; it all runs in the same single transaction. Discard drops
+  added rows, and a selection on one. `db/write.rs` now builds a
+  `TableChanges` (updates and inserts) into one list of statements that both the
+  commit and the Review preview come from. 4 unit tests, 1 GPUI test, and the
+  live test extended (generated keys, defaults, explicit NULL, a NOT NULL
+  failure rolling back the row before it); driven on macOS: ⌘I, Tab across
+  columns, Commit through the staging modal, and the new row read back as id 61.
 
 - **2026-12-06** — Review pending edits (S-003). Review in the pending bar opens the
   confirmation modal with every statement a commit runs, on any connection: on a

@@ -28,7 +28,7 @@ use crate::ui::components::Button;
 use crate::ui::confirm::Request;
 use crate::ui::tabs::TableRef;
 
-actions!(table_view, [CommitEdits, DiscardEdits]);
+actions!(table_view, [CommitEdits, DiscardEdits, AddRow]);
 
 const CONTEXT: &str = "TableView";
 
@@ -36,6 +36,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-s", CommitEdits, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-backspace", DiscardEdits, Some(CONTEXT)),
+        KeyBinding::new("secondary-i", AddRow, Some(CONTEXT)),
     ]);
 }
 
@@ -289,8 +290,8 @@ impl TableView {
     /// its values written in, and Copy. A locked window shows it without
     /// letting it commit.
     pub fn commit_request(&self, cx: &App) -> Option<Request> {
-        let (table, updates) = self.results.read(cx).pending_updates()?;
-        let rows = updates.len();
+        let (table, changes) = self.results.read(cx).pending_changes()?;
+        let rows = changes.rows();
         let database = &self.database;
         let what = match self.environment {
             Environment::Production => {
@@ -311,9 +312,10 @@ impl TableView {
                 table.qualified()
             ),
             message: format!("{what} Nothing has been written yet. Committing runs {statements}."),
-            statements: updates
+            statements: changes
+                .statements(&table.schema, &table.name)
                 .iter()
-                .map(|update| db::update_preview(&table.schema, &table.name, update))
+                .map(db::preview)
                 .collect(),
             verb: format!("Commit to {database}"),
             copy: true,
@@ -325,7 +327,7 @@ impl TableView {
     /// Writes the pending edits in one transaction, then reads the page
     /// again. On failure nothing was written and the edits stay.
     pub fn commit(&mut self, cx: &mut Context<Self>) {
-        let Some((table, updates)) = self.results.read(cx).pending_updates() else {
+        let Some((table, changes)) = self.results.read(cx).pending_changes() else {
             return;
         };
         if self.saving.is_some() {
@@ -336,7 +338,7 @@ impl TableView {
         self.saving = Some(cx.spawn(async move |this, cx| {
             let result = db::run(async move {
                 connection
-                    .update_rows(&table.schema, &table.name, &updates)
+                    .write_changes(&table.schema, &table.name, &changes)
                     .await
             })
             .await;
@@ -353,6 +355,14 @@ impl TableView {
             });
         }));
         cx.notify();
+    }
+
+    /// ⌘I or + Row: an empty row after the others, to fill in and commit.
+    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        self.results.update(cx, |grid, cx| grid.add_row(window, cx));
     }
 
     /// ⌘⇧⌫: drops every pending edit.
@@ -629,10 +639,20 @@ impl TableView {
                     let _ = view.update(cx, |table, cx| table.turn_page(turn, cx));
                 })
         };
+        let add = {
+            let view = view.downgrade();
+            Button::new("add-row", "+ Row")
+                .disabled(table.saving.is_some())
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |table, cx| table.add_row(window, cx));
+                })
+        };
         Some(
             div()
                 .flex()
                 .flex_shrink_0()
+                .gap_1()
+                .child(add)
                 .child(button("page-prev", "Prev", Turn::Prev))
                 .child(button("page-next", "Next", Turn::Next)),
         )
@@ -684,6 +704,7 @@ impl Render for TableView {
                 cx.listener(|view, _: &CommitEdits, window, cx| view.request_commit(window, cx)),
             )
             .on_action(cx.listener(|view, _: &DiscardEdits, _, cx| view.discard(cx)))
+            .on_action(cx.listener(|view, _: &AddRow, window, cx| view.add_row(window, cx)))
             .child(self.filters.clone())
             .when_some(failure, |root, failure| {
                 let recover_at_first = failure.request.offset > 0;
@@ -1023,13 +1044,14 @@ mod tests {
         let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
         assert!(request.copy);
         assert_eq!(request.blocked, None);
-        let commit = cx.update(|_, cx| view.read(cx).results.read(cx).pending_updates().unwrap());
+        let commit = cx.update(|_, cx| view.read(cx).results.read(cx).pending_changes().unwrap());
         assert_eq!(
             request.statements,
             commit
                 .1
+                .statements("public", "customers")
                 .iter()
-                .map(|update| db::update_preview("public", "customers", update))
+                .map(db::preview)
                 .collect::<Vec<_>>(),
             "the review shows exactly what the commit sends"
         );
@@ -1046,5 +1068,49 @@ mod tests {
             request.blocked.as_deref(),
             Some("Production is locked: unlock writes to commit")
         );
+    }
+
+    #[gpui::test]
+    fn command_i_adds_a_row_that_commits_as_an_insert(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = customers_tab(cx, Environment::Staging, false);
+        // ⌘I: a fourth row, editing `name` (the key fills itself in).
+        cx.simulate_keystrokes("cmd-i");
+        cx.simulate_input("Edsger");
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let grid = view.results.read(cx);
+            assert_eq!(view.pending_count(cx), 2, "the edit and the new row");
+            assert_eq!(
+                grid.summary().as_deref(),
+                Some("Row 4 of 4"),
+                "the new row counts"
+            );
+            let details = grid.details().unwrap();
+            assert_eq!(details.fields[0].value, None, "id takes its default");
+            assert_eq!(details.fields[1].value.as_deref(), Some("Edsger"));
+        });
+        // A second, untouched row: every column takes its default.
+        cx.simulate_keystrokes("cmd-i escape");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(request.title, "Save 3 rows of public.customers to billing?");
+        assert_eq!(
+            request.statements,
+            [
+                "update \"public\".\"customers\" set \"name\" = 'Ada'::text where \"id\" = '1'::integer;",
+                "insert into \"public\".\"customers\" (\"name\") values ('Edsger'::text);",
+                "insert into \"public\".\"customers\" default values;",
+            ]
+        );
+        // Discard drops the new rows too.
+        cx.simulate_keystrokes("cmd-shift-backspace");
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let grid = view.results.read(cx);
+            assert_eq!(view.pending_count(cx), 0);
+            // The selection was on a row that is gone: nothing is selected.
+            assert_eq!(grid.summary().as_deref(), Some("3 rows"));
+            assert!(grid.details().is_none());
+        });
     }
 }

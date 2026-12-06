@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use db_connect_gpui::db::{
     cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
-    DbError, Operator, RowUpdate, Sort, SortDirection, TableKind, TablePage, TlsMode,
+    DbError, Operator, RowInsert, RowUpdate, Sort, SortDirection, TableChanges, TableKind,
+    TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
@@ -825,6 +826,10 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
         value: value.map(str::to_string),
     };
     let key = |id: &str| vec![cell("id", "integer", Some(id))];
+    let updates = |updates: Vec<RowUpdate>| TableChanges {
+        updates,
+        inserts: Vec::new(),
+    };
     let read = || async {
         connection
             .run_statements(
@@ -843,10 +848,10 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
 
     // Two rows, typed values (an enum, a number, an array, NULL), one commit.
     let changed = connection
-        .update_rows(
+        .write_changes(
             schema,
             "people",
-            &[
+            &updates(vec![
                 RowUpdate {
                     key: key("1"),
                     set: vec![
@@ -862,7 +867,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                         cell("name", "text", None),
                     ],
                 },
-            ],
+            ]),
         )
         .await
         .expect("commit");
@@ -883,10 +888,10 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
 
     // A bad value in the second row rolls back the first row's change too.
     let error = connection
-        .update_rows(
+        .write_changes(
             schema,
             "people",
-            &[
+            &updates(vec![
                 RowUpdate {
                     key: key("1"),
                     set: vec![cell("name", "text", Some("lost"))],
@@ -895,7 +900,7 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
                     key: key("2"),
                     set: vec![cell("score", "numeric", Some("not a number"))],
                 },
-            ],
+            ]),
         )
         .await
         .expect_err("bad numeric");
@@ -904,13 +909,13 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
 
     // A row that no longer exists stops the commit, naming the row.
     let error = connection
-        .update_rows(
+        .write_changes(
             schema,
             "people",
-            &[RowUpdate {
+            &updates(vec![RowUpdate {
                 key: key("9"),
                 set: vec![cell("name", "text", Some("ghost"))],
-            }],
+            }]),
         )
         .await
         .expect_err("missing row");
@@ -918,6 +923,95 @@ async fn commits_grid_edits_in_one_transaction_or_none() {
         error.to_string(),
         "The row where id = 9 no longer exists. Nothing was saved."
     );
+
+    // Added rows: filled columns are sent, the rest take their defaults.
+    connection
+        .execute(&format!(
+            "create table {schema}.notes (id serial primary key, body text not null, \
+             created date not null default '2026-01-01', flag bool default true)"
+        ))
+        .await
+        .expect("notes table");
+    let changed = connection
+        .write_changes(
+            schema,
+            "notes",
+            &TableChanges {
+                updates: Vec::new(),
+                inserts: vec![
+                    RowInsert {
+                        values: vec![cell("body", "text", Some("first"))],
+                    },
+                    RowInsert {
+                        values: vec![
+                            cell("body", "text", Some("second")),
+                            cell("flag", "boolean", None),
+                        ],
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("insert");
+    assert_eq!(changed, 2);
+    let notes = connection
+        .run_statements(
+            &[format!(
+                "select id::text, body, created::text, flag::text from {schema}.notes order by id"
+            )],
+            10,
+        )
+        .await
+        .expect("read notes")
+        .result
+        .unwrap()
+        .rows;
+    assert_eq!(
+        notes,
+        [
+            vec![
+                Some("1".into()),
+                Some("first".into()),
+                Some("2026-01-01".into()),
+                Some("true".into())
+            ],
+            vec![
+                Some("2".into()),
+                Some("second".into()),
+                Some("2026-01-01".into()),
+                None
+            ],
+        ],
+        "the generated keys and defaults, and an explicit NULL"
+    );
+    // A row with every column left to its default breaks `not null`: the
+    // whole commit, including the valid row before it, is rolled back.
+    let error = connection
+        .write_changes(
+            schema,
+            "notes",
+            &TableChanges {
+                updates: Vec::new(),
+                inserts: vec![
+                    RowInsert {
+                        values: vec![cell("body", "text", Some("third"))],
+                    },
+                    RowInsert::default(),
+                ],
+            },
+        )
+        .await
+        .expect_err("not null");
+    assert!(error.to_string().contains("null value"), "{error}");
+    let count = connection
+        .run_statements(&[format!("select count(*) from {schema}.notes")], 1)
+        .await
+        .expect("count")
+        .result
+        .unwrap()
+        .rows[0][0]
+        .clone();
+    assert_eq!(count.as_deref(), Some("2"));
 
     connection
         .execute(&format!("drop schema {schema} cascade"))

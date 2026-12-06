@@ -61,7 +61,7 @@ Acceptance:
 - [unit] A new row becomes an `INSERT` that leaves out the columns left empty, so server defaults apply.
 - [live] A committed row shows its generated key after the reload.
 - [snap] The new row is tinted green until it is committed.
-Status: todo
+Status: done (2026-12-06)
 
 ### S-005 Delete selected rows
 As the user, I mark rows and press Delete; they are struck through until I
