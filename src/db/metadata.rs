@@ -172,6 +172,16 @@ pub struct StructureColumn {
     pub comment: Option<String>,
 }
 
+/// A one-column foreign key: `column` holds values of `target` in
+/// `schema.table`. Keys over several columns aren't followed from one cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForeignKey {
+    pub column: String,
+    pub schema: String,
+    pub table: String,
+    pub target: String,
+}
+
 /// An index on a table, as the Index view lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableIndex {
@@ -193,6 +203,46 @@ pub struct TableIndex {
 }
 
 impl Connection {
+    /// `table`'s one-column foreign keys, by column position. A column in
+    /// several such keys gets the first by constraint name.
+    pub async fn foreign_keys(&self, schema: &str, table: &str) -> Result<Vec<ForeignKey>, DbError> {
+        self.read_transaction(Access::ReadOnly, None, async |tx| {
+            sqlx::query(
+                "select distinct on (a.attnum)
+                        a.attname as column_name,
+                        rn.nspname as target_schema,
+                        rc.relname as target_table,
+                        ra.attname as target_column
+                 from pg_catalog.pg_constraint fk
+                 join pg_catalog.pg_class c on c.oid = fk.conrelid
+                 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                 join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum = fk.conkey[1]
+                 join pg_catalog.pg_class rc on rc.oid = fk.confrelid
+                 join pg_catalog.pg_namespace rn on rn.oid = rc.relnamespace
+                 join pg_catalog.pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = fk.confkey[1]
+                 where fk.contype = 'f'
+                   and pg_catalog.cardinality(fk.conkey) = 1
+                   and n.nspname = $1
+                   and c.relname = $2
+                 order by a.attnum, fk.conname",
+            )
+            .bind(schema)
+            .bind(table)
+            .try_map(|row: PgRow| {
+                Ok(ForeignKey {
+                    column: row.try_get("column_name")?,
+                    schema: row.try_get("target_schema")?,
+                    table: row.try_get("target_table")?,
+                    target: row.try_get("target_column")?,
+                })
+            })
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(DbError::from_sqlx)
+        })
+        .await
+    }
+
     /// Lists `table`'s visible columns and their definitions in declaration order.
     pub async fn table_structure(
         &self,

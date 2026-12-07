@@ -47,7 +47,7 @@ use gpui::{
 
 use super::edits::{self, Deletion, Edits, Entry};
 use super::model::{self, Cell};
-use crate::db::{RowSet, Sort, SortDirection, TableChanges};
+use crate::db::{Condition, ForeignKey, Operator, RowSet, Sort, SortDirection, TableChanges};
 use crate::export;
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
@@ -100,6 +100,29 @@ pub(super) struct SortColumn(pub String);
 /// A resize finished (a drag released, a key step, a fit): every width the
 /// person chose, by column name, for saving.
 pub struct ColumnsResized(pub HashMap<String, f32>);
+
+/// A foreign-key cell's → was clicked: open the row `value` refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowKey {
+    pub key: ForeignKey,
+    pub value: String,
+}
+
+impl FollowKey {
+    /// The referenced table.
+    pub fn table(&self) -> TableRef {
+        TableRef::new(&self.key.schema, &self.key.table)
+    }
+
+    /// The filter that shows the referenced row: `target = value`.
+    pub fn condition(&self) -> Condition {
+        Condition {
+            column: self.key.target.clone(),
+            operator: Operator::Equals,
+            value: self.value.clone(),
+        }
+    }
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -252,10 +275,13 @@ pub struct ResultGrid {
     editor: Option<CellEditor>,
     /// Shown in the footer until the selection moves: why Enter did nothing.
     notice: Option<SharedString>,
+    /// One-column foreign keys, by column name: their cells get a →.
+    links: HashMap<String, ForeignKey>,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
 impl EventEmitter<ColumnsResized> for ResultGrid {}
+impl EventEmitter<FollowKey> for ResultGrid {}
 
 impl ResultGrid {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -274,10 +300,21 @@ impl ResultGrid {
             edits: Err(edits::QUERY_RESULTS.into()),
             editor: None,
             notice: None,
+            links: HashMap::new(),
         }
     }
 
     /// Shows `set`, with the selection cleared and the list at the top.
+    /// The table's one-column foreign keys; their cells get a → that
+    /// opens the row they refer to.
+    pub fn set_foreign_keys(&mut self, keys: Vec<ForeignKey>, cx: &mut Context<Self>) {
+        self.links = keys
+            .into_iter()
+            .map(|key| (key.column.clone(), key))
+            .collect();
+        cx.notify();
+    }
+
     pub fn set_rows(&mut self, set: RowSet, cx: &mut Context<Self>) {
         self.grid = Some(Grid::new(set, self.table_header.is_some(), &self.resized));
         self.column_resize = None;
@@ -1279,6 +1316,20 @@ impl ResultGrid {
                             .into_any_element();
                     }
 
+                    // A saved value in a foreign-key column can be followed;
+                    // a pending one isn't in the database yet.
+                    let link = match (value, pending) {
+                        (Some(text), None) => grid
+                            .set
+                            .columns
+                            .get(column_index)
+                            .and_then(|column| self.links.get(&column.name))
+                            .map(|key| FollowKey {
+                                key: key.clone(),
+                                value: text.clone(),
+                            }),
+                        _ => None,
+                    };
                     let content = match value {
                         None if default => div()
                             .italic()
@@ -1364,7 +1415,42 @@ impl ResultGrid {
                                 }
                             }),
                         )
-                        .child(content)
+                        .child(content.flex_1().min_w(px(0.0)))
+                        .children(link.map(|follow| {
+                            div()
+                                .id(ElementId::Name(
+                                    format!("follow-{row_index}-{column_index}").into(),
+                                ))
+                                .debug_selector(move || {
+                                    format!("follow-{row_index}-{column_index}")
+                                })
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .rounded(px(3.0))
+                                .cursor_pointer()
+                                .text_color(if is_selected {
+                                    theme.accent_text
+                                } else {
+                                    theme.text_subtle
+                                })
+                                .hover(move |style| style.text_color(theme.accent))
+                                .tooltip(move |_, cx| {
+                                    crate::ui::components::Tooltip::view(
+                                        "Open the Referenced Row".into(),
+                                        None,
+                                        cx,
+                                    )
+                                })
+                                // The press is the arrow's, not the cell's: it
+                                // neither selects nor starts an edit.
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(follow.clone());
+                                }))
+                                .child("→")
+                        }))
                         .when(is_selected && viewer_open, |element| {
                             element.child(viewer.take().unwrap_or_else(|| div().into_any_element()))
                         })
@@ -1730,6 +1816,83 @@ mod tests {
             rows: vec![vec![Some("a".repeat(50)), Some("b".repeat(50))]; 1_000],
             truncated: true,
         }
+    }
+
+    fn customer_key() -> ForeignKey {
+        ForeignKey {
+            column: "customer_id".into(),
+            schema: "public".into(),
+            table: "customers".into(),
+            target: "id".into(),
+        }
+    }
+
+    #[test]
+    fn following_a_key_filters_its_table_to_the_value() {
+        let follow = FollowKey {
+            key: customer_key(),
+            value: "2".into(),
+        };
+        assert_eq!(follow.table(), TableRef::new("public", "customers"));
+        assert_eq!(
+            follow.condition(),
+            Condition {
+                column: "id".into(),
+                operator: Operator::Equals,
+                value: "2".into(),
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn key_cells_with_a_value_have_an_arrow_that_follows_it(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(600.0), px(300.0)));
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let subscription = cx.update(|window, cx| {
+            window.activate_window();
+            let set = RowSet {
+                columns: ["id", "customer_id"]
+                    .into_iter()
+                    .map(|name| Column {
+                        name: name.into(),
+                        type_name: "int4".into(),
+                        sql_type: "integer".into(),
+                        primary_key: name == "id",
+                    })
+                    .collect(),
+                rows: vec![
+                    vec![Some("10".into()), Some("2".into())],
+                    vec![Some("11".into()), None],
+                ],
+                truncated: false,
+            };
+            grid.update(cx, |grid, cx| {
+                grid.set_table_rows(set, None, cx);
+                grid.set_foreign_keys(vec![customer_key()], cx);
+            });
+            let followed = followed.clone();
+            cx.subscribe(&grid, move |_, event: &FollowKey, _| {
+                followed.borrow_mut().push(event.clone());
+            })
+        });
+        cx.run_until_parked();
+
+        // Only the key column's non-NULL cell has one.
+        assert!(cx.debug_bounds("follow-0-0").is_none());
+        assert!(cx.debug_bounds("follow-1-1").is_none(), "NULL refers to nothing");
+        let arrow = cx.debug_bounds("follow-0-1").unwrap();
+        cx.simulate_click(arrow.center(), gpui::Modifiers::default());
+        assert_eq!(
+            followed.borrow().as_slice(),
+            [FollowKey {
+                key: customer_key(),
+                value: "2".into(),
+            }]
+        );
+        // The press was the arrow's: the cell wasn't selected.
+        cx.update(|_, cx| assert!(grid.read(cx).selected.is_none()));
+        drop(subscription);
     }
 
     #[gpui::test]

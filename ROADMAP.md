@@ -281,6 +281,7 @@ checkbox above.
 - [x] Preview a table with a single click (S-021, 2026-12-06).
 - [x] Switch schema from the sidebar footer (S-022, 2026-12-06).
 - [x] Search each sidebar tab; history grouped by day (S-023, 2026-12-07).
+- [x] Follow a foreign key from a cell (S-024, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -384,6 +385,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Follow a foreign key (S-024). A table tab reads its
+  one-column foreign keys with its first page (`Connection::foreign_keys`);
+  their cells, when they hold a saved value, show a → that opens the
+  referenced table in a kept tab, on its Data pane, filtered to `target =
+  value`. The filter appears as a row in the bar (rows given before the
+  columns are known wait for them), and the filtered read starts before the
+  tab comes forward, so the whole table is never read first. Pending edits
+  there keep their rows, as for any filter. Keys over several columns aren't
+  followed. Tests: a live test that lists `orders.customer_id` →
+  `customers.id` (and skips a two-column key) and reads customer 2; a GPUI
+  test that only non-NULL key cells get an arrow and clicking it follows
+  without selecting; the filter bar waiting for columns. On macOS, order 3's
+  arrow opened customers showing Customer 4 with `id = 4` applied.
 
 - **2026-12-07** — Sidebar search and history by day (S-023). Each sidebar tab
   has its own search field under the tabs. Items lists only matching tables,

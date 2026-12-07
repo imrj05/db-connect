@@ -23,7 +23,7 @@ use super::connections::{environment_color, Target};
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
-use super::grid::{ColumnsResized, CommitHeld, ResultGrid, TableView};
+use super::grid::{ColumnsResized, CommitHeld, FollowKey, ResultGrid, TableView};
 use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
@@ -254,7 +254,7 @@ struct TableTab {
     /// The panel below the pane in front, when one is open.
     panel: Option<TablePanel>,
     pane: TablePane,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
     /// Asks before a Structure edit runs.
     _structure_subscription: Option<Subscription>,
     /// Asks before an index is added or dropped.
@@ -611,6 +611,25 @@ impl Workspace {
         self.tabs_changed(cx);
     }
 
+    /// Opens the table a foreign key refers to, in a tab of its own, showing
+    /// only the referenced row (`id = 2`), with that filter in its bar.
+    fn follow_key(&mut self, follow: FollowKey, cx: &mut Context<Self>) {
+        let table = follow.table();
+        self.history.visit(table.clone());
+        self.add_table(table.clone(), cx);
+        if let Some(tab) = self.tables.get_mut(&table) {
+            tab.pane = TablePane::Data;
+            // Read filtered before the tab comes forward, so the whole table
+            // is never read first.
+            tab.grid
+                .clone()
+                .update(cx, |grid, cx| grid.show_where(vec![follow.condition()], cx));
+        }
+        self.tabs.open(Tab::Table(table.clone()));
+        self.tabs.keep(&Tab::Table(table));
+        self.tabs_changed(cx);
+    }
+
     /// Makes sure `table` has a view. Its rows are read when its tab first
     /// comes to the front (`tabs_changed`).
     fn add_table(&mut self, table: TableRef, cx: &mut Context<Self>) {
@@ -675,6 +694,10 @@ impl Workspace {
                         .collect(),
                 );
             });
+            // A foreign-key cell's → opens the row it refers to.
+            let following = cx.subscribe(&results, |workspace, _, follow: &FollowKey, cx| {
+                workspace.follow_key(follow.clone(), cx)
+            });
             entry.insert(TableTab {
                 grid,
                 structure: None,
@@ -682,7 +705,7 @@ impl Workspace {
                 ddl: None,
                 panel: None,
                 pane: TablePane::Data,
-                _subscriptions: [observing, saving, committing],
+                _subscriptions: [observing, saving, committing, following],
                 _structure_subscription: None,
                 _index_subscription: None,
             });

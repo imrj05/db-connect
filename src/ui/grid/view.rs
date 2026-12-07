@@ -191,6 +191,8 @@ pub struct TableView {
     saving: Option<Task<()>>,
     /// Why the last commit wrote nothing.
     commit_error: Option<String>,
+    /// Reads the table's foreign keys, once, with the first page.
+    keys_load: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -238,6 +240,7 @@ impl TableView {
             database,
             saving: None,
             commit_error: None,
+            keys_load: None,
             _subscriptions,
         }
     }
@@ -477,6 +480,41 @@ impl TableView {
         );
     }
 
+    /// Reads which columns are one-column foreign keys, the first time rows
+    /// are read; without them (an error, a view) cells simply have no →.
+    fn load_keys(&mut self, cx: &mut Context<Self>) {
+        if self.keys_load.is_some() {
+            return;
+        }
+        let connection = self.connection.clone();
+        let table = self.table.clone();
+        let results = self.results.downgrade();
+        self.keys_load = Some(cx.spawn(async move |_, cx| {
+            let keys =
+                db::run(async move { connection.foreign_keys(&table.schema, &table.name).await })
+                    .await;
+            if let Ok(keys) = keys {
+                let _ = results.update(cx, |grid, cx| grid.set_foreign_keys(keys, cx));
+            }
+        }));
+    }
+
+    /// Shows only the rows matching `conditions`, with them in the filter
+    /// bar, such as a followed foreign key's `id = 2`. Pending edits keep the
+    /// rows on screen, as for any new filter.
+    pub fn show_where(&mut self, conditions: Vec<Condition>, cx: &mut Context<Self>) {
+        let request = if matches!(self.state, State::Waiting) {
+            PageRequest::default()
+        } else if self.allow_new_rows(cx) {
+            self.current_request()
+        } else {
+            return;
+        };
+        self.filters
+            .update(cx, |bar, cx| bar.show(conditions.clone(), cx));
+        self.load(request.with_filters(conditions), cx);
+    }
+
     /// Reads the rows the first time the tab is shown.
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, State::Waiting) {
@@ -514,6 +552,7 @@ impl TableView {
     fn load(&mut self, request: PageRequest, cx: &mut Context<Self>) {
         self.load_handle = None;
         self.load_task = None;
+        self.load_keys(cx);
 
         let applying = self
             .page

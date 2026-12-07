@@ -212,7 +212,7 @@ Screens: 17-orders-grid.jpg
 Acceptance:
 - [live] Following `orders.customer_id` opens `customers` filtered to that id.
 - [snap] Foreign-key cells show a →.
-Status: todo
+Status: done
 
 ### S-025 Jump to anything
 As the user, I press ⌘P (Open Anything) and type to jump to a table, a

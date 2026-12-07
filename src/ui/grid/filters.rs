@@ -49,6 +49,8 @@ pub struct FilterBar {
     applying: bool,
     /// The open dropdown: which row and which picker.
     picker: Option<(usize, Picker)>,
+    /// Rows to show once the columns are known, from [`Self::show`].
+    waiting: Option<Vec<Condition>>,
 }
 
 impl EventEmitter<ApplyFilters> for FilterBar {}
@@ -61,6 +63,7 @@ impl FilterBar {
             applied: Vec::new(),
             applying: false,
             picker: None,
+            waiting: None,
         }
     }
 
@@ -70,8 +73,42 @@ impl FilterBar {
                 row.column = row.column.min(columns.len().saturating_sub(1));
             }
             self.columns = columns;
+            if let Some(conditions) = self.waiting.take() {
+                self.show(conditions, cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Replaces the rows with `conditions`, as if typed, such as a followed
+    /// foreign key's `id = 2`. Before the columns are read, the rows wait for
+    /// them. A condition on a column the table lacks is left out.
+    pub fn show(&mut self, conditions: Vec<Condition>, cx: &mut Context<Self>) {
+        if self.columns.is_empty() {
+            self.waiting = Some(conditions);
+            return;
+        }
+        self.rows = conditions
+            .iter()
+            .filter_map(|condition| {
+                let column = self
+                    .columns
+                    .iter()
+                    .position(|column| column.name == condition.column)?;
+                let text = condition.value.clone();
+                let value = cx.new(|cx| TextField::new("Value", cx).with_text(text));
+                let _submit = cx.subscribe(&value, |bar, _, _: &Submitted, cx| bar.apply(cx));
+                Some(FilterRow {
+                    enabled: true,
+                    column,
+                    operator: condition.operator,
+                    value,
+                    _submit,
+                })
+            })
+            .collect();
+        self.picker = None;
+        cx.notify();
     }
 
     pub fn set_applied(&mut self, applied: Vec<Condition>, cx: &mut Context<Self>) {
@@ -437,6 +474,36 @@ impl Render for FilterBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn shown_filters_wait_for_the_columns_then_fill_the_rows(cx: &mut gpui::TestAppContext) {
+        let bar = cx.new(|_| FilterBar::new());
+        let by_id = Condition {
+            column: "id".into(),
+            operator: Operator::Equals,
+            value: "2".into(),
+        };
+        let missing = Condition {
+            column: "gone".into(),
+            ..by_id.clone()
+        };
+        bar.update(cx, |bar, cx| bar.show(vec![by_id.clone(), missing], cx));
+        bar.read_with(cx, |bar, _| assert!(bar.rows.is_empty()));
+
+        let column = |name: &str| Column {
+            name: name.into(),
+            type_name: "int4".into(),
+            sql_type: "integer".into(),
+            primary_key: false,
+        };
+        bar.update(cx, |bar, cx| {
+            bar.set_columns(vec![column("name"), column("id")], cx)
+        });
+        bar.read_with(cx, |bar, cx| {
+            assert_eq!(bar.conditions(cx), [by_id], "the missing column is left out");
+            assert_eq!(bar.rows[0].column, 1);
+        });
+    }
 
     #[test]
     fn text_columns_default_to_contains() {

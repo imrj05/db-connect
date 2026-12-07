@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use db_connect_gpui::db::{
     cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
-    DbError, Operator, QueryError, RowInsert, RowUpdate, Sort, SortDirection, TableChanges,
+    DbError, ForeignKey, Operator, QueryError, RowInsert, RowUpdate, Sort, SortDirection, TableChanges,
     TableKind, TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
@@ -2350,4 +2350,64 @@ async fn lists_materialized_views_and_functions_for_the_tree() {
         .execute(&format!("drop schema {schema} cascade"))
         .await
         .expect("drop schema");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn follows_orders_customer_id_to_that_customer() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_keys";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.customers (id int primary key, name text)"),
+        format!("create table {schema}.regions (code text, part int, primary key (code, part))"),
+        format!(
+            "create table {schema}.orders (id int primary key, \
+             customer_id int references {schema}.customers(id), \
+             region text, part int, \
+             foreign key (region, part) references {schema}.regions(code, part))"
+        ),
+        format!("insert into {schema}.customers values (1, 'Ada'), (2, 'Grace'), (3, 'Linus')"),
+        format!("insert into {schema}.orders values (10, 2, null, null)"),
+    ] {
+        connection
+            .execute(&statement)
+            .await
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+
+    // The two-column key to regions isn't one a cell can follow.
+    let keys = connection.foreign_keys(schema, "orders").await.expect("keys");
+    assert_eq!(
+        keys,
+        [ForeignKey {
+            column: "customer_id".into(),
+            schema: schema.into(),
+            table: "customers".into(),
+            target: "id".into(),
+        }]
+    );
+    assert!(connection.foreign_keys(schema, "customers").await.expect("none").is_empty());
+
+    // Following order 10's customer_id (2) reads customers where id = 2.
+    let (_handle, cancellation) = cancellable_read();
+    let followed = Condition {
+        column: keys[0].target.clone(),
+        operator: Operator::Equals,
+        value: "2".into(),
+    };
+    let page = connection
+        .table_page(schema, &keys[0].table, &[followed], None, 0, 10, cancellation)
+        .await
+        .expect("customer 2");
+    assert_eq!(
+        page.rows.rows,
+        [vec![Some("2".to_string()), Some("Grace".to_string())]]
+    );
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .expect("clean up");
 }

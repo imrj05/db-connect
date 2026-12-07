@@ -129,6 +129,10 @@ matches a saved query's name or SQL; on History, the SQL. Every word typed
 must match, ignoring case. History is grouped by day (Today, Yesterday, then
 the date), and each run shows the local time it ran and its SQL in colour.
 
+A cell in a one-column foreign key shows a →. Click it to open the table it
+refers to, in a tab of its own, filtered to that row (`id = 4`); the filter
+shows in the bar, where it can be changed or removed.
+
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary
 key that covers all their rows have **Prev** and **Next** controls for 1,000-row
