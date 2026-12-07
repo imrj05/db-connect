@@ -296,6 +296,12 @@ what it waits on, and its SQL. Select one and press **Kill…**: after you
 confirm, `pg_terminate_backend` rolls back its transaction and disconnects
 it. **Refresh** (⌘R) reads the list again.
 
+If the server restarts or drops the connection, **Reconnect** in ⌘P gets the
+window working again without closing any tab: it checks the server answers,
+then reads the tree, completion and the tab in front again. The toolbar says
+how it went. ⌘R (**Reload**) reads the table tab in front again, keeping its
+filters and sort; it waits while edits are pending.
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

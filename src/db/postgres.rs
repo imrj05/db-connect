@@ -231,6 +231,17 @@ impl Connection {
         Ok(result.rows_affected())
     }
 
+    /// Checks the server answers again after it dropped this connection. The
+    /// pool tests each idle connection before handing it out, so dead ones
+    /// are replaced and the next read works without closing anything.
+    pub async fn reconnect(&self) -> Result<(), DbError> {
+        sqlx::query("select 1")
+            .execute(&self.pool)
+            .await
+            .map_err(DbError::from_sqlx)?;
+        Ok(())
+    }
+
     pub(super) fn pool(&self) -> &PgPool {
         &self.pool
     }

@@ -345,7 +345,7 @@ reload the current tab with ⌘R.
 Screens: 08-workspace-empty.jpg
 Acceptance:
 - [live] After the server restarts, Reconnect gets the workspace working again without closing tabs.
-Status: todo
+Status: done
 
 ## M6 Connections
 

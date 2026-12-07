@@ -2699,3 +2699,39 @@ async fn creates_a_database_that_then_opens() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn reconnects_after_the_server_drops_the_connection() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let dropped = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap();
+    let admin = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap();
+
+    // Name this connection's session, so only it is ended and the tests
+    // running alongside keep theirs.
+    dropped
+        .execute("set application_name = 'db_connect_reconnect'")
+        .await
+        .unwrap();
+    let ended = admin
+        .execute(
+            "select pg_terminate_backend(pid) from pg_stat_activity \
+             where application_name = 'db_connect_reconnect'",
+        )
+        .await
+        .unwrap();
+    assert!(ended >= 1, "the marked session should have been ended");
+
+    dropped.reconnect().await.unwrap();
+    let read = dropped
+        .run_statements(&["select 41 + 1 as answer".to_string()], 1)
+        .await
+        .unwrap();
+    let rows = read.result.unwrap().rows;
+    assert_eq!(rows[0][0].as_deref(), Some("42"));
+    assert!(!dropped.is_closed());
+}

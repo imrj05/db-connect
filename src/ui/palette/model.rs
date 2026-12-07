@@ -46,6 +46,10 @@ pub enum Action {
     JumpToColumn,
     /// The server's sessions, to see or kill.
     ProcessList,
+    /// ⌘R: reads the tab in front again.
+    Reload,
+    /// Checks the server answers, then reads the tree and the tab again.
+    Reconnect,
     Disconnect,
 }
 
@@ -80,6 +84,8 @@ impl Action {
             Self::OpenConnection => "Open Connection…",
             Self::JumpToColumn => "Jump to Column…",
             Self::ProcessList => "Show Process List",
+            Self::Reload => "Reload",
+            Self::Reconnect => "Reconnect",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -109,12 +115,14 @@ impl Action {
             Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
             Self::OpenConnection => pick(mac, "⇧⌘K", "Ctrl+Shift+K"),
             Self::JumpToColumn => pick(mac, "⌘L", "Ctrl+L"),
+            Self::Reload => pick(mac, "⌘R", "Ctrl+R"),
             Self::ShowItems
             | Self::ShowQueries
             | Self::ShowHistory
             | Self::UnlockWrites
             | Self::LockWrites
             | Self::ProcessList
+            | Self::Reconnect
             | Self::Disconnect => "",
         }
     }

@@ -296,6 +296,7 @@ checkbox above.
 - [x] Search within query results (S-037, 2026-12-07).
 - [x] Process List: see and kill server sessions (S-040, 2026-12-07).
 - [x] Create a database from ⌘K's New… (S-041, 2026-12-07).
+- [x] Reconnect after the server drops the connection; ⌘R reloads the table tab (S-042, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -402,6 +403,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Reconnect and Reload (S-042). **Reconnect** in ⌘P runs
+  `Connection::reconnect`, a `select 1`: the pool tests each idle connection
+  before lending it, so sessions the server dropped are replaced and the same
+  `Connection` (and every tab holding it) works again. The toolbar says
+  "Reconnecting…", then "Reconnected" for three seconds, or the error with a
+  **Reconnect** button. On success the explorer re-reads its tree (keeping
+  what is expanded), completion's catalog is read again, and the tab in front
+  reloads. **Reload** (⌘R, offered when a table tab is in front) reads the
+  page on screen again with its filters and sort, or the read that failed;
+  pending edits keep it from replacing their rows. A live test names its
+  session with `application_name`, ends it from a second connection, and
+  checks that `reconnect` and a read then work. Checked in the dev app: after
+  restarting the scratch server, Reconnect kept both tabs, and Reload read the
+  orders page again.
 - **2026-12-07** — Create a database from ⌘K (S-041). The palette can offer
   **New…** beside **Open** (`with_new_item`); pressing it turns the field into
   "Name of the new database" with a hint, and Enter (or **Create**) emits

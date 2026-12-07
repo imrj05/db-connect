@@ -66,7 +66,8 @@ actions!(
         OpenConnection,
         OpenExport,
         OpenDatabase,
-        JumpToColumn
+        JumpToColumn,
+        Reload
     ]
 );
 
@@ -183,6 +184,13 @@ fn fit_panels(window_width: f32, sidebar: Option<f32>, inspector: Option<f32>) -
     (sidebar, inspector)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Reconnecting,
+    Reconnected,
+    Failed(String),
+}
+
 struct PanelResize {
     panel: SidePanel,
     start_x: Pixels,
@@ -208,6 +216,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-k", OpenDatabase, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
         KeyBinding::new("secondary-l", JumpToColumn, Some(CONTEXT)),
+        KeyBinding::new("secondary-r", Reload, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
@@ -391,6 +400,9 @@ pub struct Workspace {
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
     processes: Option<(Entity<ProcessList>, [Subscription; 2])>,
+    /// A reconnect under way, done, or failed.
+    link: Option<Link>,
+    link_task: Option<Task<()>>,
     /// The confirmation modal while it asks, what it asks about, and where
     /// focus goes back to.
     confirmation: Option<Asking>,
@@ -582,6 +594,8 @@ impl Workspace {
             palette_return: None,
             export: None,
             processes: None,
+            link: None,
+            link_task: None,
             confirmation: None,
             window: handle,
             query_history,
@@ -1681,6 +1695,10 @@ impl Workspace {
         }
         actions.extend([Action::OpenDatabase, Action::OpenConnection]);
         actions.push(Action::ProcessList);
+        if matches!(self.tabs.active(), Some(Tab::Table(_))) {
+            actions.push(Action::Reload);
+        }
+        actions.push(Action::Reconnect);
         actions.push(Action::Disconnect);
         actions
     }
@@ -1769,6 +1787,88 @@ impl Workspace {
     }
 
     /// The Process List sheet: the server's sessions, to see or kill.
+    /// ⌘R: reads the table tab in front again, whichever pane shows.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(pane) = self.active_table().map(|tab| tab.pane) else {
+            return;
+        };
+        if pane == TablePane::Data {
+            if let Some(grid) = self.active_grid().cloned() {
+                grid.update(cx, |grid, cx| grid.reload(cx));
+            }
+        }
+        self.reload_pane(pane, cx);
+    }
+
+    /// Connection > Reconnect: checks the server answers, then reads the
+    /// tree, completion's catalog and the tab in front again. Tabs stay open.
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        self.link = Some(Link::Reconnecting);
+        self.link_task = Some(cx.spawn(async move |this, cx| {
+            let result = db::run(async move { connection.reconnect().await }).await;
+            let ok = result.is_ok();
+            let _ = this.update(cx, |workspace, cx| {
+                match result {
+                    Ok(()) => {
+                        workspace.link = Some(Link::Reconnected);
+                        workspace
+                            .explorer
+                            .update(cx, |explorer, cx| explorer.refresh(cx));
+                        workspace.load_catalog(cx);
+                        workspace.reload(cx);
+                    }
+                    Err(error) => workspace.link = Some(Link::Failed(error.to_string())),
+                }
+                cx.notify();
+            });
+            if ok {
+                // "Reconnected" says so for a moment, then goes.
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |workspace, cx| {
+                    if workspace.link == Some(Link::Reconnected) {
+                        workspace.link = None;
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+        cx.notify();
+    }
+
+    /// What the toolbar says about a reconnect, while there is something to say.
+    fn link_status(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let link = self.link.as_ref()?;
+        let (text, color): (SharedString, _) = match link {
+            Link::Reconnecting => ("Reconnecting…".into(), theme.text_muted),
+            Link::Reconnected => ("Reconnected".into(), theme.text_muted),
+            Link::Failed(error) => (format!("Couldn't reconnect: {error}").into(), theme.danger),
+        };
+        let failed = matches!(link, Link::Failed(_));
+        Some(
+            div()
+                .debug_selector(|| "link-status".to_owned())
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w(px(360.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(color)
+                        .child(text),
+                )
+                .when(failed, |status| {
+                    status.child(
+                        Button::new("reconnect-retry", "Reconnect")
+                            .on_click(cx.listener(|workspace, _, _, cx| workspace.reconnect(cx))),
+                    )
+                }),
+        )
+    }
+
     fn open_process_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.processes.is_some() {
             return;
@@ -2032,6 +2132,8 @@ impl Workspace {
             Action::OpenConnection => self.toggle_connection_picker(window, cx),
             Action::JumpToColumn => self.toggle_column_picker(window, cx),
             Action::ProcessList => self.open_process_list(window, cx),
+            Action::Reload => self.reload(cx),
+            Action::Reconnect => self.reconnect(cx),
             Action::Disconnect => self.disconnect(window, cx),
         }
     }
@@ -2209,6 +2311,7 @@ impl Workspace {
                     .min_w(px(0.0))
                     .child(self.environment_bar(theme, cx)),
             )
+            .children(self.link_status(theme, cx))
             .when(
                 self.target.environment == Environment::Production,
                 |toolbar| {
@@ -3585,6 +3688,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ShowFilters, window, cx| {
                 workspace.show_filters(window, cx)
             }))
+            .on_action(cx.listener(|workspace, _: &Reload, _, cx| workspace.reload(cx)))
             .on_action(cx.listener(|workspace, _: &OpenPalette, window, cx| {
                 workspace.toggle_palette(window, cx)
             }))
@@ -3702,6 +3806,75 @@ mod window_tests {
         secrets::MemorySecrets,
         ui::ConnectionForm,
     };
+
+    #[gpui::test]
+    fn reload_is_offered_for_a_table_and_keeps_pending_edits(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::ui::bind_grid_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let stores = WorkspaceStores {
+                state: Rc::new(RefCell::new(WorkspaceState::open(dir.path()))),
+                drafts: Rc::new(RefCell::new(Drafts::open(dir.path()))),
+                saved: cx.new(|_| SavedQueries::open(dir.path())),
+                log: cx.new(|_| QueryLog::open(dir.path())),
+            };
+            let target = Target {
+                host: "localhost".into(),
+                port: 5432,
+                database: "test".into(),
+                user: "test".into(),
+                tls_mode: TlsMode::Disable,
+                environment: Environment::Local,
+                name: None,
+            };
+            Workspace::new(stores, Connection::unconnected(), target, window, cx)
+        });
+        let offered = |view: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).available_actions(cx))
+        };
+        // Reconnect is always there; Reload needs a table in front.
+        let actions = offered(&view, cx);
+        assert!(actions.contains(&Action::Reconnect));
+        assert!(!actions.contains(&Action::Reload));
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| view.preview(TableRef::new("public", "orders"), cx))
+        });
+        assert!(offered(&view, cx).contains(&Action::Reload));
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let grid = view.active_grid().unwrap().clone();
+                grid.update(cx, |grid, cx| {
+                    grid.show_test_page(
+                        db::RowSet {
+                            columns: vec![db::Column {
+                                name: "id".into(),
+                                type_name: "integer".into(),
+                                sql_type: "integer".into(),
+                                primary_key: true,
+                            }],
+                            rows: vec![vec![Some("1".into())]],
+                            truncated: false,
+                        },
+                        cx,
+                    );
+                    grid.results()
+                        .update(cx, |results, cx| results.set_text_at(&[0], 0, "2", cx));
+                });
+            })
+        });
+        cx.run_until_parked();
+        // ⌘R with an edit pending leaves the page and the edit as they are.
+        cx.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let grid = view.read(cx).active_grid().unwrap().clone();
+            let grid = grid.read(cx);
+            assert_eq!(grid.pending_count(cx), 1);
+            assert!(!grid.is_loading());
+        });
+    }
 
     #[gpui::test]
     fn single_clicks_share_a_preview_tab_until_an_edit_keeps_it(cx: &mut gpui::TestAppContext) {

@@ -70,8 +70,27 @@ impl EventEmitter<OpenTable> for Explorer {}
 
 impl Explorer {
     pub fn new(connection: Connection, cx: &mut Context<Self>) -> Self {
-        let pool = connection.clone();
-        let schemas_load = cx.spawn(async move |this, cx| {
+        let mut explorer = Self {
+            connection,
+            schemas: Load::Loading,
+            _schemas_load: Task::ready(()),
+            expanded: HashSet::new(),
+            tables: HashMap::new(),
+            functions: HashMap::new(),
+            functions_open: HashSet::new(),
+            columns_open: HashSet::new(),
+            columns: HashMap::new(),
+            selected: None,
+            only: None,
+            query: String::new(),
+        };
+        explorer.load_schemas(cx);
+        explorer
+    }
+
+    fn load_schemas(&mut self, cx: &mut Context<Self>) {
+        let pool = self.connection.clone();
+        self._schemas_load = cx.spawn(async move |this, cx| {
             let result = db::run(async move { pool.schemas().await }).await;
 
             let _ = this.update(cx, |explorer, cx| {
@@ -84,21 +103,29 @@ impl Explorer {
                 cx.notify();
             });
         });
+    }
 
-        Self {
-            connection,
-            schemas: Load::Loading,
-            _schemas_load: schemas_load,
-            expanded: HashSet::new(),
-            tables: HashMap::new(),
-            functions: HashMap::new(),
-            functions_open: HashSet::new(),
-            columns_open: HashSet::new(),
-            columns: HashMap::new(),
-            selected: None,
-            only: None,
-            query: String::new(),
+    /// Reads the tree again, keeping what is open: after a reconnect, or a
+    /// change made elsewhere.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.schemas = Load::Loading;
+        self.tables.clear();
+        self.functions.clear();
+        self.columns.clear();
+        self.load_schemas(cx);
+        let open: Vec<String> = self
+            .expanded
+            .iter()
+            .cloned()
+            .chain(self.only.clone())
+            .collect();
+        for schema in open {
+            self.load_schema(&schema, cx);
         }
+        for table in self.columns_open.clone() {
+            self.load_columns(table, cx);
+        }
+        cx.notify();
     }
 
     /// The schemas read, once they are.
@@ -236,27 +263,30 @@ impl Explorer {
             self.columns.get(&table),
             Some(Load::Ready(_) | Load::Loading)
         ) {
-            self.columns.insert(table.clone(), Load::Loading);
-            let connection = self.connection.clone();
-            cx.spawn(async move |this, cx| {
-                let read = table.clone();
-                let result =
-                    db::run(async move { connection.columns(&read.schema, &read.name).await })
-                        .await;
-                let _ = this.update(cx, move |explorer, cx| {
-                    explorer.columns.insert(
-                        table,
-                        match result {
-                            Ok(columns) => Load::Ready(columns),
-                            Err(error) => Load::Failed(error.to_string()),
-                        },
-                    );
-                    cx.notify();
-                });
-            })
-            .detach();
+            self.load_columns(table, cx);
         }
         cx.notify();
+    }
+
+    fn load_columns(&mut self, table: TableRef, cx: &mut Context<Self>) {
+        self.columns.insert(table.clone(), Load::Loading);
+        let connection = self.connection.clone();
+        cx.spawn(async move |this, cx| {
+            let read = table.clone();
+            let result =
+                db::run(async move { connection.columns(&read.schema, &read.name).await }).await;
+            let _ = this.update(cx, move |explorer, cx| {
+                explorer.columns.insert(
+                    table,
+                    match result {
+                        Ok(columns) => Load::Ready(columns),
+                        Err(error) => Load::Failed(error.to_string()),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_functions(&mut self, schema: &str, cx: &mut Context<Self>) {

@@ -712,6 +712,24 @@ impl TableView {
         }
     }
 
+    /// ⌘R: reads the page on screen again, with its filters and sort, or the
+    /// read that failed. Pending edits keep it from replacing their rows.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if !self.allow_new_rows(cx) {
+            return;
+        }
+        let request = match &self.state {
+            State::Failed(failure) => failure.request.clone(),
+            State::Loading(request) => (**request).clone(),
+            _ => self
+                .page
+                .as_ref()
+                .map(|page| page.request.clone())
+                .unwrap_or_default(),
+        };
+        self.load(request, cx);
+    }
+
     /// The table and, for the page on screen, its filters and sort: what
     /// "Current view" exports.
     pub fn view(&self) -> (TableRef, Vec<Condition>, Option<Sort>) {
