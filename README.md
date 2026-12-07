@@ -274,7 +274,10 @@ choice applies to every query tab and is kept between launches.
 
 A result of more than 300 rows shows a page at a time: the footer says which
 rows are on screen ("Rows 301–600 of 1,500") and has **Prev** and **Next**.
-Exporting a query's results takes every row read, not just the page.
+Exporting a query's results takes every row read, not just the page. The
+footer's search button (the magnifying glass) finds text in every row read,
+ignoring case: matching cells are tinted, "2 of 3" counts them, and Enter or
+› selects the next one, turning to its page (‹ goes back). Escape closes it.
 
 ⌘I (Ctrl+I), or **Beautify SQL** in ⌘P, lays out the selection, or the whole
 editor, one clause per line: a SELECT list one item per line, `AND` and `OR`

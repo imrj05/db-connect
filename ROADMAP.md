@@ -293,6 +293,7 @@ checkbox above.
 - [x] Beautify SQL with ⌘I (S-034, 2026-12-07).
 - [x] Filter rows with ⌘I / ⌘B / ⌘↵ and raw SQL conditions (S-035, 2026-12-07).
 - [x] Chart a query result as lines or bars (S-036, 2026-12-07).
+- [x] Search within query results (S-037, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -398,6 +399,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Search within results (S-037). A search button in the query
+  footer opens a field; each keystroke finds the text in every row read
+  (`grid::find_cells`, case-insensitive, row by row, NULL never matching).
+  The grid tints matching cells on its page; "n of m" counts them; Enter or ›
+  steps to the next (‹ the previous), wrapping, and turns to the page that
+  holds it before selecting and revealing the cell. Escape or the button
+  closes it and clears the tint. Tests: matching, and a GPUI test that steps
+  through three matches on two pages and wraps. On macOS, "150" in a
+  1,500-row series found 3 and the second Enter showed 1150 on rows 901–1,200.
 
 - **2026-12-07** — Chart a result (S-036). The results switch is now Data /
   Message / Chart. Chart shows chips for the x column (it starts on the first

@@ -8,6 +8,14 @@ mod result;
 mod view;
 
 pub use model::thousands;
+
+/// Cells containing `query`, ignoring case, as (row, column) in reading order.
+pub fn find_cells(rows: &[Vec<Option<String>>], query: &str) -> Vec<(usize, usize)> {
+    model::find_matches(rows, query)
+        .into_iter()
+        .map(|cell| (cell.row, cell.column))
+        .collect()
+}
 pub use result::{ColumnsResized, Field, FollowKey, ResultGrid, RowDetails};
 pub use view::{ColumnsHidden, CommitHeld, TableView};
 

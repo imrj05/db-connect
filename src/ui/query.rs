@@ -20,7 +20,9 @@ use gpui::{
 
 use std::rc::Rc;
 
-use super::components::{Button, Cancelled, CodeEditor, Join, Submitted, TextField};
+use super::components::{
+    Button, Cancelled, CodeEditor, IconButton, Join, Submitted, TextField,
+};
 use super::confirm::Request;
 use super::grid::ResultGrid;
 use crate::db::{self, Access, Connection};
@@ -288,6 +290,19 @@ enum Naming {
     Rename(u64),
 }
 
+/// The footer's search: the field, and where its text was found among every
+/// row read.
+struct ResultSearch {
+    field: Entity<TextField>,
+    /// The text the matches were found for.
+    query: String,
+    /// (row, column) across all pages, in reading order.
+    matches: Vec<(usize, usize)>,
+    /// Which match is selected.
+    at: Option<usize>,
+    _subscriptions: [Subscription; 3],
+}
+
 struct NameField {
     field: Entity<TextField>,
     naming: Naming,
@@ -417,6 +432,7 @@ pub struct QueryView {
     chart_x: usize,
     chart_ys: Vec<usize>,
     chart_kind: ChartKind,
+    search: Option<ResultSearch>,
     pane: ResultsPane,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -470,6 +486,7 @@ impl QueryView {
             chart_x: 0,
             chart_ys: Vec::new(),
             chart_kind: ChartKind::default(),
+            search: None,
             pane: ResultsPane::Data,
             _run: None,
             _subscriptions,
@@ -581,6 +598,140 @@ impl QueryView {
         self.result = result;
         self.result_page = 0;
         self.show_page(cx);
+        if let Some(search) = &mut self.search {
+            search.query.clear();
+            search.matches.clear();
+        }
+        self.find(cx);
+    }
+
+    /// The footer's search button: opens the field, focused, or closes it.
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            self.results
+                .update(cx, |grid, cx| grid.set_highlight(None, cx));
+            cx.notify();
+            return;
+        }
+        let field = cx.new(|cx| TextField::new("Search results", cx));
+        window.focus(&field.focus_handle(cx));
+        let _subscriptions = [
+            // Each keystroke finds again.
+            cx.observe(&field, |view, _, cx| view.find(cx)),
+            cx.subscribe(&field, |view, _, _: &Submitted, cx| view.step_match(true, cx)),
+            cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
+                view.toggle_search(window, cx)
+            }),
+        ];
+        self.search = Some(ResultSearch {
+            field,
+            query: String::new(),
+            matches: Vec::new(),
+            at: None,
+            _subscriptions,
+        });
+        cx.notify();
+    }
+
+    /// Finds the field's text in every row read, when it changed.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let query = search.field.read(cx).text().to_string();
+        if query == search.query && !search.matches.is_empty() {
+            return;
+        }
+        search.matches = self
+            .result
+            .as_ref()
+            .map(|set| super::grid::find_cells(&set.rows, &query))
+            .unwrap_or_default();
+        search.at = None;
+        search.query = query.clone();
+        self.results
+            .update(cx, |grid, cx| grid.set_highlight(Some(query), cx));
+        cx.notify();
+    }
+
+    /// Next (Enter) or previous match: turns to its page and selects it.
+    pub fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let count = search.matches.len();
+        if count == 0 {
+            return;
+        }
+        let at = match (search.at, forward) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(at), true) => (at + 1) % count,
+            (Some(at), false) => (at + count - 1) % count,
+        };
+        search.at = Some(at);
+        let (row, column) = search.matches[at];
+        let page = row / result_pages::PAGE;
+        if page != self.result_page {
+            self.result_page = page;
+            self.show_page(cx);
+        }
+        let row = row - page * result_pages::PAGE;
+        self.results
+            .update(cx, |grid, cx| grid.select_and_reveal(row, column, cx));
+        cx.notify();
+    }
+
+    /// "3 of 12", or why there is nothing to step through.
+    fn match_label(&self) -> Option<String> {
+        let search = self.search.as_ref()?;
+        Some(match (search.matches.len(), search.at) {
+            _ if search.query.trim().is_empty() => String::new(),
+            (0, _) => "No matches".to_string(),
+            (count, None) => format!("{count} matches"),
+            (count, Some(at)) => format!("{} of {count}", at + 1),
+        })
+    }
+
+    /// The footer's search: a button, and while open the field, the count
+    /// and previous / next.
+    pub fn search_controls(view: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
+        let query = view.read(cx);
+        if query.result.is_none() || query.pane != ResultsPane::Data {
+            return None;
+        }
+        let theme = Theme::default();
+        let toggle = {
+            let view = view.downgrade();
+            IconButton::new("results-search", IconKind::MagnifyingGlass, "Search results")
+                .active(query.search.is_some())
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |query, cx| query.toggle_search(window, cx));
+                })
+        };
+        let step = |id: &'static str, icon, label: &'static str, forward: bool| {
+            let view = view.downgrade();
+            IconButton::new(id, icon, label).on_click(move |_, _, cx| {
+                let _ = view.update(cx, |query, cx| query.step_match(forward, cx));
+            })
+        };
+        let open = query.search.as_ref().map(|search| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().w(px(180.0)).child(search.field.clone()))
+                .child(
+                    div()
+                        .min_w(px(72.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(query.match_label().unwrap_or_default()),
+                )
+                .child(step("results-search-prev", IconKind::ChevronLeft, "Previous match", false))
+                .child(step("results-search-next", IconKind::ChevronRight, "Next match", true))
+        });
+        Some(div().flex().items_center().gap_1().children(open).child(toggle))
     }
 
     /// Hands the grid the rows of the current page.
@@ -1881,6 +2032,80 @@ mod tests {
         let bar = cx.debug_bounds("chart-kind Bar").expect("the Bar choice");
         cx.simulate_click(bar.center(), gpui::Modifiers::none());
         cx.update(|_, cx| assert_eq!(view.read(cx).chart_kind, ChartKind::Bar));
+    }
+
+    #[gpui::test]
+    fn search_highlights_and_steps_through_every_page(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let column = |name: &str| db::Column {
+            name: name.into(),
+            type_name: "text".into(),
+            sql_type: "text".into(),
+            primary_key: false,
+        };
+        // "Ada" in rows 5 and 650 (page 3), "ada" in a second column of row 5.
+        let rows = (0..700)
+            .map(|row| {
+                let name = match row {
+                    5 | 650 => "Ada".to_string(),
+                    _ => format!("person {row}"),
+                };
+                let note = if row == 5 { "Grenada" } else { "-" };
+                vec![Some(name), Some(note.to_string())]
+            })
+            .collect();
+        let set = db::RowSet {
+            columns: vec![column("name"), column("note")],
+            rows,
+            truncated: false,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.status = Status::Done("700 rows".into());
+                view.show_result(Some(set), cx);
+                view.toggle_search(window, cx);
+            })
+        });
+        // The field lives in the workspace footer; type into it directly.
+        cx.update(|_, cx| {
+            let field = view.read(cx).search.as_ref().unwrap().field.clone();
+            field.update(cx, |field, cx| field.set_text("ADA", cx));
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let view = view.read(cx);
+                (
+                    view.match_label().unwrap(),
+                    view.result_page,
+                    view.results.read(cx).selected_cell(),
+                )
+            })
+        };
+        assert_eq!(state(cx), ("3 matches".to_string(), 0, None));
+        // Next goes to the first; then on, across pages, and wraps.
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_match(true, cx)));
+        assert_eq!(state(cx), ("1 of 3".to_string(), 0, Some((5, 0))));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_match(true, cx)));
+        assert_eq!(state(cx), ("2 of 3".to_string(), 0, Some((5, 1))));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_match(true, cx)));
+        assert_eq!(state(cx), ("3 of 3".to_string(), 2, Some((50, 0))));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_match(true, cx)));
+        assert_eq!(state(cx).0, "1 of 3");
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_match(false, cx)));
+        assert_eq!(state(cx), ("3 of 3".to_string(), 2, Some((50, 0))));
+        // The button again closes the search.
+        cx.update(|window, cx| view.update(cx, |view, cx| view.toggle_search(window, cx)));
+        cx.update(|_, cx| assert!(view.read(cx).search.is_none()));
     }
 
     #[test]

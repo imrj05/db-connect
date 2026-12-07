@@ -145,10 +145,31 @@ pub fn display_text(value: &str) -> String {
 }
 
 /// A cell, by row and column index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell {
     pub row: usize,
     pub column: usize,
+}
+
+/// Every cell whose text contains `query`, ignoring case, in reading order
+/// (row by row). NULL never matches; an empty query matches nothing.
+pub fn find_matches(rows: &[Vec<Option<String>>], query: &str) -> Vec<Cell> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .flat_map(|(row, values)| {
+            let query = &query;
+            values.iter().enumerate().filter_map(move |(column, value)| {
+                value
+                    .as_ref()
+                    .filter(|value| value.to_lowercase().contains(query.as_str()))
+                    .map(|_| Cell { row, column })
+            })
+        })
+        .collect()
 }
 
 /// The cell one step from `from` in a grid of `rows × columns`, stopping at
@@ -272,6 +293,22 @@ pub fn delimited<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_ignore_case_skip_null_and_read_row_by_row() {
+        let rows = vec![
+            vec![Some("Ada".to_string()), None, Some("x".to_string())],
+            vec![Some("grace".to_string()), Some("ADAM".to_string()), None],
+            vec![Some("lovelace".to_string()), Some("bada".to_string()), Some("ad a".to_string())],
+        ];
+        let cells: Vec<(usize, usize)> = find_matches(&rows, "  aDa ")
+            .into_iter()
+            .map(|cell| (cell.row, cell.column))
+            .collect();
+        assert_eq!(cells, [(0, 0), (1, 1), (2, 1)]);
+        assert!(find_matches(&rows, "").is_empty());
+        assert!(find_matches(&rows, "zzz").is_empty());
+    }
 
     #[test]
     fn revealing_a_column_scrolls_as_little_as_possible() {

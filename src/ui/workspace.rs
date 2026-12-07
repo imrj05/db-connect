@@ -2537,6 +2537,7 @@ impl Workspace {
                                 .text_color(theme.text_muted)
                                 .child(summary),
                         )
+                        .children(QueryView::search_controls(&query, cx))
                         .children(QueryView::pager(&query, cx)),
                 )
                 .into_any_element();

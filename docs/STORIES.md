@@ -317,7 +317,7 @@ cells are highlighted.
 Screens: 20-sql-results.jpg
 Acceptance:
 - [unit] Matching is case-insensitive across the loaded rows; next and previous move the selection.
-Status: todo
+Status: done
 
 ## M5 Server
 

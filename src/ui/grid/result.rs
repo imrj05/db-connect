@@ -36,7 +36,8 @@
 //! focused header's column. A resized width is kept by column name while the
 //! grid lives, so sorting, filtering, paging, or running the query again keeps it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::{
     actions, anchored, canvas, deferred, div, prelude::*, px, svg, uniform_list, App,
@@ -277,6 +278,9 @@ pub struct ResultGrid {
     notice: Option<SharedString>,
     /// One-column foreign keys, by column name: their cells get a →.
     links: HashMap<String, ForeignKey>,
+    /// Text searched for in the results; matching cells are tinted.
+    highlight: Option<String>,
+    matched: Rc<HashSet<Cell>>,
 }
 
 impl EventEmitter<SortColumn> for ResultGrid {}
@@ -296,6 +300,8 @@ impl ResultGrid {
             resized: HashMap::new(),
             column_resize: None,
             viewer_open: false,
+            highlight: None,
+            matched: Rc::default(),
             marked: BTreeSet::new(),
             edits: Err(edits::QUERY_RESULTS.into()),
             editor: None,
@@ -317,6 +323,7 @@ impl ResultGrid {
 
     pub fn set_rows(&mut self, set: RowSet, cx: &mut Context<Self>) {
         self.grid = Some(Grid::new(set, self.table_header.is_some(), &self.resized));
+        self.match_highlight();
         self.column_resize = None;
         self.selected = None;
         self.viewer_open = false;
@@ -798,6 +805,39 @@ impl ResultGrid {
         }
     }
 
+    /// Tints the cells that contain `query`, ignoring case; `None` stops.
+    pub fn set_highlight(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+        self.highlight = query.filter(|query| !query.trim().is_empty());
+        self.match_highlight();
+        cx.notify();
+    }
+
+    fn match_highlight(&mut self) {
+        let matched = match (&self.grid, &self.highlight) {
+            (Some(grid), Some(query)) => model::find_matches(&grid.set.rows, query)
+                .into_iter()
+                .collect(),
+            _ => HashSet::new(),
+        };
+        self.matched = Rc::new(matched);
+    }
+
+    /// Selects `cell` and scrolls it into view, both ways.
+    pub fn select_and_reveal(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        Self::reveal_column(grid, &self.sideways, column);
+        self.select(Cell { row, column }, cx);
+    }
+
+    /// The selected cell, as (row, column) on this page.
+    #[cfg(test)]
+    pub fn selected_cell(&self) -> Option<(usize, usize)> {
+        self.selected.map(|cell| (cell.row, cell.column))
+    }
+
     /// Moves the selection to `column` in the selected row.
     pub fn select_column(&mut self, column: usize, cx: &mut Context<Self>) {
         if let Some(cell) = self.selected {
@@ -1195,6 +1235,9 @@ impl ResultGrid {
             return Vec::new();
         };
         let selected = self.selected;
+        let matched = self.matched.clone();
+        let mut match_bg = theme.cell_match;
+        match_bg.a = 0.2;
         // Like Quick Look, the viewer shows while the grid has focus. It is
         // deferred, so it would otherwise paint over the palette and sheets,
         // which take focus when they open; it comes back when they close.
@@ -1425,6 +1468,7 @@ impl ResultGrid {
                                         .bg(theme.env_staging),
                                 )
                         })
+                        .when(matched.contains(&cell), |element| element.bg(match_bg))
                         .when(is_selected, |cell| cell.bg(theme.accent))
                         .on_mouse_down(
                             MouseButton::Left,
