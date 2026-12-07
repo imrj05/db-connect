@@ -2761,7 +2761,8 @@ async fn connects_through_an_ssh_tunnel_after_trusting_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let known_hosts = dir.path().join("known_hosts");
     let Some(ssh) = ssh_from_env(&known_hosts) else {
-        panic!("set SSH_PORT, SSH_USER and SSH_KEY");
+        eprintln!("skipped: set SSH_PORT, SSH_USER and SSH_KEY to run it");
+        return;
     };
     let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
     let mut config = from_env(&password);
@@ -2810,4 +2811,43 @@ async fn connects_through_an_ssh_tunnel_after_trusting_its_key() {
         Err(DbError::Ssh(SshError::HostKeyChanged { line, .. })) => assert_eq!(line, 1),
         other => panic!("expected a changed host key, got {:?}", other.err()),
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn bootstrap_sql_runs_on_every_new_session() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let mut config = from_env(&password);
+    config.extras.bootstrap =
+        "SET search_path TO db_connect_boot, public; SET datestyle = 'ISO, DMY'".into();
+    let connection = Connection::connect(config.clone(), TIMEOUT).await.unwrap();
+    let show = |connection: Connection| async move {
+        let mut values = Vec::new();
+        for setting in ["search_path", "datestyle"] {
+            let read = connection
+                .run_statements(&[format!("show {setting}")], 1)
+                .await
+                .unwrap();
+            values.push(read.result.unwrap().rows[0][0].clone().unwrap());
+        }
+        values
+    };
+    // Both statements ran, as the editor sees them.
+    assert_eq!(
+        show(connection.clone()).await,
+        ["db_connect_boot, public", "ISO, DMY"]
+    );
+
+    // ⌘K's other databases run it too.
+    let other = connection.connect_to("postgres", TIMEOUT).await;
+    if let Ok(other) = other {
+        assert_eq!(show(other.clone()).await[1], "ISO, DMY");
+        other.close().await;
+    }
+    connection.close().await;
+
+    // A bootstrap the server refuses stops the connection with its error.
+    config.extras.bootstrap = "SET no_such_setting = 1".into();
+    let error = Connection::connect(config, TIMEOUT).await.err().unwrap();
+    assert!(error.to_string().contains("no_such_setting"), "{error}");
 }

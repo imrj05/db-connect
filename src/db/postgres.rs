@@ -49,6 +49,9 @@ pub struct ConnectExtras {
     /// Reach the database through this SSH server; `host` and `port` are
     /// then as the SSH server sees them.
     pub ssh: Option<SshConfig>,
+    /// SQL run on every new session before it is used, such as
+    /// `SET search_path TO app, public`. Blank runs nothing.
+    pub bootstrap: String,
 }
 
 impl ConnectionConfig {
@@ -147,6 +150,20 @@ impl DbError {
     }
 }
 
+impl DbError {
+    /// The server's or the app's words, without the lead-in `Display` adds.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Authentication(detail)
+            | Self::Unreachable(detail)
+            | Self::ReadOnly(detail)
+            | Self::Refused(detail)
+            | Self::Failed(detail) => detail.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for DbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -217,6 +234,8 @@ pub struct Connection {
     /// The SSH tunnel the pool connects through, kept open while any handle
     /// to the pool is.
     tunnel: Option<Arc<Tunnel>>,
+    /// Run on each session the pool opens, for other databases too.
+    bootstrap: Arc<str>,
 }
 
 impl Connection {
@@ -226,8 +245,9 @@ impl Connection {
     /// painting while the server answers.
     pub async fn connect(config: ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
         config.validate()?;
+        let bootstrap: Arc<str> = config.extras.bootstrap.trim().into();
         let Some(ssh) = &config.extras.ssh else {
-            return Self::connect_with(config.connect_options(), None, timeout).await;
+            return Self::connect_with(config.connect_options(), None, bootstrap, timeout).await;
         };
         let tunnel = ssh::open(ssh, &config.host, config.port, timeout)
             .await
@@ -236,7 +256,7 @@ impl Connection {
             .connect_options()
             .host("127.0.0.1")
             .port(tunnel.local_port());
-        Self::connect_with(options, Some(Arc::new(tunnel)), timeout).await
+        Self::connect_with(options, Some(Arc::new(tunnel)), bootstrap, timeout).await
     }
 
     /// Opens database `database` on the same server, as the same user, with
@@ -247,23 +267,62 @@ impl Connection {
         }
         let options = (*self.pool.connect_options()).clone().database(database);
         // Through the same tunnel, which the new pool keeps open too.
-        Self::connect_with(options, self.tunnel.clone(), timeout).await
+        Self::connect_with(options, self.tunnel.clone(), self.bootstrap.clone(), timeout).await
     }
 
     async fn connect_with(
         options: PgConnectOptions,
         tunnel: Option<Arc<Tunnel>>,
+        bootstrap: Arc<str>,
         timeout: Duration,
     ) -> Result<Self, DbError> {
-        let connecting = PgPoolOptions::new()
+        if !bootstrap.is_empty() {
+            // The pool retries a session whose setup fails until it times
+            // out; try the bootstrap once first, so its own error is shown.
+            let probe = async {
+                use sqlx::Connection as _;
+                let mut session = sqlx::PgConnection::connect_with(&options).await?;
+                let ran = sqlx::Executor::execute(&mut session, &*bootstrap).await;
+                let _ = session.close().await;
+                ran.map(|_| ())
+            };
+            match tokio::time::timeout(timeout, probe).await {
+                Err(_) => return Err(DbError::Timeout(timeout)),
+                Ok(Err(error @ sqlx::Error::Database(_))) => {
+                    return Err(DbError::Failed(format!(
+                        "Run on connect failed: {}",
+                        DbError::from_sqlx(error).detail()
+                    )))
+                }
+                Ok(Err(error)) => return Err(DbError::from_sqlx(error)),
+                Ok(Ok(())) => {}
+            }
+        }
+        let mut pool = PgPoolOptions::new()
             .max_connections(2)
-            .acquire_timeout(timeout)
-            .connect_with(options);
+            .acquire_timeout(timeout);
+        if !bootstrap.is_empty() {
+            let sql = bootstrap.clone();
+            pool = pool.after_connect(move |connection, _| {
+                let sql = sql.clone();
+                Box::pin(async move {
+                    // A plain string runs as a simple query, so several
+                    // statements separated by `;` all run.
+                    sqlx::Executor::execute(&mut *connection, &*sql).await?;
+                    Ok(())
+                })
+            });
+        }
+        let connecting = pool.connect_with(options);
 
         match tokio::time::timeout(timeout, connecting).await {
             Err(_) => Err(DbError::Timeout(timeout)),
             Ok(Err(error)) => Err(DbError::from_sqlx(error)),
-            Ok(Ok(pool)) => Ok(Self { pool, tunnel }),
+            Ok(Ok(pool)) => Ok(Self {
+                pool,
+                tunnel,
+                bootstrap,
+            }),
         }
     }
 
@@ -320,6 +379,7 @@ impl Connection {
                 .max_connections(1)
                 .connect_lazy_with(options),
             tunnel: None,
+            bootstrap: "".into(),
         }
     }
 }

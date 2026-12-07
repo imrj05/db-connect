@@ -57,6 +57,13 @@ on. A key that differs from the recorded one is refused. The SSH password or
 passphrase is kept in the Keychain beside the database password when **Save
 passwords** is on, never in `profiles.json`.
 
+### Run on connect
+
+**Run on connect** in the connection sheet holds SQL that runs on every new
+session before it is used, such as `SET search_path TO app, public;`. Several
+statements can be separated by `;`. It also runs for other databases opened
+with ⌘K. If the server refuses it, connecting stops with the server's message.
+
 Welcome stays open when a workspace opens. From a connected window, choose
 **Open Connection** (⇧⌘K on macOS) to bring it back. Opening the same database
 focuses its existing workspace. To apply a different TLS mode or environment to

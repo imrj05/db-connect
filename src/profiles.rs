@@ -156,6 +156,9 @@ pub struct ProfileOptions {
     /// Reach the database through this SSH server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshSettings>,
+    /// SQL run on every new session, such as `SET search_path TO app`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bootstrap: String,
 }
 
 /// The SSH server a profile goes through. Its password, or the key's

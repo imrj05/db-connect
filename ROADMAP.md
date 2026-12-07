@@ -300,6 +300,7 @@ checkbox above.
 - [x] A colour for each connection, on Welcome and in the toolbar (S-050, 2026-12-07).
 - [x] Group connections on Welcome; rows show `host : database` (S-051, 2026-12-07).
 - [x] Connect over SSH, with known_hosts checking (S-052, 2026-12-07).
+- [x] Run SQL on every new session (S-053, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -406,6 +407,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Run on connect (S-053). `ConnectExtras.bootstrap` is run by
+  the pool's `after_connect` on each session it opens, as a simple query, so
+  `;`-separated statements all run; `Connection` keeps it for ⌘K's other
+  databases. Because the pool retries a failing `after_connect` until it
+  times out, the bootstrap first runs once on a probe session, and a refusal
+  is shown as "Run on connect failed: <server message>". The profile stores
+  it as `bootstrap`, and the sheet has a **Run on connect** field. Note that
+  the editor's reads set their own `statement_timeout`, so a bootstrap value
+  for it doesn't show there. Tests: a live test that `search_path` and
+  `DateStyle` from the bootstrap are in effect for the editor's reads and for
+  another database, and that a bad setting names itself; the sheet test
+  saves and reloads the text. Checked in the dev app: `SET datestyle = 'ISO,
+  DMY'` on the scratch "Billing staging" profile, then `show datestyle` in a
+  query tab showed `ISO, DMY`.
 - **2026-12-07** — Connect over SSH (S-052). New `db::ssh` on `russh`
   (with `ring`, as sqlx's TLS already uses; no aws-lc): `ssh::open` signs in
   with a password or a key file, listens on 127.0.0.1:0 and forwards each

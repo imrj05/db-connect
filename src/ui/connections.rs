@@ -197,6 +197,7 @@ pub(crate) fn profile_config(
         password,
         extras: Default::default(),
     };
+    config.extras.bootstrap = profile.options.bootstrap.clone();
     if let Some(ssh) = &profile.options.ssh {
         config.extras.ssh = Some(ssh.config(saved_ssh_secret(profile, secrets)?, None));
     }
@@ -237,7 +238,7 @@ pub struct ConnectionForm {
     sheet_focus: FocusHandle,
     sheet_return: Option<FocusHandle>,
     sheet_scroll: ScrollHandle,
-    row_focus: [FocusHandle; 8],
+    row_focus: [FocusHandle; 9],
     focus_field: Option<FocusHandle>,
     _sheet_listeners: Vec<Subscription>,
     name: Entity<TextField>,
@@ -249,6 +250,8 @@ pub struct ConnectionForm {
     ssh_user: Entity<TextField>,
     ssh_key: Entity<TextField>,
     ssh_password: Entity<TextField>,
+    /// SQL run on every new session.
+    bootstrap: Entity<TextField>,
     /// The fingerprint of an SSH host key the person trusted in this sheet.
     ssh_trust: Option<String>,
     /// An unknown SSH host key to ask about; the modal opens on the next frame.
@@ -292,6 +295,7 @@ impl ConnectionForm {
         let search = cx.new(|cx| TextField::new("Search connections", cx));
         let name = cx.new(|cx| TextField::new("database on host", cx));
         let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
+        let bootstrap = cx.new(|cx| TextField::new("SET search_path TO app, public;", cx));
         let ssh_host = cx.new(|cx| TextField::new("bastion.example.com", cx));
         let ssh_port = cx.new(|cx| TextField::new("22", cx).with_text("22"));
         let ssh_user = cx.new(|cx| TextField::new("user", cx));
@@ -326,6 +330,7 @@ impl ConnectionForm {
             &ssh_user,
             &ssh_key,
             &ssh_password,
+            &bootstrap,
         ] {
             field_listeners.extend([
                 cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)),
@@ -353,6 +358,7 @@ impl ConnectionForm {
             ssh_user,
             ssh_key,
             ssh_password,
+            bootstrap,
             ssh_trust: None,
             trust_pending: None,
             host,
@@ -472,6 +478,11 @@ impl ConnectionForm {
             .unwrap_or_default();
         self.ssh_on = ssh.is_some();
         self.ssh_trust = None;
+        let bootstrap = profile
+            .map(|profile| profile.options.bootstrap.clone())
+            .unwrap_or_default();
+        self.bootstrap
+            .update(cx, |field, cx| field.set_text(bootstrap, cx));
         let ssh = ssh.unwrap_or(SshSettings {
             host: String::new(),
             port: 22,
@@ -595,6 +606,7 @@ impl ConnectionForm {
             self.password.read(cx).text(),
             self.tls_mode,
         )?;
+        config.extras.bootstrap = self.bootstrap.read(cx).text().trim().to_string();
         if let Some(ssh) = self.ssh_settings(cx)? {
             let secret = self.ssh_password.read(cx).text().to_string();
             config.extras.ssh = Some(ssh.config(secret, self.ssh_trust.clone()));
@@ -648,6 +660,7 @@ impl ConnectionForm {
                 group: Some(self.group.read(cx).text().trim().to_string())
                     .filter(|group| !group.is_empty()),
                 ssh: config.extras.ssh.as_ref().and(self.ssh_settings(cx).ok().flatten()),
+                bootstrap: config.extras.bootstrap.clone(),
             },
         };
         let had_ssh = match sheet {
@@ -872,6 +885,7 @@ impl ConnectionForm {
                         && profile.environment == self.environment
                         && profile.tls_mode == config.tls_mode
                         && profile.options.ssh == self.ssh_settings(cx).ok().flatten()
+                        && profile.options.bootstrap == config.extras.bootstrap
                         && self
                             .saved_password(profile)
                             .is_ok_and(|password| password == config.password)
@@ -954,6 +968,7 @@ impl ConnectionForm {
                 return;
             }
         }
+        config.extras.bootstrap = profile.options.bootstrap.clone();
         if let Some(ssh) = &profile.options.ssh {
             match saved_ssh_secret(profile, self.secrets.as_ref()) {
                 Ok(secret) => config.extras.ssh = Some(ssh.config(secret, trust)),
@@ -1937,6 +1952,19 @@ impl ConnectionForm {
                             )
                             .child(field("Private key", &self.ssh_key))
                     }),
+            )
+            .child(
+                row(8)
+                    .flex_col()
+                    .gap_1()
+                    .pt_1()
+                    .child(field("Run on connect", &self.bootstrap))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child("SQL run on every new session, such as SET statements."),
+                    ),
             );
 
         let buttons = div()
@@ -2302,6 +2330,7 @@ mod tests {
                     (&form.database, "app"),
                     (&form.user, "me"),
                     (&form.group, "  Billing "),
+                    (&form.bootstrap, " SET search_path TO app; "),
                 ] {
                     field.update(cx, |field, cx| field.set_text(text, cx));
                 }
@@ -2310,6 +2339,9 @@ mod tests {
                 assert_eq!(profile.options.color, Some(Swatch::Purple));
                 assert_eq!(Target::of_profile(&profile).color, Some(Swatch::Purple));
                 assert_eq!(profile.group(), Some("Billing"));
+                assert_eq!(profile.options.bootstrap, "SET search_path TO app;");
+                let config = super::profile_config(&profile, form.secrets.as_ref()).unwrap();
+                assert_eq!(config.extras.bootstrap, "SET search_path TO app;");
             })
         });
     }

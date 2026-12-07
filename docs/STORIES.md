@@ -382,7 +382,7 @@ the connection opens.
 Screens: 06-pg-connection.jpg
 Acceptance:
 - [live] A `SET` in the bootstrap is in effect in the editor.
-Status: todo
+Status: done
 
 ### S-054 Use client certificates
 As the user, I pick a key, a certificate and a CA file for TLS.
