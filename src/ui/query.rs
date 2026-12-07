@@ -28,6 +28,8 @@ use crate::icons::{IconKind, IconTone};
 use crate::profiles::{Environment, WriteGuard};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
+use super::chart_view::{series_color, ChartPlot};
+use crate::chart::{self, ChartKind};
 use crate::result_pages;
 use crate::theme::Theme;
 
@@ -173,6 +175,7 @@ pub enum ResultsPane {
     #[default]
     Data,
     Message,
+    Chart,
 }
 
 /// How one statement went, as the Message view writes it.
@@ -410,6 +413,10 @@ pub struct QueryView {
     /// Every row read from the last result; the grid shows one page.
     result: Option<db::RowSet>,
     result_page: usize,
+    /// The Chart view's x column, y columns and kind.
+    chart_x: usize,
+    chart_ys: Vec<usize>,
+    chart_kind: ChartKind,
     pane: ResultsPane,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -460,6 +467,9 @@ impl QueryView {
             messages: Vec::new(),
             result: None,
             result_page: 0,
+            chart_x: 0,
+            chart_ys: Vec::new(),
+            chart_kind: ChartKind::default(),
             pane: ResultsPane::Data,
             _run: None,
             _subscriptions,
@@ -554,6 +564,20 @@ impl QueryView {
 
     /// Keeps `result` and shows its first page.
     fn show_result(&mut self, result: Option<db::RowSet>, cx: &mut Context<Self>) {
+        // Other columns: pick the chart's axes again. The x-axis starts on the
+        // first column that isn't a number, such as a date or a name.
+        let names = |set: &Option<db::RowSet>| {
+            set.as_ref()
+                .map(|set| set.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+        };
+        if names(&result) != names(&self.result) {
+            self.chart_ys.clear();
+            self.chart_x = result.as_ref().map_or(0, |set| {
+                (0..set.columns.len())
+                    .find(|&column| !chart::is_numeric(set, column))
+                    .unwrap_or(0)
+            });
+        }
         self.result = result;
         self.result_page = 0;
         self.show_page(cx);
@@ -633,6 +657,180 @@ impl QueryView {
                     page + 1 < result_pages::page_count(total),
                 )),
         )
+    }
+
+    fn set_chart_x(&mut self, column: usize, cx: &mut Context<Self>) {
+        self.chart_x = column;
+        cx.notify();
+    }
+
+    /// Adds or removes a y column.
+    fn toggle_chart_y(&mut self, column: usize, cx: &mut Context<Self>) {
+        if let Some(at) = self.chart_ys.iter().position(|&y| y == column) {
+            self.chart_ys.remove(at);
+        } else {
+            self.chart_ys.push(column);
+        }
+        cx.notify();
+    }
+
+    fn set_chart_kind(&mut self, kind: ChartKind, cx: &mut Context<Self>) {
+        self.chart_kind = kind;
+        cx.notify();
+    }
+
+    /// The Chart view: axis pickers, then the plot of every row read.
+    fn chart_view(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(set) = &self.result else {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child("Run a statement that returns rows to chart them.")
+                .into_any_element();
+        };
+        let chip = |id: String, label: String, on: bool, color: Option<gpui::Hsla>| {
+            let selector = id.clone();
+            div()
+                .id(gpui::ElementId::Name(id.into()))
+                .debug_selector(move || selector.clone())
+                .h(px(22.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded(px(11.0))
+                .border_1()
+                .border_color(if on { theme.accent } else { theme.border })
+                .bg(if on { theme.selection_muted } else { theme.surface })
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.hover))
+                .children(color.map(|color| div().size(px(8.0)).rounded(px(4.0)).bg(color)))
+                .child(label)
+        };
+        let heading = |text: &'static str| {
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .child(text)
+        };
+        let x_chips = set.columns.iter().enumerate().map(|(index, column)| {
+            chip(
+                format!("chart-x {}", column.name),
+                column.name.clone(),
+                index == self.chart_x,
+                None,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.set_chart_x(index, cx)))
+        });
+        let y_chips = (0..set.columns.len())
+            .filter(|&index| chart::is_numeric(set, index))
+            .map(|index| {
+                let at = self.chart_ys.iter().position(|&y| y == index);
+                chip(
+                    format!("chart-y {}", set.columns[index].name),
+                    set.columns[index].name.clone(),
+                    at.is_some(),
+                    at.map(series_color),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.toggle_chart_y(index, cx)))
+            })
+            .collect::<Vec<_>>();
+        let kind_chip = |kind: ChartKind, label: &'static str| {
+            chip(
+                format!("chart-kind {label}"),
+                label.to_string(),
+                self.chart_kind == kind,
+                None,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.set_chart_kind(kind, cx)))
+        };
+        let no_numbers = y_chips.is_empty();
+        let controls = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(16.0)).child(heading("X")))
+                    .children(x_chips)
+                    .child(div().flex_1())
+                    .child(kind_chip(ChartKind::Line, "Line"))
+                    .child(kind_chip(ChartKind::Bar, "Bar")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(16.0)).child(heading("Y")))
+                    .children(y_chips)
+                    .when(no_numbers, |row| {
+                        row.child(heading("No column of these results holds numbers."))
+                    }),
+            );
+
+        let body: gpui::AnyElement = if self.chart_ys.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .debug_selector(|| "chart-empty".to_owned())
+                .child("Pick a y-axis column to draw a chart.")
+                .into_any_element()
+        } else {
+            let data = chart::build(set, self.chart_x, &self.chart_ys);
+            let skipped = data.skipped;
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div().flex_1().min_h(px(0.0)).child(ChartPlot {
+                        chart: data,
+                        kind: self.chart_kind,
+                    }),
+                )
+                .when(skipped > 0, |body| {
+                    body.child(
+                        div()
+                            .pl(px(56.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(match skipped {
+                                1 => "1 value isn't a number and was skipped.".to_string(),
+                                n => format!("{n} values aren't numbers and were skipped."),
+                            }),
+                    )
+                })
+                .into_any_element()
+        };
+
+        div()
+            .size_full()
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(controls)
+            .child(body)
+            .into_any_element()
     }
 
     pub fn results_pane(&self) -> ResultsPane {
@@ -1332,6 +1530,7 @@ impl Render for QueryView {
                 .write_panel(theme)
                 .unwrap_or_else(|| div().into_any_element()),
             _ if self.pane == ResultsPane::Message => self.message_view(theme),
+            _ if self.pane == ResultsPane::Chart => self.chart_view(theme, cx),
             Status::Failed(error) => div()
                 .size_full()
                 .p_4()
@@ -1624,6 +1823,64 @@ mod tests {
         );
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text(cx), sql);
+    }
+
+    #[gpui::test]
+    fn the_chart_asks_for_a_y_axis_then_draws_the_picked_columns(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let column = |name: &str| db::Column {
+            name: name.into(),
+            type_name: "text".into(),
+            sql_type: "text".into(),
+            primary_key: false,
+        };
+        let set = db::RowSet {
+            columns: vec![column("total"), column("day"), column("orders")],
+            rows: vec![
+                vec![Some("7.5".into()), Some("mon".into()), Some("3".into())],
+                vec![Some("x".into()), Some("tue".into()), Some("4".into())],
+                vec![Some("9".into()), Some("wed".into()), None],
+            ],
+            truncated: false,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.status = Status::Done("3 rows".into());
+                view.show_result(Some(set), cx);
+                view.set_results_pane(ResultsPane::Chart, cx);
+            })
+        });
+        cx.run_until_parked();
+        // X starts on the first column that isn't numbers; nothing is drawn
+        // until a y-axis is picked.
+        cx.update(|_, cx| assert_eq!(view.read(cx).chart_x, 1));
+        assert!(cx.debug_bounds("chart-empty").is_some());
+        assert!(cx.debug_bounds("chart-y day").is_none(), "day isn't a number");
+
+        let total = cx.debug_bounds("chart-y total").expect("total can be a y-axis");
+        cx.simulate_click(total.center(), gpui::Modifiers::none());
+        let orders = cx.debug_bounds("chart-y orders").expect("orders can be a y-axis");
+        cx.simulate_click(orders.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).chart_ys, [0, 2]));
+        // Drawn again, the plot replaces the prompt.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("chart-plot").is_some());
+
+        let bar = cx.debug_bounds("chart-kind Bar").expect("the Bar choice");
+        cx.simulate_click(bar.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| assert_eq!(view.read(cx).chart_kind, ChartKind::Bar));
     }
 
     #[test]

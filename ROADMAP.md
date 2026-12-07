@@ -292,6 +292,7 @@ checkbox above.
 - [x] Page through SQL editor results in 300s (S-033, 2026-12-07).
 - [x] Beautify SQL with ⌘I (S-034, 2026-12-07).
 - [x] Filter rows with ⌘I / ⌘B / ⌘↵ and raw SQL conditions (S-035, 2026-12-07).
+- [x] Chart a query result as lines or bars (S-036, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -397,6 +398,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Chart a result (S-036). The results switch is now Data /
+  Message / Chart. Chart shows chips for the x column (it starts on the first
+  column that isn't numbers), the y columns (any column whose values are
+  mostly numbers, each in its series colour), and Line / Bar, then plots
+  every row read on a GPUI `canvas`: gridlines, bars from zero or lines that
+  break at gaps, the y-axis labelled on the left (`1.02M`) and the first and
+  last x labels below. The public `chart` module builds the series and counts
+  values that aren't finite numbers; the view says how many were skipped.
+  With no y column picked it says "Pick a y-axis column to draw a chart."
+  Tests: series building, skipping and bounds, numeric detection, axis
+  labels, and a GPUI test of the empty state, picking y columns and Bar. On
+  macOS, orders by status drew four bars.
 
 - **2026-12-07** — Build a filter from several conditions (S-035). The filter
   bar already had rows with an on/off box, column, operator, value and − / +.

@@ -263,7 +263,9 @@ The query tab's footer switches the results between **Data**, the rows of the
 last statement that returned any, and **Message**: a line per statement with
 its row count (or rows changed), its time, and the server's error on the one
 that failed. Statements after a failure, or after a write you declined, show
-as "Not run".
+as "Not run". **Chart** plots every row read: pick the x column and one or
+more y columns (columns that hold numbers), and Line or Bar. Values that
+aren't numbers leave a gap, and the chart says how many it skipped.
 
 **Limit** in the run bar's status line sets how many rows of a result are
 read: no limit, 100, 1,000 (the default) or 10,000. Your SQL is sent as

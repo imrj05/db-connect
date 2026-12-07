@@ -309,7 +309,7 @@ Depends: S-031
 Acceptance:
 - [unit] Picking numeric y columns and an x column builds the series; non-numeric values are skipped and counted.
 - [snap] The empty state says to pick a y-axis.
-Status: todo
+Status: done
 
 ### S-037 Search within results
 As the user, I press the search button in the results footer and matching

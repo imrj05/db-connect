@@ -12,6 +12,7 @@ mod indexes;
 mod inspector;
 mod metadata_grid;
 mod palette;
+mod chart_view;
 mod query;
 mod query_history;
 mod saved_list;

@@ -2522,7 +2522,8 @@ impl Workspace {
                         .h_full()
                         .flex()
                         .child(switch("Data", ResultsPane::Data))
-                        .child(switch("Message", ResultsPane::Message)),
+                        .child(switch("Message", ResultsPane::Message))
+                        .child(switch("Chart", ResultsPane::Chart)),
                 )
                 .child(
                     div()

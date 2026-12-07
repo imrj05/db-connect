@@ -1,6 +1,7 @@
 //! DB Connect: a native GPUI database workbench.
 
 pub mod app;
+pub mod chart;
 pub mod db;
 pub mod drafts;
 pub mod export;
