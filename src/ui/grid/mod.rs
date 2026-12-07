@@ -9,7 +9,7 @@ mod view;
 
 pub use model::thousands;
 pub use result::{ColumnsResized, Field, FollowKey, ResultGrid, RowDetails};
-pub use view::{CommitHeld, TableView, ROW_LIMIT};
+pub use view::{ColumnsHidden, CommitHeld, TableView, ROW_LIMIT};
 
 /// The grid's keys and its table tab's.
 pub fn bind_keys(cx: &mut gpui::App) {

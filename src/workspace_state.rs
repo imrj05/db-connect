@@ -121,6 +121,14 @@ pub struct TableWidths {
     pub widths: BTreeMap<String, f32>,
 }
 
+/// One table's columns left out of the grid, by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableHidden {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -162,6 +170,10 @@ pub struct Layout {
     /// `user@host:port/database`; absent lists every schema.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub schemas: BTreeMap<String, String>,
+    /// Columns hidden from tables' grids, by `user@host:port/database`;
+    /// least recently changed first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_columns: BTreeMap<String, Vec<TableHidden>>,
 }
 
 impl Default for Layout {
@@ -176,6 +188,7 @@ impl Default for Layout {
             tabs: BTreeMap::new(),
             column_widths: BTreeMap::new(),
             schemas: BTreeMap::new(),
+            hidden_columns: BTreeMap::new(),
         }
     }
 }
@@ -299,6 +312,54 @@ impl WorkspaceState {
             tables.drain(..excess);
             if tables.is_empty() {
                 layout.column_widths.remove(&key);
+            }
+        });
+    }
+
+    /// The columns hidden from `schema.table`'s grid on `server` / `database`.
+    pub fn hidden_columns(
+        &self,
+        server: &str,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> &[String] {
+        self.layout
+            .hidden_columns
+            .get(&target_key(server, database))
+            .and_then(|tables| {
+                tables
+                    .iter()
+                    .find(|entry| entry.schema == schema && entry.table == table)
+            })
+            .map_or(&[], |entry| &entry.columns)
+    }
+
+    /// Replaces the columns hidden from `schema.table`'s grid; none removes
+    /// the entry. As for widths, the oldest tables are forgotten first.
+    pub fn set_hidden_columns(
+        &mut self,
+        server: &str,
+        database: &str,
+        schema: &str,
+        table: &str,
+        columns: Vec<String>,
+    ) {
+        let key = target_key(server, database);
+        self.update(|layout| {
+            let tables = layout.hidden_columns.entry(key.clone()).or_default();
+            tables.retain(|entry| !(entry.schema == schema && entry.table == table));
+            if !columns.is_empty() {
+                tables.push(TableHidden {
+                    schema: schema.to_string(),
+                    table: table.to_string(),
+                    columns,
+                });
+            }
+            let excess = tables.len().saturating_sub(COLUMN_WIDTH_TABLES);
+            tables.drain(..excess);
+            if tables.is_empty() {
+                layout.hidden_columns.remove(&key);
             }
         });
     }
@@ -432,6 +493,36 @@ mod tests {
             .is_none());
         // Restoring tabs and panels doesn't touch them, nor they the layout.
         assert!(reopened.tabs(SERVER, "app").is_none());
+    }
+
+    #[test]
+    fn hidden_columns_are_saved_per_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = WorkspaceState::open(dir.path());
+        let hidden = vec!["note".to_string(), "created_at".to_string()];
+        state.set_hidden_columns(SERVER, "app", "sales", "orders", hidden.clone());
+
+        let mut reopened = WorkspaceState::open(dir.path());
+        assert_eq!(
+            reopened.hidden_columns(SERVER, "app", "sales", "orders"),
+            hidden
+        );
+        assert!(reopened
+            .hidden_columns(SERVER, "app", "hr", "orders")
+            .is_empty());
+        assert!(reopened
+            .hidden_columns(SERVER, "app", "sales", "items")
+            .is_empty());
+        assert!(reopened
+            .hidden_columns(SERVER, "other", "sales", "orders")
+            .is_empty());
+
+        // Show all forgets the table.
+        reopened.set_hidden_columns(SERVER, "app", "sales", "orders", Vec::new());
+        assert!(WorkspaceState::open(dir.path())
+            .layout()
+            .hidden_columns
+            .is_empty());
     }
 
     #[test]

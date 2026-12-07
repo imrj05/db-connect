@@ -23,7 +23,7 @@ use super::connections::{describe, environment_color, profile_config, Target, CO
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
-use super::grid::{ColumnsResized, CommitHeld, FollowKey, ResultGrid, TableView};
+use super::grid::{ColumnsHidden, ColumnsResized, CommitHeld, FollowKey, ResultGrid, TableView};
 use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
@@ -94,9 +94,7 @@ fn connection_items(profiles: &Profiles, current: &Target) -> Vec<Item> {
         .grouped()
         .into_iter()
         .flat_map(|(_, group)| group)
-        .map(|profile| {
-            Item::profile(profile, Target::of_profile(profile).opens_as(current))
-        })
+        .map(|profile| Item::profile(profile, Target::of_profile(profile).opens_as(current)))
         .collect()
 }
 
@@ -294,7 +292,7 @@ struct TableTab {
     /// The panel below the pane in front, when one is open.
     panel: Option<TablePanel>,
     pane: TablePane,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
     /// Asks before a Structure edit runs.
     _structure_subscription: Option<Subscription>,
     /// Asks before an index is added or dropped.
@@ -708,6 +706,26 @@ impl Workspace {
                 }
                 cx.notify();
             });
+            // Hidden columns stay hidden: restored before the first read,
+            // saved each time the checklist changes.
+            let (server, database) = self.scope.clone();
+            let hidden = self
+                .stores
+                .state
+                .borrow()
+                .hidden_columns(&server, &database, &table.schema, &table.name)
+                .to_vec();
+            grid.update(cx, |view, _| view.restore_hidden(hidden));
+            let hiding_table = table.clone();
+            let hiding = cx.subscribe(&grid, move |workspace, _, event: &ColumnsHidden, _| {
+                workspace.stores.state.borrow_mut().set_hidden_columns(
+                    &server,
+                    &database,
+                    &hiding_table.schema,
+                    &hiding_table.name,
+                    event.0.clone(),
+                );
+            });
             // Columns come back at the widths they were left at, and are
             // saved each time a resize finishes.
             let results = grid.read(cx).results().clone();
@@ -745,7 +763,7 @@ impl Workspace {
                 ddl: None,
                 panel: None,
                 pane: TablePane::Data,
-                _subscriptions: [observing, saving, committing, following],
+                _subscriptions: [observing, saving, committing, following, hiding],
                 _structure_subscription: None,
                 _index_subscription: None,
             });
@@ -1313,8 +1331,7 @@ impl Workspace {
         let note = items
             .is_empty()
             .then(|| Note::new(Group::Connections, "No saved connections yet"));
-        let palette =
-            cx.new(|cx| CommandPalette::new(items, note, "Open a saved connection", cx));
+        let palette = cx.new(|cx| CommandPalette::new(items, note, "Open a saved connection", cx));
         let subscription = cx.subscribe_in(
             &palette,
             window,
@@ -1400,7 +1417,10 @@ impl Workspace {
                 }
                 Err(error) => workspace.set_picker_note(
                     note(
-                        format!("Couldn't connect to {name}: {}", describe(error, had_password)),
+                        format!(
+                            "Couldn't connect to {name}: {}",
+                            describe(error, had_password)
+                        ),
                         true,
                     ),
                     cx,
@@ -1489,7 +1509,7 @@ impl Workspace {
             actions.extend([Action::RunCurrent, Action::RunAll, Action::SaveQuery]);
         }
         if table_tab {
-            actions.push(Action::ShowFilters);
+            actions.extend([Action::ShowFilters, Action::ChooseColumns]);
         }
         if self
             .active_results(cx)
@@ -1800,6 +1820,11 @@ impl Workspace {
             Action::ToggleSidebar => self.toggle_sidebar(cx),
             Action::ToggleInspector => self.toggle_inspector(cx),
             Action::ShowFilters => self.show_filters(window, cx),
+            Action::ChooseColumns => {
+                if let Some(grid) = self.active_grid() {
+                    grid.update(cx, |view, cx| view.open_columns_menu(cx));
+                }
+            }
             Action::Export => self.open_export(window, cx),
             Action::ViewCell => {
                 if let Some(results) = self.active_results(cx) {
@@ -2448,6 +2473,11 @@ impl Workspace {
             0 => "Filters".to_string(),
             count => format!("Filters ({count})"),
         };
+        let hidden = grid.map_or(0, |grid| grid.read(cx).hidden_count());
+        let columns_label = match hidden {
+            0 => "Columns".to_string(),
+            count => format!("Columns ({count} hidden)"),
+        };
 
         let pane = self.active_table().map_or(TablePane::Data, |tab| tab.pane);
         let segment = |label: &'static str, target: TablePane| {
@@ -2577,6 +2607,15 @@ impl Workspace {
                                 .child(summary),
                         )
                         .children(pager)
+                        .child(
+                            Button::new("grid-columns", columns_label).on_click(cx.listener(
+                                |workspace, _, _, cx| {
+                                    if let Some(grid) = workspace.active_grid() {
+                                        grid.update(cx, |view, cx| view.open_columns_menu(cx));
+                                    }
+                                },
+                            )),
+                        )
                         .child(
                             Button::new("grid-filters", filters_label).on_click(cx.listener(
                                 |workspace, _, window, cx| workspace.show_filters(window, cx),
@@ -2963,37 +3002,38 @@ impl Workspace {
         let label = self.target.database.clone();
         // design.md §11: ⌘K's visible control. Click the database to open
         // another one on this server.
-        let database = div()
-            .id("open-database")
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w(px(0.0))
-            .px(px(6.0))
-            .py(px(3.0))
-            .ml(px(-6.0))
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .hover(move |style| style.bg(theme.sidebar_hover))
-            .tooltip(|_, cx| {
-                super::components::Tooltip::view(
-                    "Open Database…".into(),
-                    Some(shortcut("⌘K", "Ctrl+K").into()),
-                    cx,
-                )
-            })
-            .on_click(cx.listener(|workspace, _, window, cx| {
-                workspace.toggle_database_picker(window, cx)
-            }))
-            .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
-            .child(
-                div()
-                    .truncate()
-                    .font_family(MONO)
-                    .text_size(px(12.0))
-                    .text_color(theme.sidebar_text_muted)
-                    .child(label),
-            );
+        let database =
+            div()
+                .id("open-database")
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .ml(px(-6.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.sidebar_hover))
+                .tooltip(|_, cx| {
+                    super::components::Tooltip::view(
+                        "Open Database…".into(),
+                        Some(shortcut("⌘K", "Ctrl+K").into()),
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(|workspace, _, window, cx| {
+                    workspace.toggle_database_picker(window, cx)
+                }))
+                .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(dot))
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(MONO)
+                        .text_size(px(12.0))
+                        .text_color(theme.sidebar_text_muted)
+                        .child(label),
+                );
         let footer = div()
             .w_full()
             .min_w(px(0.0))
@@ -3066,7 +3106,9 @@ impl Workspace {
                             .text_size(px(12.0))
                             .text_color(theme.text)
                             .when(chosen, |item| item.font_weight(FontWeight::SEMIBOLD))
-                            .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                            .hover(move |style| {
+                                style.bg(theme.accent).text_color(theme.accent_text)
+                            })
                             .on_click(cx.listener(move |workspace, _, _, cx| {
                                 workspace.choose_schema(schema.clone(), cx)
                             }))
@@ -3785,21 +3827,33 @@ mod window_tests {
         let picker = cx.debug_bounds("schema-picker").unwrap();
         cx.simulate_click(picker.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        assert!(cx.update(|_, cx| view.read(cx).schema_menu), "the click opened the list");
+        assert!(
+            cx.update(|_, cx| view.read(cx).schema_menu),
+            "the click opened the list"
+        );
         let sales = cx.debug_bounds("schema-choice sales").unwrap();
         // The list opens upward, above the footer.
         assert!(sales.bottom() <= picker.top());
         cx.simulate_click(sales.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(only(cx), Some("sales".into()));
-        assert!(!cx.update(|_, cx| view.read(cx).schema_menu), "the list closed");
-        assert_eq!(state.borrow().schema("test@localhost:5432", "test"), Some("sales"));
+        assert!(
+            !cx.update(|_, cx| view.read(cx).schema_menu),
+            "the list closed"
+        );
+        assert_eq!(
+            state.borrow().schema("test@localhost:5432", "test"),
+            Some("sales")
+        );
 
         // Clicking away closes the list and changes nothing.
         cx.simulate_click(picker.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("schema-choice All Schemas").is_some());
-        cx.simulate_click(gpui::point(px(700.0), px(300.0)), gpui::Modifiers::default());
+        cx.simulate_click(
+            gpui::point(px(700.0), px(300.0)),
+            gpui::Modifiers::default(),
+        );
         cx.run_until_parked();
         assert!(!cx.update(|_, cx| view.read(cx).schema_menu));
         assert_eq!(only(cx), Some("sales".into()));
@@ -3813,7 +3867,6 @@ mod window_tests {
         assert_eq!(only(cx), None);
         assert_eq!(state.borrow().schema("test@localhost:5432", "test"), None);
     }
-
 }
 
 #[cfg(test)]
@@ -3824,17 +3877,15 @@ mod panel_sizing_tests {
     fn the_connection_picker_lists_profiles_by_environment_with_their_colour() {
         let dir = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(dir.path());
-        let draft = |name: &str, environment: Environment, database: &str| {
-            crate::profiles::Draft {
-                name: name.into(),
-                environment,
-                host: "localhost".into(),
-                port: 5432,
-                database: database.into(),
-                user: "me".into(),
-                tls_mode: crate::db::TlsMode::Disable,
-                save_password: false,
-            }
+        let draft = |name: &str, environment: Environment, database: &str| crate::profiles::Draft {
+            name: name.into(),
+            environment,
+            host: "localhost".into(),
+            port: 5432,
+            database: database.into(),
+            user: "me".into(),
+            tls_mode: crate::db::TlsMode::Disable,
+            save_password: false,
         };
         let prod = profiles.add(draft("Billing prod", Environment::Production, "billing"));
         let local = profiles.add(draft("Scratch", Environment::Local, "scratch"));
@@ -3994,5 +4045,4 @@ mod panel_sizing_tests {
         assert_eq!(resized(SidePanel::Sidebar, -150.0), 200.0);
         assert_eq!(resized(SidePanel::Inspector, 150.0), 200.0);
     }
-
 }

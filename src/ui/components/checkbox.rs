@@ -69,6 +69,12 @@ impl Checkbox {
         }
     }
 
+    /// Shown but not clickable, such as a column that must stay.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// The label in the data font, for table and schema names.
     pub fn mono(mut self) -> Self {
         self.mono = true;
@@ -130,7 +136,11 @@ impl RenderOnce for Checkbox {
                         svg()
                             .path(icon.path(tone))
                             .size(px(12.0))
-                            .text_color(theme.accent_text)
+                            .text_color(if self.disabled {
+                                theme.disabled_text
+                            } else {
+                                theme.accent_text
+                            })
                     })),
             )
             .child(

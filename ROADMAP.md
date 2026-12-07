@@ -285,6 +285,7 @@ checkbox above.
 - [x] Open Anything: tables, databases, saved queries and commands in ⌘P (S-025, 2026-12-07).
 - [x] Switch to a saved connection with ⌘⇧K (S-026, 2026-12-07).
 - [x] Jump to a column with ⌘L (S-027, 2026-12-07).
+- [x] Choose the columns to show with ⌥⌘F (S-028, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -388,6 +389,23 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Choose the columns to show (S-028). ⌥⌘F, the footer's
+  **Columns** button, or "Show or Hide Columns…" in ⌘P opens a checklist above
+  the footer: "n of m shown", **Show all**, **Hide all**, and a box per column.
+  Hidden columns are left out of the SELECT (`table_page_showing` with a
+  `PageRequest`), but filters and sorting can still use them, and `TablePage`
+  now carries every column for the filter bar and the checklist. Primary-key
+  columns are always read and their boxes are disabled: edits find rows by the
+  whole key. The choice is saved per connection, database and table in
+  `workspace.json` (`hidden_columns`) and restored before the first read; the
+  footer shows "Columns (n hidden)". Pending edits block the change, as for
+  filters. Tests: toggling and Hide all helpers, saving per table, a GPUI test
+  of ⌥⌘F, a click on a box, Hide all and Show all, and a live test that hidden
+  columns are not read but still filter and sort. On macOS, a saved hidden
+  `placed_at` stayed hidden after a restart with `id` kept. A background click
+  can't reach a deferred overlay, so the GPUI test covers the clicks.
+  The disabled checkbox now draws its tick.
 
 - **2026-12-07** — Jump to a column (S-027). ⌘L opens the palette with the
   front grid's columns (table tab or query results), each with its type and a

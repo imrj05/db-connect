@@ -147,6 +147,12 @@ shows in the bar, where it can be changed or removed.
 columns with their types; type to filter, and Enter selects that column in
 the current row and scrolls it into view.
 
+⌥⌘F (Ctrl+Alt+F elsewhere), the footer's **Columns** button, or **Show or
+Hide Columns…** in ⌘P lists the table's columns as a checklist with **Show
+all** and **Hide all**. Unticked columns are not read from the server, though
+filters and sorting can still use them; primary-key columns always stay. The
+choice is kept per table and comes back next time.
+
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary
 key that covers all their rows have **Prev** and **Next** controls for 1,000-row

@@ -12,9 +12,9 @@
 use std::time::Duration;
 
 use db_connect_gpui::db::{
-    cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
-    DbError, ForeignKey, Operator, QueryError, RowInsert, RowUpdate, Sort, SortDirection, TableChanges,
-    TableKind, TablePage, TlsMode,
+    cancellable_read, Access, CellValue, Column, Condition, ConfigError, Connection,
+    ConnectionConfig, DbError, ForeignKey, Operator, PageRequest, QueryError, RowInsert, RowUpdate,
+    Sort, SortDirection, TableChanges, TableKind, TablePage, TlsMode,
 };
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
@@ -2378,7 +2378,10 @@ async fn follows_orders_customer_id_to_that_customer() {
     }
 
     // The two-column key to regions isn't one a cell can follow.
-    let keys = connection.foreign_keys(schema, "orders").await.expect("keys");
+    let keys = connection
+        .foreign_keys(schema, "orders")
+        .await
+        .expect("keys");
     assert_eq!(
         keys,
         [ForeignKey {
@@ -2388,7 +2391,11 @@ async fn follows_orders_customer_id_to_that_customer() {
             target: "id".into(),
         }]
     );
-    assert!(connection.foreign_keys(schema, "customers").await.expect("none").is_empty());
+    assert!(connection
+        .foreign_keys(schema, "customers")
+        .await
+        .expect("none")
+        .is_empty());
 
     // Following order 10's customer_id (2) reads customers where id = 2.
     let (_handle, cancellation) = cancellable_read();
@@ -2398,7 +2405,15 @@ async fn follows_orders_customer_id_to_that_customer() {
         value: "2".into(),
     };
     let page = connection
-        .table_page(schema, &keys[0].table, &[followed], None, 0, 10, cancellation)
+        .table_page(
+            schema,
+            &keys[0].table,
+            &[followed],
+            None,
+            0,
+            10,
+            cancellation,
+        )
         .await
         .expect("customer 2");
     assert_eq!(
@@ -2410,4 +2425,81 @@ async fn follows_orders_customer_id_to_that_customer() {
         .execute(&format!("drop schema {schema} cascade"))
         .await
         .expect("clean up");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn hidden_columns_are_not_read_but_still_filter_and_sort() {
+    let connection = connect_fixture().await;
+    let schema = "db_connect_hiding";
+    for sql in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!(
+            r#"create table {schema}.notes (
+                id int primary key, title text, "Secret Note" text, score int
+            )"#
+        ),
+        format!(
+            r#"insert into {schema}.notes values
+                (1, 'one', 'a', 30), (2, 'two', 'b', 10), (3, 'three', 'c', 20)"#
+        ),
+    ] {
+        connection
+            .execute(&sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+
+    // "id" is the key: it stays, whatever the saved list says.
+    let hidden = [
+        "Secret Note".to_string(),
+        "score".to_string(),
+        "id".to_string(),
+    ];
+    let filters = [Condition {
+        column: "Secret Note".into(),
+        operator: Operator::NotEquals,
+        value: "c".into(),
+    }];
+    let sort = Sort {
+        column: "score".into(),
+        direction: SortDirection::Ascending,
+    };
+    let (_handle, cancellation) = cancellable_read();
+    let page = connection
+        .table_page_showing(
+            schema,
+            "notes",
+            PageRequest {
+                conditions: &filters,
+                sort: Some(&sort),
+                offset: 0,
+                limit: 10,
+                hidden: &hidden,
+            },
+            cancellation,
+        )
+        .await
+        .expect("page without hidden columns");
+    let names = |columns: &[Column]| columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&page.rows.columns), ["id", "title"]);
+    assert_eq!(
+        names(&page.columns),
+        ["id", "title", "Secret Note", "score"]
+    );
+    // Filtered and sorted by hidden columns: score 10 (two), then 30 (one).
+    assert_eq!(
+        page.rows.rows,
+        [
+            vec![Some("2".to_string()), Some("two".to_string())],
+            vec![Some("1".to_string()), Some("one".to_string())],
+        ]
+    );
+    assert!(page.pageable);
+
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
 }

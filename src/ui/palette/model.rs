@@ -13,6 +13,8 @@ pub enum Action {
     ToggleSidebar,
     ToggleInspector,
     ShowFilters,
+    /// ⌥⌘F: the Columns checklist of the table in front.
+    ChooseColumns,
     /// The selected cell's whole value, in the cell viewer.
     ViewCell,
     CopyRowsAsCsv,
@@ -52,6 +54,7 @@ impl Action {
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::ToggleInspector => "Toggle Inspector",
             Self::ShowFilters => "Filter Rows",
+            Self::ChooseColumns => "Show or Hide Columns…",
             Self::ViewCell => "Show Cell Value",
             Self::CopyRowsAsCsv => "Copy Rows as CSV",
             Self::SetNull => "Set Cell to NULL",
@@ -84,6 +87,7 @@ impl Action {
             Self::ToggleSidebar => pick(mac, "⌥⌘S", "Ctrl+Alt+S"),
             Self::ToggleInspector => pick(mac, "⌥⌘I", "Ctrl+Alt+I"),
             Self::ShowFilters => pick(mac, "⌘F", "Ctrl+F"),
+            Self::ChooseColumns => pick(mac, "⌥⌘F", "Ctrl+Alt+F"),
             Self::ViewCell => pick(mac, "⌘Y", "Ctrl+Y"),
             Self::CopyRowsAsCsv => pick(mac, "⇧⌘C", "Ctrl+Shift+C"),
             Self::SetNull => pick(mac, "⌥⌫", "Alt+Backspace"),
@@ -442,7 +446,11 @@ mod tests {
     fn one_list_ranks_tables_databases_queries_and_commands() {
         let items = vec![
             Item::action(Action::OpenDatabase),
-            Item::saved(7, "Orders by month", "select date_trunc('month', placed_at)"),
+            Item::saved(
+                7,
+                "Orders by month",
+                "select date_trunc('month', placed_at)",
+            ),
             Item::database("orders_archive", false),
             Item::table(TableRef::new("public", "order_items")),
             Item::table(TableRef::new("public", "orders")),

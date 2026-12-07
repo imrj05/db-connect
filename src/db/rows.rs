@@ -33,7 +33,10 @@ pub struct RowSet {
 /// A page of table rows, or a capped preview when the scan has no usable key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TablePage {
+    /// The columns read: all of them but the hidden ones.
     pub rows: RowSet,
+    /// Every column the table has, hidden or not, primary key marked.
+    pub columns: Vec<Column>,
     /// Whether the full scan has a primary key usable for paging.
     pub pageable: bool,
 }
@@ -160,10 +163,39 @@ impl Connection {
         sort: Option<&Sort>,
         offset: usize,
         limit: usize,
+        cancellation: ReadCancellation,
+    ) -> Result<TablePage, DbError> {
+        let request = PageRequest {
+            conditions,
+            sort,
+            offset,
+            limit,
+            hidden: &[],
+        };
+        self.table_page_showing(schema, table, request, cancellation)
+            .await
+    }
+
+    /// [`Self::table_page`] without the `hidden` columns in its SELECT. The
+    /// primary key is always read: rows are written back by it, and part of a
+    /// key could match other rows. Filters and the sort may still name a
+    /// hidden column.
+    pub async fn table_page_showing(
+        &self,
+        schema: &str,
+        table: &str,
+        request: PageRequest<'_>,
         mut cancellation: ReadCancellation,
     ) -> Result<TablePage, DbError> {
+        let PageRequest {
+            conditions,
+            sort,
+            offset,
+            limit,
+            hidden,
+        } = request;
         let (fetch_limit, offset) = page_bounds(limit, offset)?;
-        let (columns, fetched, pageable) = self
+        let (columns, shown, fetched, pageable) = self
             .read_transaction(Access::ReadOnly, Some(&mut cancellation), async |tx| {
                 let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
                 // Acquire the scan's read locks before examining its primary key.
@@ -175,7 +207,8 @@ impl Connection {
                 let (columns, key) = Self::read_page_columns(&mut **tx, schema, table).await?;
                 let pageable = !key.is_empty();
                 let filter = where_clause(conditions, &columns).map_err(DbError::Failed)?;
-                let statement = page_statement(&relation, &columns, &filter, sort, &key)?;
+                let shown = shown_columns(&columns, hidden);
+                let statement = page_statement(&relation, &columns, &shown, &filter, sort, &key)?;
                 let mut query = sqlx::query(&statement);
                 for value in filter.values {
                     query = query.bind(value);
@@ -186,11 +219,12 @@ impl Connection {
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(|error| page_error(error, sort))?;
-                Ok((columns, fetched, pageable))
+                Ok((columns, shown, fetched, pageable))
             })
             .await?;
         Ok(TablePage {
-            rows: to_row_set(columns, fetched, limit)?,
+            rows: to_row_set(shown, fetched, limit)?,
+            columns,
             pageable,
         })
     }
@@ -428,9 +462,32 @@ fn page_bounds(limit: usize, offset: usize) -> Result<(i64, i64), DbError> {
     Ok((fetch_limit, offset))
 }
 
+/// What a table page reads, beyond the table: its filters, sort, where it
+/// starts, how many rows, and the columns left out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PageRequest<'a> {
+    pub conditions: &'a [Condition],
+    pub sort: Option<&'a Sort>,
+    pub offset: usize,
+    pub limit: usize,
+    /// Column names left out of the SELECT; key columns are read anyway.
+    pub hidden: &'a [String],
+}
+
+/// `columns` without the `hidden` ones, keeping every primary-key column.
+pub fn shown_columns(columns: &[Column], hidden: &[String]) -> Vec<Column> {
+    columns
+        .iter()
+        .filter(|column| column.primary_key || !hidden.contains(&column.name))
+        .cloned()
+        .collect()
+}
+
+/// `columns` are every column, for checking the sort; `shown` the ones read.
 fn page_statement(
     relation: &str,
     columns: &[Column],
+    shown: &[Column],
     filter: &WhereClause,
     sort: Option<&Sort>,
     key: &[String],
@@ -459,7 +516,7 @@ fn page_statement(
             order.push(format!("{relation}.{} asc nulls last", quote_ident(name)));
         }
     }
-    let mut statement = select_from(relation, columns, &filter.sql);
+    let mut statement = select_from(relation, shown, &filter.sql);
     if !order.is_empty() {
         statement.push_str(" order by ");
         statement.push_str(&order.join(", "));
@@ -476,7 +533,7 @@ fn export_statement(
     sort: Option<&Sort>,
     key: &[String],
 ) -> Result<String, DbError> {
-    let paged = page_statement(relation, columns, filter, sort, key)?;
+    let paged = page_statement(relation, columns, columns, filter, sort, key)?;
     let cut = paged
         .rfind(" limit $")
         .expect("page statements end with their limit");
@@ -569,6 +626,7 @@ mod tests {
         let statement = page_statement(
             r#""s"."t""#,
             &columns,
+            &columns,
             &filter,
             Some(&sort),
             &["bucket".into(), "id".into()],
@@ -594,6 +652,7 @@ mod tests {
         let statement = page_statement(
             r#""s"."t""#,
             &[column("id"), column("bucket")],
+            &[column("id"), column("bucket")],
             &WhereClause::default(),
             Some(&sort),
             &["bucket".into(), "id".into()],
@@ -605,13 +664,55 @@ mod tests {
     }
 
     #[test]
+    fn hidden_columns_are_left_out_of_the_select_but_still_filter_and_sort() {
+        let mut id = column("id");
+        id.primary_key = true;
+        let columns = [id, column("note"), typed("total", "numeric")];
+        let hidden = ["note".to_string(), "total".to_string(), "id".to_string()];
+        let shown = shown_columns(&columns, &hidden);
+        // The key is read even when asked to hide it.
+        let names: Vec<&str> = shown.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, ["id"]);
+
+        let filter = where_clause(&[condition("total", Operator::Greater, "9")], &columns).unwrap();
+        let sort = Sort {
+            column: "note".into(),
+            direction: SortDirection::Ascending,
+        };
+        let statement = page_statement(
+            r#""s"."t""#,
+            &columns,
+            &shown,
+            &filter,
+            Some(&sort),
+            &["id".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            statement,
+            concat!(
+                r#"select "id"::text from "s"."t" where "total" > cast($1 as numeric)"#,
+                r#" order by "s"."t"."note" asc nulls last, "s"."t"."id" asc nulls last"#,
+                r#" limit $2 offset $3"#,
+            )
+        );
+    }
+
+    #[test]
     fn page_rejects_unknown_sort_columns() {
         let sort = Sort {
             column: "missing".into(),
             direction: SortDirection::Ascending,
         };
-        let error = page_statement(r#""s"."t""#, &[], &WhereClause::default(), Some(&sort), &[])
-            .unwrap_err();
+        let error = page_statement(
+            r#""s"."t""#,
+            &[],
+            &[],
+            &WhereClause::default(),
+            Some(&sort),
+            &[],
+        )
+        .unwrap_err();
         assert!(matches!(error, DbError::Failed(message) if message.contains("missing")));
     }
 

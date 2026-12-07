@@ -15,21 +15,24 @@ use crate::ui::query::shortcut;
 use std::rc::Rc;
 
 use gpui::{
-    actions, div, prelude::*, px, App, Context, Entity, EventEmitter, KeyBinding, SharedString,
-    Subscription, Task, Window,
+    actions, anchored, deferred, div, prelude::*, px, App, Context, Entity, EventEmitter,
+    KeyBinding, SharedString, Subscription, Task, Window,
 };
 
 use super::filters::{ApplyFilters, FilterBar};
 use super::model::thousands;
 use super::result::{ResultGrid, SortColumn};
-use crate::db::{self, Condition, Connection, RowSet, Sort, SortDirection, TablePage};
+use crate::db::{self, Column, Condition, Connection, Sort, SortDirection, TablePage};
 use crate::profiles::{Environment, WriteGuard};
 use crate::theme::Theme;
-use crate::ui::components::Button;
+use crate::ui::components::{Button, Checkbox};
 use crate::ui::confirm::Request;
 use crate::ui::tabs::TableRef;
 
-actions!(table_view, [CommitEdits, DiscardEdits, AddRow, CancelLoad]);
+actions!(
+    table_view,
+    [CommitEdits, DiscardEdits, AddRow, CancelLoad, ChooseColumns]
+);
 
 const CONTEXT: &str = "TableView";
 
@@ -39,7 +42,29 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-backspace", DiscardEdits, Some(CONTEXT)),
         KeyBinding::new("secondary-i", AddRow, Some(CONTEXT)),
         KeyBinding::new("secondary-.", CancelLoad, Some(CONTEXT)),
+        KeyBinding::new("alt-secondary-f", ChooseColumns, Some(CONTEXT)),
     ]);
+}
+
+/// The columns shown changed: every hidden column's name, for saving.
+pub struct ColumnsHidden(pub Vec<String>);
+
+/// `hidden` with `name` shown again (`show`) or hidden.
+fn toggled(hidden: &[String], name: &str, show: bool) -> Vec<String> {
+    let mut hidden: Vec<String> = hidden.iter().filter(|h| *h != name).cloned().collect();
+    if !show {
+        hidden.push(name.to_string());
+    }
+    hidden
+}
+
+/// Hide all: every column but the primary key, which is always shown.
+fn all_but_key(columns: &[Column]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|column| !column.primary_key)
+        .map(|column| column.name.clone())
+        .collect()
 }
 
 /// A commit waits for the person to confirm it, or they asked to review
@@ -89,7 +114,7 @@ impl PageRequest {
     fn resolve(
         mut self,
         result: Result<TablePage, db::DbError>,
-    ) -> Result<(VisiblePage, RowSet), FailedRead> {
+    ) -> Result<(VisiblePage, TablePage), FailedRead> {
         match result {
             Ok(page) if page.pageable && self.offset > 0 && page.rows.rows.is_empty() => {
                 // Rows may have been deleted since the previous request.
@@ -114,7 +139,7 @@ impl PageRequest {
                     pageable: page.pageable,
                     has_more: page.rows.truncated,
                 };
-                Ok((visible, page.rows))
+                Ok((visible, page))
             }
             Err(error) => Err(FailedRead {
                 request: self,
@@ -193,10 +218,17 @@ pub struct TableView {
     commit_error: Option<String>,
     /// Reads the table's foreign keys, once, with the first page.
     keys_load: Option<Task<()>>,
+    /// Columns left out of the SELECT; saved per table by the workspace.
+    hidden: Vec<String>,
+    /// Every column the table has, from the last page read.
+    all_columns: Vec<Column>,
+    /// The Columns checklist is open.
+    columns_menu: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<CommitHeld> for TableView {}
+impl EventEmitter<ColumnsHidden> for TableView {}
 
 impl TableView {
     /// A tab for `table`. It reads nothing until [`Self::ensure_loaded`], so
@@ -241,6 +273,9 @@ impl TableView {
             saving: None,
             commit_error: None,
             keys_load: None,
+            hidden: Vec::new(),
+            all_columns: Vec::new(),
+            columns_menu: false,
             _subscriptions,
         }
     }
@@ -467,17 +502,172 @@ impl TableView {
     }
 
     #[cfg(test)]
-    pub(crate) fn show_test_page(&mut self, rows: RowSet, cx: &mut Context<Self>) {
+    pub(crate) fn show_test_page(&mut self, rows: db::RowSet, cx: &mut Context<Self>) {
         let request = Rc::new(PageRequest::default());
         self.state = State::Loading(request.clone());
         self.finish_load(
             request,
             Ok(TablePage {
+                columns: rows.columns.clone(),
                 rows,
                 pageable: true,
             }),
             cx,
         );
+    }
+
+    /// The columns left out, as restored or chosen.
+    #[cfg(test)]
+    pub fn hidden_columns(&self) -> &[String] {
+        &self.hidden
+    }
+
+    /// How many columns the grid leaves out, for the footer's button. Key
+    /// columns are always shown, whatever was saved.
+    pub fn hidden_count(&self) -> usize {
+        self.all_columns
+            .iter()
+            .filter(|column| !column.primary_key && self.hidden.contains(&column.name))
+            .count()
+    }
+
+    /// Restores the columns hidden last time, before the first read.
+    pub fn restore_hidden(&mut self, hidden: Vec<String>) {
+        self.hidden = hidden;
+    }
+
+    /// The Columns checklist is open.
+    #[cfg(test)]
+    pub fn columns_menu_open(&self) -> bool {
+        self.columns_menu
+    }
+
+    /// ⌥⌘F: opens or closes the checklist, once the columns are known.
+    pub fn toggle_columns_menu(&mut self, cx: &mut Context<Self>) {
+        self.columns_menu = !self.columns_menu && !self.all_columns.is_empty();
+        cx.notify();
+    }
+
+    /// The footer's Columns button. It only opens: a click outside the
+    /// checklist, the button included, has already closed it.
+    pub fn open_columns_menu(&mut self, cx: &mut Context<Self>) {
+        self.columns_menu = !self.all_columns.is_empty();
+        cx.notify();
+    }
+
+    /// Shows only the columns not in `hidden`, reading the page again.
+    /// Pending edits keep the rows on screen, as for a new filter.
+    pub fn set_hidden(&mut self, hidden: Vec<String>, cx: &mut Context<Self>) {
+        if hidden == self.hidden || !self.allow_new_rows(cx) {
+            return;
+        }
+        self.hidden = hidden;
+        cx.emit(ColumnsHidden(self.hidden.clone()));
+        let request = self.current_request();
+        self.load(request, cx);
+        cx.notify();
+    }
+
+    /// Show or hide one column by name; key columns always stay.
+    pub fn set_column_shown(&mut self, name: &str, show: bool, cx: &mut Context<Self>) {
+        let hidden = toggled(&self.hidden, name, show);
+        self.set_hidden(hidden, cx);
+    }
+
+    /// The checklist: Show all and Hide all, then a box per column. Key
+    /// columns stay ticked: rows are written back by them.
+    fn columns_menu(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self
+            .all_columns
+            .iter()
+            .filter(|column| column.primary_key || !self.hidden.contains(&column.name))
+            .count();
+        let header =
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(8.0))
+                .pb(px(6.0))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(format!("{shown} of {} shown", self.all_columns.len())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(Button::new("columns-show-all", "Show all").on_click(
+                            cx.listener(|view, _, _, cx| view.set_hidden(Vec::new(), cx)),
+                        ))
+                        .child(
+                            Button::new("columns-hide-all", "Hide all").on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    let hidden = all_but_key(&view.all_columns);
+                                    view.set_hidden(hidden, cx);
+                                },
+                            )),
+                        ),
+                );
+        let list = div()
+            .id("columns-menu-list")
+            .max_h(px(320.0))
+            .overflow_y_scroll()
+            .pt(px(4.0))
+            .flex()
+            .flex_col()
+            .children(self.all_columns.iter().enumerate().map(|(index, column)| {
+                let name = column.name.clone();
+                let showing = column.primary_key || !self.hidden.contains(&column.name);
+                let selector = format!("column-shown {}", column.name);
+                div()
+                    .id(("column-shown-row", index))
+                    .debug_selector(move || selector.clone())
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .child(
+                        Checkbox::new(("column-shown", index), showing, column.name.clone())
+                            .mono()
+                            .disabled(column.primary_key)
+                            .when(!column.primary_key, |checkbox| {
+                                checkbox.on_click(cx.listener(move |view, _, _, cx| {
+                                    view.set_column_shown(&name, !showing, cx);
+                                }))
+                            }),
+                    )
+            }));
+        let menu = div()
+            .id("columns-menu")
+            .debug_selector(|| "columns-menu".to_owned())
+            .w(px(240.0))
+            .py(px(8.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(6.0))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.columns_menu = false;
+                cx.notify();
+            }))
+            .child(header)
+            .child(list);
+        // Opens upward from the footer's Columns button, inside the window.
+        div().absolute().bottom(px(4.0)).right(px(8.0)).child(
+            deferred(
+                anchored()
+                    .anchor(gpui::Corner::BottomRight)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu),
+            )
+            .with_priority(1),
+        )
     }
 
     /// Reads which columns are one-column foreign keys, the first time rows
@@ -565,22 +755,22 @@ impl TableView {
         let connection = self.connection.clone();
         let schema = self.table.schema.clone();
         let name = self.table.name.clone();
+        let hidden = self.hidden.clone();
         let pending = Rc::new(request.clone());
         self.state = State::Loading(pending.clone());
         let (handle, cancellation) = db::cancellable_read();
         self.load_handle = Some(handle);
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let result = db::run(async move {
+                let page = db::PageRequest {
+                    conditions: &request.conditions,
+                    sort: request.sort.as_ref(),
+                    offset: request.offset,
+                    limit: ROW_LIMIT,
+                    hidden: &hidden,
+                };
                 connection
-                    .table_page(
-                        &schema,
-                        &name,
-                        &request.conditions,
-                        request.sort.as_ref(),
-                        request.offset,
-                        ROW_LIMIT,
-                        cancellation,
-                    )
+                    .table_page_showing(&schema, &name, page, cancellation)
                     .await
             })
             .await;
@@ -604,9 +794,12 @@ impl TableView {
         self.filters
             .update(cx, |bar, cx| bar.set_applying(false, cx));
         match Rc::unwrap_or_clone(request).resolve(result) {
-            Ok((page, rows)) => {
+            Ok((page, read)) => {
+                let TablePage { rows, columns, .. } = read;
+                // Filters may use a hidden column too.
+                self.all_columns = columns.clone();
                 self.filters.update(cx, |bar, cx| {
-                    bar.set_columns(rows.columns.clone(), cx);
+                    bar.set_columns(columns, cx);
                     bar.set_applied(page.request.conditions.clone(), cx);
                 });
                 let empty = if page.request.conditions.is_empty() {
@@ -780,6 +973,9 @@ impl Render for TableView {
         let theme = Theme::default();
         let root = div().size_full().flex().flex_col().bg(theme.surface);
         let pending = self.pending_bar(theme, cx);
+        let columns_menu = self
+            .columns_menu
+            .then(|| self.columns_menu(theme, cx).into_any_element());
         let retry = || {
             Button::new("retry-rows", "Retry")
                 .on_click(cx.listener(|view, _, _, cx| view.retry(cx)))
@@ -818,6 +1014,9 @@ impl Render for TableView {
             .on_action(cx.listener(|view, _: &DiscardEdits, _, cx| view.discard(cx)))
             .on_action(cx.listener(|view, _: &AddRow, window, cx| view.add_row(window, cx)))
             .on_action(cx.listener(|view, _: &CancelLoad, _, cx| view.cancel_load(cx)))
+            .on_action(cx.listener(|view, _: &ChooseColumns, _, cx| view.toggle_columns_menu(cx)))
+            .relative()
+            .children(columns_menu)
             .child(self.filters.clone())
             .when_some(failure, |root, failure| {
                 let recover_at_first = failure.request.offset > 0;
@@ -877,7 +1076,7 @@ fn commit_error_text(error: &db::DbError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Operator;
+    use crate::db::{Operator, RowSet};
 
     fn filter() -> Condition {
         Condition {
@@ -889,6 +1088,7 @@ mod tests {
 
     fn empty(pageable: bool) -> TablePage {
         TablePage {
+            columns: Vec::new(),
             rows: RowSet {
                 columns: Vec::new(),
                 rows: Vec::new(),
@@ -896,6 +1096,118 @@ mod tests {
             },
             pageable,
         }
+    }
+
+    #[test]
+    fn toggling_a_column_adds_or_removes_only_its_name() {
+        let hidden = vec!["email".to_string()];
+        assert_eq!(toggled(&hidden, "note", false), ["email", "note"]);
+        assert_eq!(toggled(&hidden, "email", true), Vec::<String>::new());
+        // Hiding twice keeps one entry.
+        assert_eq!(toggled(&hidden, "email", false), ["email"]);
+    }
+
+    #[test]
+    fn hide_all_keeps_the_primary_key() {
+        let column = |name: &str, primary_key| db::Column {
+            name: name.into(),
+            type_name: "text".into(),
+            sql_type: "text".into(),
+            primary_key,
+        };
+        let columns = [
+            column("id", true),
+            column("name", false),
+            column("email", false),
+        ];
+        assert_eq!(all_but_key(&columns), ["name", "email"]);
+    }
+
+    #[gpui::test]
+    fn the_columns_checklist_hides_and_shows_columns(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            TableView::new(
+                TableRef::new("public", "customers"),
+                Connection::unconnected(),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let column = |name: &str, primary_key| db::Column {
+            name: name.into(),
+            type_name: "text".into(),
+            sql_type: "text".into(),
+            primary_key,
+        };
+        let rows = RowSet {
+            columns: vec![
+                column("id", true),
+                column("name", false),
+                column("email", false),
+            ],
+            rows: vec![vec![
+                Some("1".into()),
+                Some("Ada".into()),
+                Some("a@x".into()),
+            ]],
+            truncated: false,
+        };
+        let saved = Rc::new(std::cell::RefCell::new(Vec::<Vec<String>>::new()));
+        let seen = saved.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&view, move |_, event: &ColumnsHidden, _| {
+                seen.borrow_mut().push(event.0.clone())
+            })
+            .detach();
+            window.activate_window();
+            view.update(cx, |view, cx| view.show_test_page(rows, cx));
+            window.focus(view.read(cx).results.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+
+        // ⌥⌘F opens the checklist; it lists every column.
+        cx.simulate_keystrokes("alt-cmd-f");
+        cx.update(|_, cx| assert!(view.read(cx).columns_menu_open()));
+        cx.run_until_parked();
+        let email = cx
+            .debug_bounds("column-shown email")
+            .expect("a box for email");
+        assert!(cx.debug_bounds("column-shown id").is_some());
+
+        // Unticking email hides it, and the choice is handed on for saving.
+        cx.simulate_click(email.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.hidden_columns(), ["email"]);
+            assert_eq!(view.hidden_count(), 1);
+            // Its read leaves the column out.
+            assert!(matches!(view.state, State::Loading(_)));
+        });
+        assert_eq!(saved.borrow().last().unwrap(), &["email"]);
+
+        // Hide all keeps the key; Show all brings everything back.
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.state = State::Ready;
+                let hidden = all_but_key(&view.all_columns);
+                view.set_hidden(hidden, cx);
+            })
+        });
+        cx.update(|_, cx| assert_eq!(view.read(cx).hidden_columns(), ["name", "email"]));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.set_hidden(Vec::new(), cx)));
+        cx.update(|_, cx| assert_eq!(view.read(cx).hidden_count(), 0));
+        assert_eq!(saved.borrow().len(), 3);
+        assert!(saved.borrow().last().unwrap().is_empty());
+
+        // ⌥⌘F again closes it.
+        cx.simulate_keystrokes("alt-cmd-f");
+        cx.update(|_, cx| assert!(!view.read(cx).columns_menu_open()));
     }
 
     #[test]

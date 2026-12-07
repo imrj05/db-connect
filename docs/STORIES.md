@@ -246,7 +246,7 @@ Screens: 18-filters-columns-menu.jpg
 Acceptance:
 - [unit] Hidden columns are saved per table and left out of the SELECT.
 - [snap] A checklist popover with Show all and Hide all.
-Status: todo
+Status: done
 
 ## M4 Query
 
