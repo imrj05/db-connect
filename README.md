@@ -143,6 +143,10 @@ A cell in a one-column foreign key shows a →. Click it to open the table it
 refers to, in a tab of its own, filtered to that row (`id = 4`); the filter
 shows in the bar, where it can be changed or removed.
 
+⌘L (Ctrl+L elsewhere, or **Jump to Column…** in ⌘P) lists the front grid's
+columns with their types; type to filter, and Enter selects that column in
+the current row and scrolls it into view.
+
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary
 key that covers all their rows have **Prev** and **Next** controls for 1,000-row

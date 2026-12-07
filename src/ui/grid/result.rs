@@ -765,6 +765,39 @@ impl ResultGrid {
         })
     }
 
+    /// Each column's name and type, in grid order, for Jump to Column.
+    pub fn column_names(&self) -> Vec<(String, String)> {
+        self.grid.as_ref().map_or_else(Vec::new, |grid| {
+            grid.set
+                .columns
+                .iter()
+                .map(|column| (column.name.clone(), column.type_name.clone()))
+                .collect()
+        })
+    }
+
+    /// ⌘L's choice: selects `column` in the selected row (the first row when
+    /// none is selected) and scrolls sideways just enough to show it whole.
+    pub fn jump_to_column(&mut self, column: usize, cx: &mut Context<Self>) {
+        let Some(grid) = &self.grid else {
+            return;
+        };
+        if column >= grid.widths.len() {
+            return;
+        }
+        Self::reveal_column(grid, &self.sideways, column);
+        let rows = grid.shape(self.added_rows()).0;
+        let row = self.selected.map_or(0, |cell| cell.row);
+        if rows > 0 {
+            if self.selected.is_none() {
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            self.select(Cell { row, column }, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     /// Moves the selection to `column` in the selected row.
     pub fn select_column(&mut self, column: usize, cx: &mut Context<Self>) {
         if let Some(cell) = self.selected {
@@ -1816,6 +1849,70 @@ mod tests {
             rows: vec![vec![Some("a".repeat(50)), Some("b".repeat(50))]; 1_000],
             truncated: true,
         }
+    }
+
+    #[gpui::test]
+    fn jumping_to_a_column_selects_it_and_scrolls_it_into_view(cx: &mut TestAppContext) {
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        cx.simulate_resize(size(px(410.0), px(300.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            grid.update(cx, |grid, cx| grid.set_table_rows(rows(), None, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let names: Vec<String> = grid
+                .read(cx)
+                .column_names()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(names, ["first", "second"]);
+        });
+
+        // "second" starts off screen to the right.
+        let (expected, before) = cx.update(|_, cx| {
+            let view = grid.read(cx);
+            let layout = view.grid.as_ref().unwrap();
+            let before = -f32::from(view.sideways.offset().x);
+            let expected = model::revealed_offset(
+                before,
+                f32::from(view.sideways.bounds().size.width),
+                layout.gutter,
+                &layout.widths,
+                1,
+            );
+            (expected, before)
+        });
+        assert_eq!(before, 0.0);
+        let expected = expected.expect("the second column needs a scroll");
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.jump_to_column(1, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            // The scroll handle keeps whole pixels.
+            assert!((-f32::from(view.sideways.offset().x) - expected).abs() <= 0.5);
+            assert_eq!(view.selected, Some(Cell { row: 0, column: 1 }));
+        });
+
+        // From a selected row, the row stays; back to the first column the
+        // row numbers come back into view.
+        cx.update(|_, cx| {
+            grid.update(cx, |grid, cx| {
+                grid.select(Cell { row: 5, column: 1 }, cx);
+                grid.jump_to_column(0, cx);
+            })
+        });
+        cx.update(|_, cx| {
+            let view = grid.read(cx);
+            assert_eq!(view.selected, Some(Cell { row: 5, column: 0 }));
+            assert_eq!(view.sideways.offset().x, px(0.0));
+        });
+        // A column that isn't there changes nothing.
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.jump_to_column(9, cx)));
+        cx.update(|_, cx| {
+            assert_eq!(grid.read(cx).selected, Some(Cell { row: 5, column: 0 }))
+        });
     }
 
     fn customer_key() -> ForeignKey {

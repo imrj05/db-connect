@@ -50,6 +50,8 @@ pub enum IconKind {
     Variable,
     /// A pop-up button, such as the footer's schema choice.
     ChevronUpDown,
+    /// A grid column, in Jump to Column.
+    ViewColumns,
 }
 
 /// How much emphasis an icon carries; decides the colour baked into the SVG.
@@ -65,7 +67,7 @@ pub enum IconTone {
     OnAccent,
 }
 
-const ALL: [IconKind; 22] = [
+const ALL: [IconKind; 23] = [
     IconKind::Check,
     IconKind::ChevronDown,
     IconKind::ChevronLeft,
@@ -88,6 +90,7 @@ const ALL: [IconKind; 22] = [
     IconKind::Square3Stack3d,
     IconKind::Variable,
     IconKind::ChevronUpDown,
+    IconKind::ViewColumns,
 ];
 
 impl IconKind {
@@ -120,6 +123,7 @@ impl IconKind {
             Self::Square3Stack3d => "square-3-stack-3d",
             Self::Variable => "variable",
             Self::ChevronUpDown => "chevron-up-down",
+            Self::ViewColumns => "view-columns",
         }
     }
 
@@ -153,6 +157,7 @@ impl IconKind {
             Self::Square3Stack3d => outline(icon_name::Square3Stack3d),
             Self::Variable => outline(icon_name::Variable),
             Self::ChevronUpDown => outline(icon_name::ChevronUpDown),
+            Self::ViewColumns => outline(icon_name::ViewColumns),
         }
     }
 }

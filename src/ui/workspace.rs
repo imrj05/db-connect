@@ -60,7 +60,8 @@ actions!(
         OpenPalette,
         OpenConnection,
         OpenExport,
-        OpenDatabase
+        OpenDatabase,
+        JumpToColumn
     ]
 );
 
@@ -82,6 +83,8 @@ enum PaletteKind {
     Databases,
     /// ⌘⇧K: saved connections.
     Connections,
+    /// ⌘L: the front grid's columns.
+    Columns,
 }
 
 /// ⌘⇧K's list: every saved connection, grouped by environment as on the
@@ -198,6 +201,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-e", OpenExport, Some(CONTEXT)),
         KeyBinding::new("secondary-k", OpenDatabase, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
+        KeyBinding::new("secondary-l", JumpToColumn, Some(CONTEXT)),
         KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
@@ -1249,6 +1253,54 @@ impl Workspace {
         }));
     }
 
+    /// ⌘L: the front grid's columns, filtering as you type; choosing one
+    /// selects it in the current row and scrolls it into view.
+    fn toggle_column_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_palette_of(PaletteKind::Columns, window, cx) {
+            return;
+        }
+        let Some(results) = self.active_results(cx) else {
+            return;
+        };
+        let items: Vec<Item> = results
+            .read(cx)
+            .column_names()
+            .iter()
+            .enumerate()
+            .map(|(index, (name, type_name))| Item::column(index, name, type_name))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let palette = cx.new(|cx| CommandPalette::new(items, None, "Jump to a column", cx));
+        let subscription = cx.subscribe_in(
+            &palette,
+            window,
+            |workspace, _, event: &PaletteEvent, window, cx| match event {
+                PaletteEvent::Dismissed => workspace.close_palette(window, cx),
+                PaletteEvent::Chosen(Command::ShowColumn(index)) => {
+                    workspace.close_palette(window, cx);
+                    workspace.show_column(*index, window, cx);
+                }
+                PaletteEvent::Chosen(_) => {}
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&palette, cx));
+        self.palette = Some((palette, subscription));
+        self.palette_kind = PaletteKind::Columns;
+        cx.notify();
+    }
+
+    /// Selects column `index` of the grid in front and focuses the grid, so
+    /// the arrows carry on from there.
+    fn show_column(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(results) = self.active_results(cx) {
+            results.update(cx, |results, cx| results.jump_to_column(index, cx));
+            window.focus(&results.read(cx).focus_handle().clone());
+        }
+    }
+
     /// ⌘⇧K: the saved connections, each with its environment's colour.
     /// Choosing one opens it in a window of its own, or brings forward the
     /// window it's already open in.
@@ -1438,6 +1490,12 @@ impl Workspace {
         }
         if table_tab {
             actions.push(Action::ShowFilters);
+        }
+        if self
+            .active_results(cx)
+            .is_some_and(|results| !results.read(cx).column_names().is_empty())
+        {
+            actions.push(Action::JumpToColumn);
         }
         let busy = self
             .active_query()
@@ -1728,6 +1786,7 @@ impl Workspace {
             Command::Run(action) => self.run_action(action, window, cx),
             Command::OpenDatabase(name) => self.open_database(name, window, cx),
             Command::OpenProfile(id) => self.open_profile(id, window, cx),
+            Command::ShowColumn(index) => self.show_column(index, window, cx),
         }
     }
 
@@ -1787,6 +1846,7 @@ impl Workspace {
             Action::LockWrites => self.set_writes_unlocked(false, cx),
             Action::OpenDatabase => self.toggle_database_picker(window, cx),
             Action::OpenConnection => self.toggle_connection_picker(window, cx),
+            Action::JumpToColumn => self.toggle_column_picker(window, cx),
             Action::Disconnect => self.disconnect(window, cx),
         }
     }
@@ -3284,6 +3344,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|workspace, _: &OpenConnection, window, cx| {
                 workspace.toggle_connection_picker(window, cx)
+            }))
+            .on_action(cx.listener(|workspace, _: &JumpToColumn, window, cx| {
+                workspace.toggle_column_picker(window, cx)
             }))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)

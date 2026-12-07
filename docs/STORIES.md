@@ -238,7 +238,7 @@ Screens: 18-filters-columns-menu.jpg
 Acceptance:
 - [unit] It reuses `revealed_offset` to scroll the column into view.
 - [snap] A small list of the columns filters as I type.
-Status: todo
+Status: done
 
 ### S-028 Choose the columns to show
 As the user, I press ⌥⌘F and untick the columns I don't want in the grid.

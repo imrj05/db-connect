@@ -38,6 +38,8 @@ pub enum Action {
     OpenDatabase,
     /// ⌘⇧K: another saved connection.
     OpenConnection,
+    /// ⌘L: a column of the grid in front.
+    JumpToColumn,
     Disconnect,
 }
 
@@ -68,6 +70,7 @@ impl Action {
             Self::LockWrites => "Lock Writes (Read-Only)",
             Self::OpenDatabase => "Open Database…",
             Self::OpenConnection => "Open Connection…",
+            Self::JumpToColumn => "Jump to Column…",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -94,6 +97,7 @@ impl Action {
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
             Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
             Self::OpenConnection => pick(mac, "⇧⌘K", "Ctrl+Shift+K"),
+            Self::JumpToColumn => pick(mac, "⌘L", "Ctrl+L"),
             Self::ShowItems
             | Self::ShowQueries
             | Self::ShowHistory
@@ -122,6 +126,8 @@ pub enum Command {
     OpenDatabase(String),
     /// ⌘⇧K's choice: a saved connection, by profile id.
     OpenProfile(u64),
+    /// ⌘L's choice: the front grid's column, by position.
+    ShowColumn(usize),
 }
 
 /// design.md §9: results are grouped tables, then databases, then queries,
@@ -130,6 +136,8 @@ pub enum Command {
 pub enum Group {
     /// Only in ⌘⇧K's picker: saved connections.
     Connections,
+    /// Only in ⌘L's picker: the front grid's columns.
+    Columns,
     Tables,
     /// The server's other databases, opened in a window of their own.
     Databases,
@@ -141,6 +149,7 @@ impl Group {
     pub fn label(self) -> &'static str {
         match self {
             Self::Connections => "Connections",
+            Self::Columns => "Columns",
             Self::Databases => "Databases",
             Self::Tables => "Tables",
             Self::Queries => "Saved Queries",
@@ -152,6 +161,7 @@ impl Group {
     fn limit(self) -> usize {
         match self {
             Self::Connections => 500,
+            Self::Columns => 2_000,
             Self::Databases => 500,
             Self::Tables => 50,
             Self::Queries => 20,
@@ -231,6 +241,19 @@ impl Item {
             icon: IconKind::CircleStack,
             environment: Some(profile.environment),
             command: Command::OpenProfile(profile.id),
+        }
+    }
+
+    /// Column `index` of the grid in front, with its type after the name.
+    pub fn column(index: usize, name: &str, type_name: &str) -> Self {
+        Self {
+            group: Group::Columns,
+            label: name.to_string(),
+            context: type_name.to_string(),
+            shortcut: "",
+            icon: IconKind::ViewColumns,
+            environment: None,
+            command: Command::ShowColumn(index),
         }
     }
 
@@ -470,6 +493,22 @@ mod tests {
         // Enter goes to the best match anywhere: the table named exactly.
         let exact = filter(&items, "orders");
         assert_eq!(items[exact[best(&exact)].item].label, "orders");
+    }
+
+    #[test]
+    fn columns_filter_by_name_and_jump_by_position() {
+        let items = vec![
+            Item::column(0, "id", "int4"),
+            Item::column(1, "customer_id", "int4"),
+            Item::column(2, "placed_at", "timestamptz"),
+        ];
+        assert_eq!(items[2].context, "timestamptz");
+        let hits = filter(&items, "cust");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(items[hits[0].item].command, Command::ShowColumn(1));
+        // An empty query lists them in grid order.
+        let all: Vec<usize> = filter(&items, "").iter().map(|hit| hit.item).collect();
+        assert_eq!(all, [0, 1, 2]);
     }
 
     #[test]

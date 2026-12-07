@@ -284,6 +284,7 @@ checkbox above.
 - [x] Follow a foreign key from a cell (S-024, 2026-12-07).
 - [x] Open Anything: tables, databases, saved queries and commands in ⌘P (S-025, 2026-12-07).
 - [x] Switch to a saved connection with ⌘⇧K (S-026, 2026-12-07).
+- [x] Jump to a column with ⌘L (S-027, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -387,6 +388,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Jump to a column (S-027). ⌘L opens the palette with the
+  front grid's columns (table tab or query results), each with its type and a
+  column icon, filtering as you type. Choosing one selects it in the current
+  row (the first, when none is) and scrolls sideways just enough to show it,
+  through the same `revealed_offset` the arrow keys use; focus goes back to
+  the grid. ⌘P lists "Jump to Column…" with ⌘L when a grid has columns.
+  Tests: a GPUI test that jumping to the off-screen column scrolls by
+  `revealed_offset` (to the pixel) and keeps the selected row, and the column
+  list's filtering. On macOS, "plac" found `placed_at` and Enter selected it.
 
 - **2026-12-07** — Switch connections with ⌘⇧K (S-026). ⌘⇧K, which used to
   bring up the Welcome window, now opens a palette of saved connections,
