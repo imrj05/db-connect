@@ -35,6 +35,11 @@ which decides how writes are guarded, and may have a **Colour**. The colour
 marks the profile's dot on Welcome and tints the toolbar's environment bar;
 the environment's word is always shown beside it.
 
+Welcome lists each profile with its name and `host : database`. Give profiles
+a **Group** to list them under a heading of your own (groups come first, A to
+Z); the rest are listed under their environment. The search box matches a
+profile's name, host, database, user, environment or group.
+
 Welcome stays open when a workspace opens. From a connected window, choose
 **Open Connection** (⇧⌘K on macOS) to bring it back. Opening the same database
 focuses its existing workspace. To apply a different TLS mode or environment to

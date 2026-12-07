@@ -148,6 +148,27 @@ impl Swatch {
 pub struct ProfileOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Swatch>,
+    /// A heading of the person's own on Welcome; none lists the profile
+    /// under its environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// A heading on Welcome: a group the person named, or an environment for
+/// the profiles in none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heading {
+    Group(String),
+    Environment(Environment),
+}
+
+impl Heading {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Group(name) => name.clone(),
+            Self::Environment(environment) => environment.word().to_string(),
+        }
+    }
 }
 
 /// Everything about a connection except its password.
@@ -171,6 +192,15 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Its group, if it has one that isn't blank.
+    pub fn group(&self) -> Option<&str> {
+        self.options
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+    }
+
     /// The credential store account its password is filed under.
     pub fn secret_account(&self) -> String {
         secret_account(self.id)
@@ -271,22 +301,41 @@ impl Profiles {
         self.file.last_used.and_then(|id| self.get(id))
     }
 
-    /// design.md §3: grouped by environment (local first, production last),
-    /// by name within a group; empty groups left out.
-    pub fn grouped(&self) -> Vec<(Environment, Vec<&Profile>)> {
-        Environment::ALL
-            .into_iter()
-            .filter_map(|environment| {
-                let mut profiles: Vec<&Profile> = self
-                    .file
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.environment == environment)
-                    .collect();
-                profiles.sort_by_key(|profile| (profile.name.to_lowercase(), profile.id));
-                (!profiles.is_empty()).then_some((environment, profiles))
-            })
-            .collect()
+    /// The person's groups first, A to Z, then design.md §3's environments
+    /// (local first, production last) for profiles in no group; by name
+    /// within each; empty headings left out. Group names match whatever
+    /// their case, and the first spelling saved names the heading.
+    pub fn grouped(&self) -> Vec<(Heading, Vec<&Profile>)> {
+        let by_name = |profiles: &mut Vec<&Profile>| {
+            profiles.sort_by_key(|profile| (profile.name.to_lowercase(), profile.id))
+        };
+        let mut groups: Vec<(Heading, Vec<&Profile>)> = Vec::new();
+        for profile in &self.file.profiles {
+            let Some(group) = profile.group() else {
+                continue;
+            };
+            match groups.iter_mut().find(|(heading, _)| {
+                matches!(heading, Heading::Group(name) if name.to_lowercase() == group.to_lowercase())
+            }) {
+                Some((_, profiles)) => profiles.push(profile),
+                None => groups.push((Heading::Group(group.to_string()), vec![profile])),
+            }
+        }
+        groups.sort_by_key(|(heading, _)| heading.title().to_lowercase());
+        for (_, profiles) in &mut groups {
+            by_name(profiles);
+        }
+        groups.extend(Environment::ALL.into_iter().filter_map(|environment| {
+            let mut profiles: Vec<&Profile> = self
+                .file
+                .profiles
+                .iter()
+                .filter(|profile| profile.group().is_none() && profile.environment == environment)
+                .collect();
+            by_name(&mut profiles);
+            (!profiles.is_empty()).then_some((Heading::Environment(environment), profiles))
+        }));
+        groups
     }
 
     /// Saves a new profile and returns its id.
@@ -445,20 +494,49 @@ mod tests {
         profiles.add(draft("zeta", Environment::Local));
         profiles.add(draft("Billing", Environment::Production));
         profiles.add(draft("alpha", Environment::Local));
-        let groups: Vec<(Environment, Vec<&str>)> = profiles
-            .grouped()
-            .into_iter()
-            .map(|(environment, list)| {
-                (environment, list.iter().map(|p| p.name.as_str()).collect())
-            })
-            .collect();
         assert_eq!(
-            groups,
+            names(&profiles),
             [
-                (Environment::Local, vec!["alpha", "zeta"]),
-                (Environment::Production, vec!["Billing"]),
+                (Heading::Environment(Environment::Local), vec!["alpha", "zeta"]),
+                (Heading::Environment(Environment::Production), vec!["Billing"]),
             ]
         );
+    }
+
+    fn names(profiles: &Profiles) -> Vec<(Heading, Vec<&str>)> {
+        profiles
+            .grouped()
+            .into_iter()
+            .map(|(heading, list)| (heading, list.iter().map(|p| p.name.as_str()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn named_groups_come_first_and_ignore_case_and_blanks() {
+        let mut profiles = Profiles::default();
+        let in_group = |name: &str, environment, group: &str| {
+            let mut draft = draft(name, environment);
+            draft.options.group = Some(group.to_string());
+            draft
+        };
+        profiles.add(in_group("orders prod", Environment::Production, "Shop"));
+        profiles.add(in_group("billing", Environment::Staging, "Accounts"));
+        profiles.add(in_group("orders dev", Environment::Development, "shop"));
+        profiles.add(in_group("scratch", Environment::Local, "   "));
+        profiles.add(draft("local app", Environment::Local));
+        assert_eq!(
+            names(&profiles),
+            [
+                (Heading::Group("Accounts".into()), vec!["billing"]),
+                (Heading::Group("Shop".into()), vec!["orders dev", "orders prod"]),
+                (
+                    Heading::Environment(Environment::Local),
+                    vec!["local app", "scratch"]
+                ),
+            ]
+        );
+        assert_eq!(Heading::Group("Shop".into()).title(), "Shop");
+        assert_eq!(Heading::Environment(Environment::Production).title(), "PROD");
     }
 
     #[test]

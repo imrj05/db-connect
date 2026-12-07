@@ -364,7 +364,7 @@ Screens: 01-welcome.jpg
 Acceptance:
 - [unit] Groups are saved in `profiles.json`; search matches name, host and database.
 - [snap] Rows show an engine badge, the name, and `host : database`.
-Status: todo
+Status: done
 
 ### S-052 Connect over SSH
 As the user, I turn on Over SSH and give the server, user, and a password or

@@ -298,6 +298,7 @@ checkbox above.
 - [x] Create a database from ⌘K's New… (S-041, 2026-12-07).
 - [x] Reconnect after the server drops the connection; ⌘R reloads the table tab (S-042, 2026-12-07).
 - [x] A colour for each connection, on Welcome and in the toolbar (S-050, 2026-12-07).
+- [x] Group connections on Welcome; rows show `host : database` (S-051, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -404,6 +405,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Groups on Welcome (S-051). `ProfileOptions.group` names a
+  heading; `Profiles::grouped` now returns `Heading`s: the person's groups
+  first (A to Z, matched whatever their case, a blank group counting as
+  none), then the environments for profiles in no group. A row in a named
+  group carries its environment's word, so the environment still shows. Rows
+  are two lines: the name, then `host : database`, with a "PG" badge. Search
+  already matched name, host, database and user; it now matches the group
+  too. Tests: grouping order and case, a blank group, host search, and the
+  sheet saving a trimmed group. Checked in the dev app: "Billing staging" in
+  group "Billing", and a host search narrowing and emptying the list.
 - **2026-12-07** — Connection colour (S-050). The environment already serves
   as the tag and drives the write rules; a profile can now also have a
   colour, one of eight `Swatch`es or none. New per-profile settings go in

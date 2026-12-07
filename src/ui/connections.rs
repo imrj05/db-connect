@@ -17,7 +17,7 @@ use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
-use crate::profiles::{Draft, Environment, Profile, ProfileOptions, Profiles, Swatch};
+use crate::profiles::{Draft, Environment, Heading, Profile, ProfileOptions, Profiles, Swatch};
 use crate::secrets::{self, Secrets};
 use crate::theme::Theme;
 
@@ -220,6 +220,7 @@ pub struct ConnectionForm {
     focus_field: Option<FocusHandle>,
     _sheet_listeners: Vec<Subscription>,
     name: Entity<TextField>,
+    group: Entity<TextField>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     database: Entity<TextField>,
@@ -258,6 +259,7 @@ impl ConnectionForm {
     ) -> Self {
         let search = cx.new(|cx| TextField::new("Search connections", cx));
         let name = cx.new(|cx| TextField::new("database on host", cx));
+        let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
         let host = cx.new(|cx| TextField::new("localhost", cx).with_text("localhost"));
         let port = cx.new(|cx| TextField::new("5432", cx).with_text("5432"));
         let database = cx.new(|cx| TextField::new("database", cx));
@@ -273,7 +275,7 @@ impl ConnectionForm {
             }),
             cx.subscribe(&search, |form, _, _: &Submitted, cx| form.open_selected(cx)),
         ];
-        for field in [&name, &host, &port, &database, &user, &password] {
+        for field in [&name, &group, &host, &port, &database, &user, &password] {
             field_listeners.extend([
                 cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)),
                 cx.subscribe(field, |form, _, _: &Cancelled, cx| form.dismiss_sheet(cx)),
@@ -293,6 +295,7 @@ impl ConnectionForm {
             focus_field: None,
             _sheet_listeners: Vec::new(),
             name,
+            group,
             host,
             port,
             database,
@@ -401,6 +404,9 @@ impl ConnectionForm {
         self.notice = None;
         self.tls_picker = None;
         self.password_unavailable = false;
+        let group = profile
+            .and_then(|profile| profile.options.group.clone())
+            .unwrap_or_default();
         let (name, host, port, database, user, password) = if let Some(profile) = profile {
             self.environment = profile.environment;
             self.color = profile.options.color;
@@ -431,6 +437,7 @@ impl ConnectionForm {
         };
         for (field, value) in [
             (&self.name, name),
+            (&self.group, group.as_str()),
             (&self.host, host),
             (&self.port, &port.to_string()),
             (&self.database, database),
@@ -525,7 +532,11 @@ impl ConnectionForm {
             user: config.user.clone(),
             tls_mode: config.tls_mode,
             save_password: self.save_password,
-            options: ProfileOptions { color: self.color },
+            options: ProfileOptions {
+                color: self.color,
+                group: Some(self.group.read(cx).text().trim().to_string())
+                    .filter(|group| !group.is_empty()),
+            },
         };
         let id = match sheet {
             Sheet::Edit(id) if self.profiles.update(id, draft.clone()) => id,
@@ -903,6 +914,7 @@ fn matches_search(profile: &Profile, query: &str) -> bool {
         &profile.user,
         profile.environment.label(),
         profile.environment.word(),
+        profile.group().unwrap_or_default(),
         "PostgreSQL",
         "PG",
     ]
@@ -911,19 +923,19 @@ fn matches_search(profile: &Profile, query: &str) -> bool {
 }
 
 impl ConnectionForm {
-    fn visible_groups(&self, cx: &App) -> Vec<(Environment, Vec<&Profile>)> {
+    fn visible_groups(&self, cx: &App) -> Vec<(Heading, Vec<&Profile>)> {
         let query = self.search.read(cx).text().trim().to_lowercase();
         self.profiles
             .grouped()
             .into_iter()
-            .filter_map(|(environment, mut profiles)| {
+            .filter_map(|(heading, mut profiles)| {
                 profiles.retain(|profile| matches_search(profile, &query));
-                (!profiles.is_empty()).then_some((environment, profiles))
+                (!profiles.is_empty()).then_some((heading, profiles))
             })
             .collect()
     }
 
-    fn visible_selection(&self, groups: &[(Environment, Vec<&Profile>)]) -> Option<u64> {
+    fn visible_selection(&self, groups: &[(Heading, Vec<&Profile>)]) -> Option<u64> {
         self.selected
             .filter(|id| {
                 groups
@@ -1031,27 +1043,31 @@ impl ConnectionForm {
             );
         }
 
-        for (environment, profiles) in groups {
-            let color = environment_color(theme, environment);
+        for (heading, profiles) in groups {
             list = list.child(
                 div()
                     .flex_shrink_0()
                     .pt(px(10.0))
                     .pb(px(4.0))
                     .px(px(8.0))
+                    .truncate()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.sidebar_text_muted)
-                    .child(environment.word()),
+                    .child(heading.title()),
             );
             for profile in profiles {
                 let id = profile.id;
+                let color = environment_color(theme, profile.environment);
+                // In a group of the person's own, the environment's word goes
+                // on the row, so it's never only a colour.
+                let word = matches!(heading, Heading::Group(_)).then(|| profile.environment.word());
                 let selected = selected == Some(id);
                 let active = selected && focused;
                 list = list.child(
                     div()
                         .id(ElementId::Name(format!("profile-{id}").into()))
-                        .h(px(28.0))
+                        .h(px(40.0))
                         .flex_shrink_0()
                         .px(px(8.0))
                         .flex()
@@ -1090,19 +1106,56 @@ impl ConnectionForm {
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .truncate()
-                                .font_family("Menlo")
-                                .text_size(px(12.0))
-                                .text_color(if active {
-                                    theme.selection_text
-                                } else {
-                                    theme.sidebar_text
-                                })
-                                .child(profile.name.clone()),
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_family("Menlo")
+                                        .text_size(px(12.0))
+                                        .text_color(if active {
+                                            theme.selection_text
+                                        } else {
+                                            theme.sidebar_text
+                                        })
+                                        .child(profile.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(if active {
+                                            theme.selection_text
+                                        } else {
+                                            theme.sidebar_text_muted
+                                        })
+                                        .child(format!(
+                                            "{} : {}",
+                                            profile.host, profile.database
+                                        )),
+                                ),
                         )
+                        .children(word.map(|word| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if active { theme.selection_text } else { color })
+                                .child(word)
+                        }))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .rounded(px(3.0))
+                                .border_1()
+                                .border_color(if active {
+                                    theme.selection_text
+                                } else {
+                                    theme.border
+                                })
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(if active {
                                     theme.selection_text
                                 } else {
@@ -1618,7 +1671,12 @@ impl ConnectionForm {
                     .child(field("Name", &self.name))
                     .child(field("Database", &self.database)),
             )
-            .child(row(1).flex_col().child(self.environment_picker(theme, cx)))
+            .child(
+                row(1)
+                    .flex_col()
+                    .child(self.environment_picker(theme, cx))
+                    .child(div().pt_1().child(field("Group", &self.group))),
+            )
             .child(
                 row(2)
                     .gap_3()
@@ -1945,13 +2003,18 @@ mod tests {
         cx.update(|_, cx| {
             form.update(cx, |form, cx| {
                 assert_eq!(form.color, Some(Swatch::Purple));
-                for (field, text) in [(&form.database, "app"), (&form.user, "me")] {
+                for (field, text) in [
+                    (&form.database, "app"),
+                    (&form.user, "me"),
+                    (&form.group, "  Billing "),
+                ] {
                     field.update(cx, |field, cx| field.set_text(text, cx));
                 }
                 form.save(cx);
                 let profile = form.profiles.grouped()[0].1[0].clone();
                 assert_eq!(profile.options.color, Some(Swatch::Purple));
                 assert_eq!(Target::of_profile(&profile).color, Some(Swatch::Purple));
+                assert_eq!(profile.group(), Some("Billing"));
             })
         });
     }
@@ -1973,6 +2036,7 @@ mod tests {
         assert!(matches_search(&profile, "bill"));
         assert!(matches_search(&profile, "prod"));
         assert!(matches_search(&profile, "invoices"));
+        assert!(matches_search(&profile, "db.local"));
         assert!(!matches_search(&profile, "staging"));
     }
 
