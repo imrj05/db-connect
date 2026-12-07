@@ -30,6 +30,13 @@ pub struct RowSet {
     pub truncated: bool,
 }
 
+/// A table's size: counted, or the planner's estimate for a large one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowCount {
+    Exact(u64),
+    Estimated(u64),
+}
+
 /// A page of table rows, or a capped preview when the scan has no usable key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TablePage {
@@ -153,6 +160,44 @@ impl Connection {
     ) -> Result<RowSet, DbError> {
         self.read_rows(schema, table, conditions, limit, Some(cancellation))
             .await
+    }
+
+    /// How many rows `schema.table` has: counted exactly, unless the
+    /// planner's estimate is above `estimate_above` (or the count would be
+    /// slow), when the estimate is returned. A table never analyzed has no
+    /// estimate and is counted.
+    pub async fn row_count(
+        &self,
+        schema: &str,
+        table: &str,
+        estimate_above: u64,
+    ) -> Result<RowCount, DbError> {
+        let target = format!("{}.{}", quote_ident(schema), quote_ident(table));
+        let estimate: Option<f32> = sqlx::query_scalar(
+            "select c.reltuples from pg_catalog.pg_class c
+             join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+             where n.nspname = $1 and c.relname = $2",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(DbError::from_sqlx)?;
+        // -1 (PostgreSQL 14+) or 0 with pages: never analyzed.
+        if let Some(estimate) = estimate.filter(|estimate| *estimate >= 0.0) {
+            let estimate = estimate.round() as u64;
+            if estimate > estimate_above {
+                return Ok(RowCount::Estimated(estimate));
+            }
+        }
+        self.read_transaction(super::Access::ReadOnly, None, async |tx| {
+            let count: i64 = sqlx::query_scalar(&format!("select count(*) from {target}"))
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(DbError::from_sqlx)?;
+            Ok(RowCount::Exact(count.max(0) as u64))
+        })
+        .await
     }
 
     /// Reads a page in native PostgreSQL order, with NULLs last. The primary

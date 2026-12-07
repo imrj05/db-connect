@@ -2875,3 +2875,42 @@ async fn a_one_second_query_timeout_stops_a_long_sleep() {
     assert_eq!(db_connect_gpui::db::statement_timeout(), Duration::from_secs(30));
     connection.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn a_table_is_counted_until_its_estimate_passes_the_threshold() {
+    use db_connect_gpui::db::RowCount;
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let connection = Connection::connect(from_env(&password), TIMEOUT).await.unwrap();
+    let schema = "db_connect_counting";
+    connection
+        .execute(&format!("drop schema if exists {schema} cascade"))
+        .await
+        .unwrap();
+    connection.execute(&format!("create schema {schema}")).await.unwrap();
+    connection
+        .execute(&format!(
+            "create table {schema}.items as select n from generate_series(1, 2500) n"
+        ))
+        .await
+        .unwrap();
+
+    // Never analyzed: no estimate, so it is counted whatever the threshold.
+    assert_eq!(
+        connection.row_count(schema, "items", 0).await.unwrap(),
+        RowCount::Exact(2500)
+    );
+    connection.execute(&format!("analyze {schema}.items")).await.unwrap();
+    assert_eq!(
+        connection.row_count(schema, "items", 100_000).await.unwrap(),
+        RowCount::Exact(2500)
+    );
+    match connection.row_count(schema, "items", 1_000).await.unwrap() {
+        RowCount::Estimated(estimate) => assert!((2000..=3000).contains(&estimate), "{estimate}"),
+        exact => panic!("expected an estimate, got {exact:?}"),
+    }
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}

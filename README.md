@@ -303,6 +303,13 @@ applies to the next statement in every window. **Keep connections alive**
 runs `select 1` every minute in each open window so the server and firewalls
 don't drop an idle connection.
 
+**Table**: **Striped rows** tints every other row in table and query
+results. **Row numbers** numbers the rows in the grid's left margin, counting
+on from the page (page 2 starts at 1,001). Below the grid the footer says how
+many rows the table has: an exact count, or the planner's estimate ("of about
+2,000,000") for tables over **Estimate counts above** (100,000 rows by
+default), where counting every row would be slow.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

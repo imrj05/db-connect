@@ -130,6 +130,9 @@ pub fn gutter_width(rows: usize) -> f32 {
     digits as f32 * CHAR_WIDTH + 16.0
 }
 
+/// The gutter without numbers: room for the selection bar and edit dots.
+pub const MARK_GUTTER: f32 = 16.0;
+
 /// One line of a value as the cell draws it. Line breaks and tabs become
 /// spaces and long text is cut, so every row keeps its 28px.
 pub fn display_text(value: &str) -> String {

@@ -181,6 +181,10 @@ struct Grid {
     set: RowSet,
     widths: Vec<f32>,
     gutter: f32,
+    /// The number the first row shows, and whether numbers show at all;
+    /// the gutter's width follows both.
+    first_row: usize,
+    numbers: bool,
 }
 
 impl Grid {
@@ -206,13 +210,23 @@ impl Grid {
                 }
             })
             .collect();
-        let gutter = model::gutter_width(set.rows.len());
-
-        Self {
+        let mut grid = Self {
             set,
             widths,
-            gutter,
-        }
+            gutter: 0.0,
+            first_row: 1,
+            numbers: true,
+        };
+        grid.fit_gutter();
+        grid
+    }
+
+    fn fit_gutter(&mut self) {
+        self.gutter = if self.numbers {
+            model::gutter_width(self.first_row + self.set.rows.len().saturating_sub(1))
+        } else {
+            model::MARK_GUTTER
+        };
     }
 
     fn width(&self) -> f32 {
@@ -256,6 +270,8 @@ struct TableHeader {
 
 pub struct ResultGrid {
     grid: Option<Grid>,
+    /// The number the first row shows (1, or a later page's first).
+    first_row: usize,
     table_header: Option<TableHeader>,
     selected: Option<Cell>,
     focus: FocusHandle,
@@ -291,6 +307,7 @@ impl ResultGrid {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             grid: None,
+            first_row: 1,
             table_header: None,
             selected: None,
             focus: cx.focus_handle(),
@@ -321,8 +338,22 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// The number the first row shows: a later page goes on counting.
+    pub fn set_first_row(&mut self, first: usize, cx: &mut Context<Self>) {
+        self.first_row = first.max(1);
+        if let Some(grid) = &mut self.grid {
+            grid.first_row = self.first_row;
+            grid.fit_gutter();
+        }
+        cx.notify();
+    }
+
     pub fn set_rows(&mut self, set: RowSet, cx: &mut Context<Self>) {
-        self.grid = Some(Grid::new(set, self.table_header.is_some(), &self.resized));
+        let mut grid = Grid::new(set, self.table_header.is_some(), &self.resized);
+        grid.first_row = self.first_row;
+        grid.numbers = crate::settings::current(cx).row_numbers;
+        grid.fit_gutter();
+        self.grid = Some(grid);
         self.match_highlight();
         self.column_resize = None;
         self.selected = None;
@@ -1230,9 +1261,11 @@ impl ResultGrid {
         cx: &mut Context<Self>,
     ) -> Vec<impl IntoElement> {
         let theme = Theme::default();
+        let display = crate::settings::current(cx);
         let Some(grid) = &self.grid else {
             return Vec::new();
         };
+        let first_row = grid.first_row;
         let selected = self.selected;
         let matched = self.matched.clone();
         let mut match_bg = theme.cell_match;
@@ -1300,8 +1333,8 @@ impl ResultGrid {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("+")
                     })
-                    .when(!row_added, |gutter| {
-                        gutter.child(model::thousands(row_index + 1))
+                    .when(!row_added && display.row_numbers, |gutter| {
+                        gutter.child(model::thousands(first_row + row_index))
                     })
                     // A row to delete: a red dot before its number.
                     .when(row_deleted, |gutter| {
@@ -1542,6 +1575,9 @@ impl ResultGrid {
                     .border_color(theme.border_subtle)
                     .font_family(MONO)
                     .text_size(px(13.0))
+                    .when(display.striped_rows && row_index % 2 == 1, |row| {
+                        row.bg(theme.row_stripe)
+                    })
                     .when(row_added, |row| row.bg(theme.row_added_bg))
                     // design.md §8: a row to delete is struck through on red.
                     .when(row_deleted, |row| {
@@ -1722,6 +1758,12 @@ impl ResultGrid {
 impl Render for ResultGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
+        // Settings may have turned row numbers on or off since the rows came.
+        let numbers = crate::settings::current(cx).row_numbers;
+        if let Some(grid) = self.grid.as_mut().filter(|grid| grid.numbers != numbers) {
+            grid.numbers = numbers;
+            grid.fit_gutter();
+        }
 
         let root = div()
             .size_full()
@@ -1892,6 +1934,36 @@ mod tests {
             rows: vec![vec![Some("a".repeat(50)), Some("b".repeat(50))]; 1_000],
             truncated: true,
         }
+    }
+
+    #[gpui::test]
+    fn the_gutter_follows_row_numbers_and_counts_on_from_the_page(cx: &mut TestAppContext) {
+        use crate::settings::Settings;
+        cx.update(|cx| cx.set_global(Settings::default()));
+        let (grid, cx) = cx.add_window_view(|_, cx| ResultGrid::new(cx));
+        let gutter = |grid: &Entity<ResultGrid>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| grid.read(cx).grid.as_ref().unwrap().gutter)
+        };
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.set_rows(rows(), cx)));
+        // 1,000 rows numbered from 1: four digits.
+        assert_eq!(gutter(&grid, cx), model::gutter_width(1_000));
+
+        // Page 34 of 300-row pages starts at 9,901: five digits.
+        cx.update(|_, cx| grid.update(cx, |grid, cx| grid.set_first_row(9_901, cx)));
+        assert_eq!(gutter(&grid, cx), model::gutter_width(10_900));
+
+        // Numbers off: the narrow gutter, picked up on the next draw.
+        cx.update(|_, cx| {
+            crate::settings::update_settings(cx, |settings| {
+                settings.row_numbers = false;
+                settings.striped_rows = true;
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(gutter(&grid, cx), model::MARK_GUTTER);
+        cx.update(|_, cx| crate::settings::update_settings(cx, |settings| settings.row_numbers = true));
+        cx.run_until_parked();
+        assert_eq!(gutter(&grid, cx), model::gutter_width(10_900));
     }
 
     #[gpui::test]

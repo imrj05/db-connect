@@ -62,6 +62,8 @@ pub struct Theme {
     pub row_added_bg: Rgba,
     /// Background of a row a commit will delete.
     pub row_deleted_bg: Rgba,
+    /// Every other row, when Settings stripes them.
+    pub row_stripe: Rgba,
     /// Ring around a cell matching the current search.
     pub cell_match: Rgba,
     /// Scrim behind modals and sheets.
@@ -114,6 +116,7 @@ impl Default for Theme {
             row_added_bg: rgba(0x10b9811f),
             // `env_prod` at 12%: red owns destruction.
             row_deleted_bg: rgba(0xef44441f),
+            row_stripe: rgba(0x1c22300a),
             cell_match: rgb(0xef4444),
             overlay_scrim: rgba(0x0a0e1638),
             sidebar: rgb(0xf2f3f6),

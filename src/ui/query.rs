@@ -745,9 +745,13 @@ impl QueryView {
                 truncated: set.truncated && !self.paged(),
             }
         });
-        self.results.update(cx, |grid, cx| match page {
-            Some(set) => grid.set_rows(set, cx),
-            None => grid.clear(cx),
+        let first = self.result_page * result_pages::PAGE + 1;
+        self.results.update(cx, |grid, cx| {
+            grid.set_first_row(first, cx);
+            match page {
+                Some(set) => grid.set_rows(set, cx),
+                None => grid.clear(cx),
+            }
         });
         cx.notify();
     }

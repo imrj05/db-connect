@@ -131,6 +131,41 @@ pub fn items() -> Vec<Item> {
                 set: |settings, value| settings.keep_alive = value,
             },
         },
+        Item {
+            pane: Pane::Table,
+            id: "striped-rows",
+            label: "Striped rows",
+            help: "Tint every other row in table and query results.",
+            control: Control::Toggle {
+                get: |settings| settings.striped_rows,
+                set: |settings, value| settings.striped_rows = value,
+            },
+        },
+        Item {
+            pane: Pane::Table,
+            id: "row-numbers",
+            label: "Row numbers",
+            help: "Number the rows in the grid's left margin.",
+            control: Control::Toggle {
+                get: |settings| settings.row_numbers,
+                set: |settings, value| settings.row_numbers = value,
+            },
+        },
+        Item {
+            pane: Pane::Table,
+            id: "count-estimate",
+            label: "Estimate counts above",
+            help: "A table with more rows than this shows the planner's estimate \
+                   instead of counting every row.",
+            control: Control::Number {
+                get: |settings| settings.count_estimate_above,
+                set: |settings, value| settings.count_estimate_above = value,
+                min: 0,
+                max: 100_000_000,
+                step: 50_000,
+                unit: "rows",
+            },
+        },
     ]
 }
 

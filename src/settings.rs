@@ -22,6 +22,13 @@ pub struct Settings {
     pub query_timeout_secs: u64,
     /// Ping idle connections so firewalls and the server don't drop them.
     pub keep_alive: bool,
+    /// Every other grid row tinted.
+    pub striped_rows: bool,
+    /// Row numbers in the grid's gutter.
+    pub row_numbers: bool,
+    /// Tables whose planner estimate is above this many rows show that
+    /// estimate instead of an exact `count(*)`.
+    pub count_estimate_above: u64,
 }
 
 impl Default for Settings {
@@ -29,6 +36,9 @@ impl Default for Settings {
         Self {
             query_timeout_secs: 30,
             keep_alive: true,
+            striped_rows: false,
+            row_numbers: true,
+            count_estimate_above: 100_000,
         }
     }
 }
@@ -86,6 +96,11 @@ impl SettingsFile {
 
 impl Global for SettingsFile {}
 
+/// The settings, or the defaults where none were loaded (tests).
+pub fn current(cx: &gpui::App) -> Settings {
+    cx.try_global::<Settings>().cloned().unwrap_or_default()
+}
+
 /// Changes the settings, saves them and redraws every window. Without a
 /// settings file (some tests) the change only lives in memory.
 pub fn update_settings(cx: &mut gpui::App, change: impl FnOnce(&mut Settings)) {
@@ -115,6 +130,8 @@ mod tests {
         let changed = Settings {
             query_timeout_secs: 5,
             keep_alive: false,
+            striped_rows: true,
+            ..Settings::default()
         };
         file.save(&changed).unwrap();
         assert_eq!(SettingsFile::in_dir(dir.path()).load(), changed);

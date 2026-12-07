@@ -33,7 +33,7 @@ pub use read::{
 };
 pub use rows::{
     escape_like, quote_ident, select_statement, shown_columns, where_clause, Condition, Operator,
-    PageRequest, RowSet, RowSink, Sort, SortDirection, TablePage, WhereClause,
+    PageRequest, RowCount, RowSet, RowSink, Sort, SortDirection, TablePage, WhereClause,
 };
 pub use runtime::{run, spawn};
 pub use write::{

@@ -201,6 +201,9 @@ pub struct TableView {
     state: State,
     /// The page on screen, unchanged while a different request is loading or fails.
     page: Option<VisiblePage>,
+    /// The table's size, once counted; read again by ⌘R.
+    total: Option<db::RowCount>,
+    _count_task: Option<Task<()>>,
     results: Entity<ResultGrid>,
     filters: Entity<FilterBar>,
     /// The handle stops the server read; dropping the task stops UI delivery.
@@ -263,6 +266,8 @@ impl TableView {
             connection,
             state: State::Waiting,
             page: None,
+            total: None,
+            _count_task: None,
             results,
             filters,
             load_handle: None,
@@ -718,6 +723,7 @@ impl TableView {
         if !self.allow_new_rows(cx) {
             return;
         }
+        self.total = None;
         let request = match &self.state {
             State::Failed(failure) => failure.request.clone(),
             State::Loading(request) => (**request).clone(),
@@ -826,16 +832,38 @@ impl TableView {
                     "No rows match these filters."
                 };
                 let editable = page.pageable.then(|| self.table.clone());
+                let first = page.request.offset + 1;
+                let unfiltered = page.request.conditions.is_empty();
                 self.results.update(cx, |grid, cx| {
+                    grid.set_first_row(first, cx);
                     grid.set_empty_text(empty, cx);
                     grid.set_table_rows(rows, page.request.sort.clone(), cx);
                     grid.set_editable(editable, cx);
                 });
                 self.page = Some(page);
+                if unfiltered && self.total.is_none() {
+                    self.count_rows(cx);
+                }
             }
             Err(failure) => self.state = State::Failed(failure),
         }
         cx.notify();
+    }
+
+    /// Reads the table's size for the footer, once per load of the tab.
+    fn count_rows(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let (schema, name) = (self.table.schema.clone(), self.table.name.clone());
+        let above = crate::settings::current(cx).count_estimate_above;
+        self._count_task = Some(cx.spawn(async move |this, cx| {
+            let counted =
+                db::run(async move { connection.row_count(&schema, &name, above).await }).await;
+            let _ = this.update(cx, |view, cx| {
+                // A count that failed (or was too slow) just isn't shown.
+                view.total = counted.ok();
+                cx.notify();
+            });
+        }));
     }
 
     /// Whether rows are being read.
@@ -920,6 +948,18 @@ impl TableView {
             .page_summary(page.pageable)
             .unwrap_or_default();
         let mut summary = format!("Page {} · {count}", thousands(page.request.page_number()));
+        // The table's size, while no filter narrows the rows.
+        if page.request.conditions.is_empty() {
+            match self.total {
+                Some(db::RowCount::Exact(total)) => {
+                    summary.push_str(&format!(" of {}", thousands(total as usize)))
+                }
+                Some(db::RowCount::Estimated(total)) => {
+                    summary.push_str(&format!(" of about {}", thousands(total as usize)))
+                }
+                None => {}
+            }
+        }
         if !page.pageable {
             summary.push_str(" · No usable primary key");
         }

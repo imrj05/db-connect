@@ -424,7 +424,7 @@ Screens: 31-settings-table.jpg
 Depends: S-060
 Acceptance:
 - [snap] The grid with stripes and row numbers off and on.
-Status: todo
+Status: done
 
 ### S-063 Choose editor behaviour
 As the user, I choose uppercase keywords, auto-closed brackets, and tabs or

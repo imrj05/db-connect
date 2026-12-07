@@ -305,8 +305,9 @@ checkbox above.
 - [x] Fill the connection sheet from a `postgresql://` URL (S-055, 2026-12-07).
 - [x] A Settings window (⌘,) with panes and search, saved to `settings.json` (S-060, 2026-12-07).
 - [x] Settings: query timeout and keep-alive (S-061, 2026-12-07).
-- [ ] Row numbers count from the page's first row, not from 1 on every page
-  (table and query results).
+- [x] Settings: striped rows, row numbers and estimated counts (S-062, 2026-12-07).
+- [x] Row numbers count from the page's first row, not from 1 on every page
+  (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -410,6 +411,22 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Grid display options (S-062). Settings > Table has
+  **Striped rows** (off), **Row numbers** (on) and **Estimate counts above**
+  (100,000 rows). The grid reads them as it draws, so a change shows in every
+  window at once; with numbers off the gutter shrinks to the 16-point strip
+  that holds edit marks. The gutter now counts from the page's first row in
+  table and query results, so page 2 starts at 1,001. A table read without a
+  filter is followed by a count: `Connection::row_count` uses the planner's
+  `reltuples` when it is above the setting and runs `count(*)` in a read
+  transaction otherwise, and the footer reads "of 1,500" or "of about
+  2,000,000". Tests: a GPUI test that the gutter follows the setting and
+  counts on from the page, and a live test that a table is counted exactly
+  until its estimate passes the threshold. Checked in the dev app: stripes on
+  and numbers off redrew the orders grid at once; page 2 read 1,001 onward
+  and "Page 2 · 500 rows of 1,500". The scratch settings are back to the
+  defaults.
 
 - **2026-12-07** — Query timeout and keep-alive (S-061). The statement
   timeout is now a process-wide value (`db::set_statement_timeout`, read as
