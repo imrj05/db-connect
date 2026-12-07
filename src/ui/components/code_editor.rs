@@ -328,6 +328,20 @@ impl CodeEditor {
         self.edit(cx, |edit| edit.set_text(text));
     }
 
+    /// ⌘I: lays out the selection, or all of the text, as one undo step.
+    pub fn format_sql(&mut self, cx: &mut Context<Self>) {
+        let selected = self.edit.selected_range();
+        let range = if selected.is_empty() {
+            0..self.edit.text().len()
+        } else {
+            selected
+        };
+        let formatted = crate::sql::format(&self.edit.text()[range.clone()]);
+        if formatted != self.edit.text()[range.clone()] {
+            self.edit(cx, |edit| edit.replace_range(range, &formatted));
+        }
+    }
+
     /// The caret's byte offset.
     pub fn cursor(&self) -> usize {
         self.edit.cursor()

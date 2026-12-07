@@ -290,7 +290,7 @@ As the user, I press ⌘I in the editor to reformat the SQL.
 Screens: 19-sql-empty.jpg
 Acceptance:
 - [unit] Formatting keeps every token, comment and string, and is idempotent.
-Status: todo
+Status: done
 
 ### S-035 Build a filter from several conditions
 As the user, I add filter rows (⌘I), turn them on and off (⌘B), switch one

@@ -1529,7 +1529,12 @@ impl Workspace {
         let table_tab = self.active_grid().is_some();
         let mut actions = vec![Action::NewQuery];
         if query_tab {
-            actions.extend([Action::RunCurrent, Action::RunAll, Action::SaveQuery]);
+            actions.extend([
+                Action::RunCurrent,
+                Action::RunAll,
+                Action::SaveQuery,
+                Action::FormatSql,
+            ]);
         }
         if table_tab {
             actions.extend([Action::ShowFilters, Action::ChooseColumns]);
@@ -1880,10 +1885,11 @@ impl Workspace {
                     grid.update(cx, |grid, cx| grid.cancel_load(cx));
                 }
             }
-            Action::RunCurrent | Action::RunAll | Action::SaveQuery => {
+            Action::RunCurrent | Action::RunAll | Action::SaveQuery | Action::FormatSql => {
                 if let Some(query) = self.active_query().cloned() {
                     query.update(cx, |query, cx| match action {
                         Action::SaveQuery => query.save(window, cx),
+                        Action::FormatSql => query.format_sql(cx),
                         _ => query.run(action == Action::RunAll, cx),
                     });
                 }

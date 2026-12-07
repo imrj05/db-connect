@@ -31,7 +31,7 @@ use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
 use crate::result_pages;
 use crate::theme::Theme;
 
-actions!(query, [RunCurrent, RunAll, CancelRun, Save]);
+actions!(query, [RunCurrent, RunAll, CancelRun, Save, FormatSql]);
 
 const CONTEXT: &str = "QueryView";
 
@@ -39,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-enter", RunCurrent, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-enter", RunAll, Some(CONTEXT)),
+        KeyBinding::new("secondary-i", FormatSql, Some(CONTEXT)),
         KeyBinding::new("secondary-.", CancelRun, Some(CONTEXT)),
         KeyBinding::new("secondary-s", Save, Some(CONTEXT)),
     ]);
@@ -544,6 +545,11 @@ impl QueryView {
             )
             .with_priority(1),
         )
+    }
+
+    /// ⌘I: beautifies the selection, or the whole editor.
+    pub fn format_sql(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.format_sql(cx));
     }
 
     /// Keeps `result` and shows its first page.
@@ -1375,6 +1381,7 @@ impl Render for QueryView {
             .on_action(cx.listener(|view, _: &RunAll, _, cx| view.run(true, cx)))
             .on_action(cx.listener(|view, _: &CancelRun, _, cx| view.cancel_run(cx)))
             .on_action(cx.listener(|view, _: &Save, window, cx| view.save(window, cx)))
+            .on_action(cx.listener(|view, _: &FormatSql, _, cx| view.format_sql(cx)))
             .child(
                 div()
                     .h(relative(0.4))
@@ -1583,6 +1590,40 @@ mod tests {
         assert_eq!(state(cx), ("Rows 1,201–1,500 of 1,500".into(), Some("1201".into())));
         cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(false, cx)));
         assert_eq!(state(cx).0, "Rows 901–1,200 of 1,500");
+    }
+
+    #[gpui::test]
+    fn cmd_i_beautifies_and_cmd_z_takes_it_back(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::ui::components::bind_code_editor_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let sql = "select id, name from customers where id > 1";
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.set_text(sql, cx));
+            window.focus(&view.read(cx).editor.focus_handle(cx));
+        });
+        let text = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).editor.read(cx).text().to_string())
+        };
+        cx.simulate_keystrokes("cmd-i");
+        assert_eq!(
+            text(cx),
+            "SELECT\n  id,\n  name\nFROM customers\nWHERE id > 1"
+        );
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text(cx), sql);
     }
 
     #[test]

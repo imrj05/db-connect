@@ -30,6 +30,8 @@ pub enum Action {
     /// Stops the front tab's running query or loading rows.
     CancelQuery,
     SaveQuery,
+    /// ⌘I: lays out the front query tab's SQL.
+    FormatSql,
     ShowItems,
     ShowQueries,
     ShowHistory,
@@ -66,6 +68,7 @@ impl Action {
             Self::RunAll => "Run All Statements",
             Self::CancelQuery => "Cancel Query",
             Self::SaveQuery => "Save Query",
+            Self::FormatSql => "Beautify SQL",
             Self::ShowItems => "Show Items",
             Self::ShowQueries => "Show Saved Queries",
             Self::ShowHistory => "Show Query History",
@@ -99,6 +102,7 @@ impl Action {
             Self::RunAll => pick(mac, "⇧⌘↵", "Ctrl+Shift+Enter"),
             Self::CancelQuery => pick(mac, "⌘.", "Ctrl+."),
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
+            Self::FormatSql => pick(mac, "⌘I", "Ctrl+I"),
             Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
             Self::OpenConnection => pick(mac, "⇧⌘K", "Ctrl+Shift+K"),
             Self::JumpToColumn => pick(mac, "⌘L", "Ctrl+L"),

@@ -267,6 +267,12 @@ A result of more than 300 rows shows a page at a time: the footer says which
 rows are on screen ("Rows 301–600 of 1,500") and has **Prev** and **Next**.
 Exporting a query's results takes every row read, not just the page.
 
+⌘I (Ctrl+I), or **Beautify SQL** in ⌘P, lays out the selection, or the whole
+editor, one clause per line: a SELECT list one item per line, `AND` and `OR`
+indented under `WHERE`, subqueries indented, and a blank line between
+statements. Keywords become upper case; names, strings and comments stay as
+written. ⌘Z undoes it in one step.
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

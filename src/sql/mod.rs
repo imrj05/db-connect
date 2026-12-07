@@ -2,9 +2,11 @@
 //! statements with.
 
 pub mod completion;
+pub mod format;
 pub mod lexer;
 
 pub use completion::{
     complete, insert_text, word_start, Catalog, CatalogEntry, Suggestion, SuggestionKind,
 };
+pub use format::format;
 pub use lexer::{lex, statement_at, statement_span, statements, Token, TokenKind};

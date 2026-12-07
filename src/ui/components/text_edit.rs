@@ -231,6 +231,14 @@ impl EditState {
         }
     }
 
+    /// Replaces `range` with `text` as one undo step, selecting the result.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        self.record(EditKind::Other);
+        let start = range.start;
+        self.splice(Some(range), text);
+        self.selected = start..start + text.len();
+    }
+
     /// Inserts pasted text over the selection, as one undo step.
     pub fn paste(&mut self, text: &str) {
         self.record(EditKind::Other);

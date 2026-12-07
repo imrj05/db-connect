@@ -290,6 +290,7 @@ checkbox above.
 - [x] Message view: each statement's outcome (S-031, 2026-12-07).
 - [x] Row limit pop-up for the editor (S-032, 2026-12-07).
 - [x] Page through SQL editor results in 300s (S-033, 2026-12-07).
+- [x] Beautify SQL with ⌘I (S-034, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -395,6 +396,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Beautify SQL (S-034). `sql::format` re-spaces the lexer's
+  tokens: keywords upper-cased, operator characters that touched kept as one
+  (`::`, `->>`), clauses on their own lines, SELECT and SET lists one item per
+  line, `AND`/`OR` indented under WHERE and HAVING (not BETWEEN's `AND`),
+  `(SELECT …)` and `WITH x AS (…)` indented as blocks, a blank line between
+  statements, and a line comment always ending its line. It never joins two
+  pieces into `--` or `/*`. ⌘I in a query tab, or **Beautify SQL** in ⌘P,
+  formats the selection or the whole text as one undo step. Tests: eight
+  samples keep every token and format to themselves again, layouts for
+  clauses, joins, casts, signs, subqueries and comments, and a GPUI test of
+  ⌘I then ⌘Z. On macOS, ⌘P → Beautify SQL laid out four statements.
 
 - **2026-12-07** — Page through SQL editor results (S-033). The query tab
   keeps every row read (up to the editor's limit) and hands the grid one
