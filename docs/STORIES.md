@@ -204,7 +204,7 @@ Acceptance:
 - [snap] The sidebar has Items, Queries and History tabs, each with a search field.
 - [snap] History is grouped by day, and each entry shows its time and coloured SQL.
 - [unit] Search matches the name and the SQL text.
-Status: todo
+Status: done
 
 ### S-024 Follow a foreign key from a cell
 As the user, I click the → in a foreign-key cell to open the referenced row.

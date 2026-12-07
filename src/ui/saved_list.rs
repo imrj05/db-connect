@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::components::{Button, EmptyState};
+use super::sidebar::matches;
 use super::confirm::Request;
 use crate::saved_queries::{SavedQueries, SavedQuery};
 use crate::theme::Theme;
@@ -70,7 +71,9 @@ pub struct SavedList {
     store: Entity<SavedQueries>,
     /// `(server, database)` the list shows.
     scope: (String, String),
-    /// Ids in scope, in list order.
+    /// The sidebar search; blank shows them all.
+    query: String,
+    /// Ids in scope that match the search, in list order.
     visible: Vec<u64>,
     selected: Option<u64>,
     focus: FocusHandle,
@@ -96,6 +99,7 @@ impl SavedList {
         let mut view = Self {
             store,
             scope,
+            query: String::new(),
             visible: Vec::new(),
             selected: None,
             focus: cx.focus_handle(),
@@ -154,10 +158,20 @@ impl SavedList {
             })
     }
 
+    /// Shows only the queries whose name or SQL matches `query`.
+    pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.query != query {
+            self.query = query.to_string();
+            self.refresh(cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let search = self.query.clone();
         self.visible = self
             .in_scope(cx)
             .into_iter()
+            .filter(|query| matches(&search, &[&query.name, &query.sql]))
             .map(|query| query.id)
             .collect();
         if self
@@ -313,6 +327,13 @@ impl Render for SavedList {
             .on_action(cx.listener(|view, _: &SelectNext, _, cx| view.step(1, cx)))
             .on_action(cx.listener(|view, _: &OpenSelected, _, cx| view.open_selected(cx)));
 
+        if self.visible.is_empty() && !self.query.trim().is_empty() {
+            return root.child(
+                EmptyState::new("No matches")
+                    .description("No saved query's name or SQL has those words.")
+                    .on_sidebar(),
+            );
+        }
         if self.visible.is_empty() {
             let empty = EmptyState::new("No saved queries").description(format!(
                 "Press {} in a query tab to save it here.",
@@ -397,4 +418,35 @@ mod tests {
         assert!(request.message.contains("billing's Queries"));
         assert_eq!(request.verb, "Delete query");
     }
+
+    #[gpui::test]
+    fn search_matches_the_name_and_the_sql(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = cx.new(|_| SavedQueries::open(dir.path()));
+        let scope = ("me@localhost:5432".to_string(), "billing".to_string());
+        let list = cx.new(|cx| SavedList::new(store.clone(), scope, cx));
+        let (monthly, unpaid) = list.update(cx, |list, cx| {
+            (
+                list.add("Monthly revenue", "select sum(total) from orders", cx),
+                list.add("Unpaid", "select * from invoices where paid = false", cx),
+            )
+        });
+        // Another database's query never shows.
+        store.update(cx, |store, _| {
+            store.add("Monthly elsewhere", "select 1", "me@localhost:5432", "other")
+        });
+
+        let shown = |query: &str, cx: &mut gpui::TestAppContext| {
+            list.update(cx, |list, cx| {
+                list.set_query(query, cx);
+                list.visible.clone()
+            })
+        };
+        assert_eq!(shown("", cx), [monthly, unpaid]);
+        assert_eq!(shown("MONTHLY", cx), [monthly], "by name, ignoring case");
+        assert_eq!(shown("invoices", cx), [unpaid], "by SQL");
+        assert_eq!(shown("monthly orders", cx), [monthly], "name and SQL together");
+        assert!(shown("monthly invoices", cx).is_empty());
+    }
+
 }

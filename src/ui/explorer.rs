@@ -7,7 +7,8 @@
 //! is read the first time it is opened.
 //!
 //! With one schema chosen in the sidebar footer, only that schema's objects
-//! are listed, one level up, without its row.
+//! are listed, one level up, without its row. A sidebar search lists only the
+//! relations and functions whose names match, with their groups open.
 //!
 //! Uses the workspace's connection to load metadata; the workspace closes the pool.
 
@@ -16,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{div, prelude::*, px, Context, ElementId, EventEmitter, Task, Window};
 
 use super::components::{EmptyState, ListRow};
+use super::sidebar::matches;
 use super::tabs::TableRef;
 use crate::db::{self, Column, Connection, Function, Table, TableKind};
 use crate::icons::{IconKind, IconTone};
@@ -51,6 +53,8 @@ pub struct Explorer {
     selected: Option<TableRef>,
     /// The schema chosen in the footer; `None` lists them all.
     only: Option<String>,
+    /// The sidebar search; blank lists everything.
+    query: String,
 }
 
 /// What the tree lists: every schema, or the one chosen (`Some`) when it
@@ -75,6 +79,8 @@ impl Explorer {
                     Ok(schemas) => Load::Ready(schemas),
                     Err(error) => Load::Failed(error.to_string()),
                 };
+                // A search typed while the schemas loaded reads them now.
+                explorer.load_searched(cx);
                 cx.notify();
             });
         });
@@ -91,6 +97,7 @@ impl Explorer {
             columns: HashMap::new(),
             selected: None,
             only: None,
+            query: String::new(),
         }
     }
 
@@ -122,6 +129,57 @@ impl Explorer {
         }
         self.only = schema;
         cx.notify();
+    }
+
+    /// Lists only the relations and functions whose names match `query`; a
+    /// search reads every shown schema's tables and functions.
+    pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.query == query {
+            return;
+        }
+        self.query = query.to_string();
+        self.load_searched(cx);
+        cx.notify();
+    }
+
+    fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn load_searched(&mut self, cx: &mut Context<Self>) {
+        if !self.searching() {
+            return;
+        }
+        let Load::Ready(schemas) = &self.schemas else {
+            return;
+        };
+        let schemas: Vec<String> = match shown(schemas, self.only.as_deref()) {
+            Ok(schema) => vec![schema.to_string()],
+            Err(schemas) => schemas.to_vec(),
+        };
+        for schema in schemas {
+            self.load_schema(&schema, cx);
+        }
+    }
+
+    /// Whether a search finds anything in `schema`: `None` until both its
+    /// tables and functions are read (or failed, which shows).
+    fn found_in(&self, schema: &str) -> Option<bool> {
+        let tables = match self.tables.get(schema)? {
+            Load::Ready(tables) => tables.iter().any(|table| self.finds(&table.name)),
+            Load::Failed(_) => true,
+            Load::Loading => return None,
+        };
+        let functions = match self.functions.get(schema)? {
+            Load::Ready(functions) => functions.iter().any(|function| self.finds(&function.name)),
+            Load::Failed(_) => true,
+            Load::Loading => return None,
+        };
+        Some(tables || functions)
+    }
+
+    fn finds(&self, name: &str) -> bool {
+        matches(&self.query, &[name])
     }
 
     fn load_schema(&mut self, schema: &str, cx: &mut Context<Self>) {
@@ -245,7 +303,7 @@ impl Explorer {
 
     fn schema_row(&self, schema: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let name = schema.to_string();
-        let chevron = if self.expanded.contains(schema) {
+        let chevron = if self.expanded.contains(schema) || self.searching() {
             IconKind::ChevronDown
         } else {
             IconKind::ChevronRight
@@ -282,7 +340,7 @@ impl Explorer {
                 column = column.child(note("No tables", theme.sidebar_text_muted));
             }
             Some(Load::Ready(tables)) => {
-                for table in tables {
+                for table in tables.iter().filter(|table| self.finds(&table.name)) {
                     let target = TableRef::new(&table.schema, &table.name);
                     let selected = self.selected.as_ref() == Some(&target);
                     let open = self.columns_open.contains(&target);
@@ -386,10 +444,16 @@ impl Explorer {
                 _ => None,
             };
         };
+        let functions: Vec<Function> = functions
+            .iter()
+            .filter(|function| self.finds(&function.name))
+            .cloned()
+            .collect();
         if functions.is_empty() {
             return None;
         }
-        let open = self.functions_open.contains(schema);
+        let functions = &functions[..];
+        let open = self.functions_open.contains(schema) || self.searching();
         let toggled = schema.to_string();
         let explorer = cx.entity().downgrade();
         let header = ListRow::new(
@@ -473,6 +537,10 @@ fn note(text: &str, color: gpui::Rgba) -> impl IntoElement {
         .child(text.to_string())
 }
 
+fn no_matches(theme: Theme) -> impl IntoElement {
+    note("No matching tables or functions", theme.sidebar_text_muted)
+}
+
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
@@ -489,8 +557,26 @@ impl Render for Explorer {
                 column = column.child(EmptyState::new("No schemas").on_sidebar());
             }
             Load::Ready(schemas) => match shown(schemas, self.only.as_deref()) {
+                Ok(schema) if self.searching() && self.found_in(schema) == Some(false) => {
+                    column = column.child(no_matches(theme));
+                }
                 Ok(schema) => {
                     column = column.child(self.tables(schema, false, theme, cx));
+                }
+                Err(schemas) if self.searching() => {
+                    // Schemas still being read show, so the list doesn't jump
+                    // as results arrive one schema at a time.
+                    let found: Vec<&String> = schemas
+                        .iter()
+                        .filter(|schema| self.found_in(schema) != Some(false))
+                        .collect();
+                    if found.is_empty() {
+                        column = column.child(no_matches(theme));
+                    }
+                    for schema in found {
+                        column = column.child(self.schema_row(schema, cx));
+                        column = column.child(self.tables(schema, true, theme, cx));
+                    }
                 }
                 Err(schemas) => {
                     for schema in schemas {

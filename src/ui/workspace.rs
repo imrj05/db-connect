@@ -348,6 +348,8 @@ pub struct Workspace {
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
     field_search: Entity<TextField>,
+    /// Each sidebar tab's search field: Items, Queries, History.
+    sidebar_search: [Entity<TextField>; 3],
     /// A field being edited in the inspector.
     field_editor: Option<FieldEditor>,
     /// design.md §10: a production window opens read-only; the toolbar lock
@@ -377,6 +379,11 @@ impl Workspace {
             .map(str::to_string);
         explorer.update(cx, |explorer, cx| explorer.show_only(only, cx));
         let field_search = cx.new(|cx| TextField::new("Search fields", cx));
+        let sidebar_search = [
+            cx.new(|cx| TextField::new("Search tables and functions", cx)),
+            cx.new(|cx| TextField::new("Search saved queries", cx)),
+            cx.new(|cx| TextField::new("Search history", cx)),
+        ];
         let focus = cx.focus_handle();
         window.focus(&focus);
         let scope = (target.server(), target.database.clone());
@@ -399,6 +406,25 @@ impl Workspace {
             cx.observe(&field_search, |_, _, cx| cx.notify()),
             // The footer's schema pop-up lists the schemas once they are read.
             cx.observe(&explorer, |_, _, cx| cx.notify()),
+            // Each tab's list narrows as its search is typed.
+            cx.observe(&sidebar_search[0], |workspace, field, cx| {
+                let query = field.read(cx).text().to_string();
+                workspace
+                    .explorer
+                    .update(cx, |explorer, cx| explorer.set_query(&query, cx));
+            }),
+            cx.observe(&sidebar_search[1], |workspace, field, cx| {
+                let query = field.read(cx).text().to_string();
+                workspace
+                    .saved_list
+                    .update(cx, |list, cx| list.set_query(&query, cx));
+            }),
+            cx.observe(&sidebar_search[2], |workspace, field, cx| {
+                let query = field.read(cx).text().to_string();
+                workspace
+                    .query_history
+                    .update(cx, |history, cx| history.set_query(&query, cx));
+            }),
             cx.subscribe(&explorer, |workspace, _, open: &OpenTable, cx| {
                 if open.keep {
                     workspace.visit(open.table.clone(), cx);
@@ -509,6 +535,7 @@ impl Workspace {
             query_history,
             saved_list,
             field_search,
+            sidebar_search,
             field_editor: None,
             writes_unlocked: false,
             focus,
@@ -2715,6 +2742,13 @@ impl Workspace {
             .child(database)
             .child(self.schema_picker(theme, cx));
 
+        let search = self.sidebar_search[match self.sidebar_tab {
+            SidebarTab::Items => 0,
+            SidebarTab::Queries => 1,
+            SidebarTab::History => 2,
+        }]
+        .clone();
+
         Sidebar::new(
             self.sidebar_tab,
             cx.listener(|workspace, tab: &SidebarTab, _, cx| {
@@ -2723,6 +2757,7 @@ impl Workspace {
             body,
             footer,
         )
+        .search(search)
     }
 }
 

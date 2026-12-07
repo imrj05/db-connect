@@ -123,6 +123,12 @@ The pop-up beside the database name in the sidebar footer limits the tree to
 one schema, or shows All Schemas; the choice is kept for each connection and
 database.
 
+Each sidebar tab has its own search field. On Items it lists only the tables,
+views and functions whose names match, with their groups open; on Queries it
+matches a saved query's name or SQL; on History, the SQL. Every word typed
+must match, ignoring case. History is grouped by day (Today, Yesterday, then
+the date), and each run shows the local time it ran and its SQL in colour.
+
 Select a table column header to sort it on the server; select it again to
 reverse the order. Filters and sorting return to page 1. Tables with a primary
 key that covers all their rows have **Prev** and **Next** controls for 1,000-row

@@ -1,5 +1,5 @@
-//! The left column: Items / Queries / History tabs, a scrolling body, and a
-//! 32px footer (design.md §3).
+//! The left column: Items / Queries / History tabs, the tab's search field, a
+//! scrolling body, and a 32px footer (design.md §3).
 
 use std::rc::Rc;
 
@@ -19,8 +19,19 @@ pub enum SidebarTab {
     History,
 }
 
+/// Whether a sidebar search matches an item: every word of `query` appears,
+/// ignoring case, in one of `fields` (a name, its SQL). A blank query matches
+/// everything.
+pub fn matches(query: &str, fields: &[&str]) -> bool {
+    let fields: Vec<String> = fields.iter().map(|field| field.to_lowercase()).collect();
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .all(|word| fields.iter().any(|field| field.contains(&word)))
+}
+
 impl SidebarTab {
-    const ALL: [Self; 3] = [Self::Items, Self::Queries, Self::History];
+    pub const ALL: [Self; 3] = [Self::Items, Self::Queries, Self::History];
 
     /// How the tab is named in the saved workspace.
     pub fn key(self) -> &'static str {
@@ -54,6 +65,7 @@ type OnSelect = Rc<dyn Fn(&SidebarTab, &mut Window, &mut App)>;
 pub struct Sidebar {
     active: SidebarTab,
     on_select: OnSelect,
+    search: Option<AnyElement>,
     body: AnyElement,
     footer: AnyElement,
 }
@@ -68,9 +80,16 @@ impl Sidebar {
         Self {
             active,
             on_select: Rc::new(on_select),
+            search: None,
             body: body.into_any_element(),
             footer: footer.into_any_element(),
         }
+    }
+
+    /// The search field shown under the tabs; it stays put as the body scrolls.
+    pub fn search(mut self, search: impl IntoElement) -> Self {
+        self.search = Some(search.into_any_element());
+        self
     }
 }
 
@@ -126,6 +145,13 @@ impl RenderOnce for Sidebar {
             .border_color(theme.border)
             .text_color(theme.sidebar_text)
             .child(tabs)
+            .children(self.search.map(|search| {
+                div()
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .pt(px(8.0))
+                    .child(search)
+            }))
             .child(
                 // `min_h(0)` lets the body shrink below its content so it scrolls.
                 div()
@@ -153,6 +179,16 @@ impl RenderOnce for Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_needs_every_word_in_some_field_ignoring_case() {
+        assert!(matches("", &["anything"]));
+        assert!(matches("  ", &[]));
+        assert!(matches("ORD", &["orders"]));
+        assert!(matches("monthly total", &["Monthly revenue", "select sum(total)"]));
+        assert!(!matches("monthly count", &["Monthly revenue", "select sum(total)"]));
+        assert!(!matches("x", &[]));
+    }
 
     #[test]
     fn sidebar_tabs_round_trip_through_their_keys() {

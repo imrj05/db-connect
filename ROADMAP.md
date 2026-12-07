@@ -280,6 +280,7 @@ checkbox above.
 - [x] Columns, functions and materialized views in the sidebar tree (S-020, 2026-12-06).
 - [x] Preview a table with a single click (S-021, 2026-12-06).
 - [x] Switch schema from the sidebar footer (S-022, 2026-12-06).
+- [x] Search each sidebar tab; history grouped by day (S-023, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -383,6 +384,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Sidebar search and history by day (S-023). Each sidebar tab
+  has its own search field under the tabs. Items lists only matching tables,
+  views and functions, opening their schema and Functions group (schemas with
+  no match are left out); Queries matches a saved query's name or SQL; History
+  matches the SQL. A search needs every word, ignoring case. History is grouped
+  under Today, Yesterday or the date, each run showing its local time
+  (`HH:MM`), its outcome and its SQL coloured like the editor; it now uses a
+  variable-height list so headings fit. Local dates come from `jiff` (the
+  system time zone). Tests: the word matcher, saved-query search by name and
+  SQL, local times, day names and headings. On macOS, with seeded history over
+  four days, all three searches narrowed their lists.
 
 - **2026-12-06** — Schema pop-up in the sidebar footer (S-022). Beside the
   database name, a pop-up lists All Schemas and then each schema; it opens
