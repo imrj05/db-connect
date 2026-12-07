@@ -28,7 +28,7 @@ use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Group, Item, Note, PaletteEvent};
-use super::query::{QueryRan, QueryView, SaveRequest, Saved, WriteHeld};
+use super::query::{QueryRan, QueryView, ResultsPane, SaveRequest, Saved, WriteHeld};
 use super::query_history::{AskClear, OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
@@ -2445,21 +2445,62 @@ impl Workspace {
 
     /// design.md §3: view switch on the left, counts on the right.
     fn grid_footer(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(query) = self.active_query() {
+        if let Some(query) = self.active_query().cloned() {
             let summary = query.read(cx).summary(cx);
+            let current = query.read(cx).results_pane();
+            // The same switch as a table's Data / Structure, for the results.
+            let switch = |label: &'static str, pane: ResultsPane| {
+                let active = pane == current;
+                let query = query.clone();
+                div()
+                    .id(label)
+                    .debug_selector(move || format!("results-{label}"))
+                    .h_full()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .border_t_2()
+                    .border_color(if active {
+                        theme.accent
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(move |style| style.bg(theme.hover))
+                    .focus(move |style| style.bg(theme.selection_muted))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { theme.text } else { theme.text_muted })
+                    .on_click(move |_, _, cx| {
+                        query.update(cx, |query, cx| query.set_results_pane(pane, cx))
+                    })
+                    .child(label)
+            };
             return div()
                 .h(px(32.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .justify_end()
-                .px(px(12.0))
+                .justify_between()
+                .px(px(8.0))
                 .bg(theme.surface_muted)
                 .border_t_1()
                 .border_color(theme.border)
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(summary)
+                .child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .child(switch("Data", ResultsPane::Data))
+                        .child(switch("Message", ResultsPane::Message)),
+                )
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(summary),
+                )
                 .into_any_element();
         }
 

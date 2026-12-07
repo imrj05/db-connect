@@ -252,6 +252,12 @@ selection, and ⇧⌘↵ runs them all. The Run button does the first; the chevr
 beside it opens a menu with both. A `;` inside a string, a quoted name, a
 dollar-quoted body or a comment doesn't end a statement.
 
+The query tab's footer switches the results between **Data**, the rows of the
+last statement that returned any, and **Message**: a line per statement with
+its row count (or rows changed), its time, and the server's error on the one
+that failed. Statements after a failure, or after a write you declined, show
+as "Not run".
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

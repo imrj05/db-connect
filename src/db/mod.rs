@@ -22,7 +22,7 @@ pub use metadata::{
     CATALOG_COLUMN_LIMIT,
 };
 pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
-pub use query::{QueryError, QueryOutcome};
+pub use query::{QueryError, QueryOutcome, StatementOutcome};
 pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};
 pub use rows::{
     escape_like, quote_ident, select_statement, shown_columns, where_clause, Condition, Operator,

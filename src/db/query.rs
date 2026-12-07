@@ -25,6 +25,20 @@ use sqlx::{Column as _, Either, Executor, Row, TypeInfo, ValueRef};
 
 use super::{Access, Column, Connection, DbError, ReadCancellation, RowSet};
 
+/// How one statement of a run went, for the Message view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementOutcome {
+    /// The statement as sent.
+    pub sql: String,
+    /// Rows it returned, for one that returns rows.
+    pub rows: Option<usize>,
+    /// Rows it reported as changed, for one that doesn't.
+    pub rows_affected: u64,
+    pub elapsed: Duration,
+    /// Why it failed; the statements after it were not sent.
+    pub error: Option<String>,
+}
+
 /// What a run produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryOutcome {
@@ -36,6 +50,8 @@ pub struct QueryOutcome {
     /// Rows the last statement reported as affected, for one with no rows.
     pub rows_affected: u64,
     pub elapsed: Duration,
+    /// Each statement sent, in order.
+    pub steps: Vec<StatementOutcome>,
 }
 
 /// A statement the server refused; the ones before it ran.
@@ -49,6 +65,8 @@ pub struct QueryError {
     /// The server refused the statement because it writes and the run was
     /// read-only. The statements before it ran; it and the rest did not.
     pub writes: bool,
+    /// The statements that ran before it, then it with its error.
+    pub steps: Vec<StatementOutcome>,
 }
 
 impl std::fmt::Display for QueryError {
@@ -103,21 +121,48 @@ impl Connection {
             statements: 0,
             rows_affected: 0,
             elapsed: Duration::ZERO,
+            steps: Vec::new(),
         };
 
         for (index, statement) in statements.iter().enumerate() {
-            let (result, rows_affected) = self
+            let step_started = Instant::now();
+            let read = self
                 .read_transaction(access, cancellation.as_mut(), async |tx| {
                     read(tx, statement, limit).await
                 })
-                .await
-                .map_err(|error| QueryError {
-                    statement: index + 1,
-                    total: statements.len(),
-                    cancelled: matches!(error, DbError::Cancelled),
-                    writes: access == Access::ReadOnly && matches!(error, DbError::ReadOnly(_)),
-                    message: describe_error(error),
-                })?;
+                .await;
+            let (result, rows_affected) = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    let cancelled = matches!(error, DbError::Cancelled);
+                    let writes =
+                        access == Access::ReadOnly && matches!(error, DbError::ReadOnly(_));
+                    let message = describe_error(error);
+                    let mut steps = outcome.steps;
+                    steps.push(StatementOutcome {
+                        sql: statement.trim().to_string(),
+                        rows: None,
+                        rows_affected: 0,
+                        elapsed: step_started.elapsed(),
+                        error: Some(message.clone()),
+                    });
+                    return Err(QueryError {
+                        statement: index + 1,
+                        total: statements.len(),
+                        cancelled,
+                        writes,
+                        message,
+                        steps,
+                    });
+                }
+            };
+            outcome.steps.push(StatementOutcome {
+                sql: statement.trim().to_string(),
+                rows: result.as_ref().map(|set| set.rows.len()),
+                rows_affected,
+                elapsed: step_started.elapsed(),
+                error: None,
+            });
             if result.is_some() {
                 outcome.result = result;
             }
@@ -215,6 +260,7 @@ mod tests {
             total: 3,
             cancelled: false,
             writes: false,
+            steps: Vec::new(),
             message: "syntax error at or near \"selec\"".to_string(),
         };
         assert_eq!(
@@ -230,6 +276,7 @@ mod tests {
             total: 1,
             cancelled: false,
             writes: false,
+            steps: Vec::new(),
             message: "relation \"nope\" does not exist".to_string(),
         };
         assert_eq!(error.to_string(), "relation \"nope\" does not exist");

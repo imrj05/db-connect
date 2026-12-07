@@ -2503,3 +2503,35 @@ async fn hidden_columns_are_not_read_but_still_filter_and_sort() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn each_statement_reports_its_own_outcome() {
+    let connection = connect_fixture().await;
+    let sent = [
+        "select 1 union all select 2".to_string(),
+        "select * from no_such_table_here".to_string(),
+        "select 3".to_string(),
+    ];
+    let error = connection
+        .run_statements(&sent, 100)
+        .await
+        .expect_err("the second statement fails");
+    assert_eq!(error.statement, 2);
+    // The first ran and the failed one is reported; the third was not sent.
+    assert_eq!(error.steps.len(), 2);
+    assert_eq!(error.steps[0].rows, Some(2));
+    assert_eq!(error.steps[0].error, None);
+    assert_eq!(error.steps[1].sql, "select * from no_such_table_here");
+    assert!(error.steps[1]
+        .error
+        .as_deref()
+        .is_some_and(|message| message.contains("no_such_table_here")));
+
+    let outcome = connection
+        .run_statements(&["select 1".to_string(), "show server_version".to_string()], 100)
+        .await
+        .expect("both run");
+    assert_eq!(outcome.steps.len(), 2);
+    assert!(outcome.steps.iter().all(|step| step.rows == Some(1) && step.error.is_none()));
+}

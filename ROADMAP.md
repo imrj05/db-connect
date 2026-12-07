@@ -287,6 +287,7 @@ checkbox above.
 - [x] Jump to a column with ⌘L (S-027, 2026-12-07).
 - [x] Choose the columns to show with ⌥⌘F (S-028, 2026-12-07).
 - [x] Split Run button with Run Current and Run All (S-030, 2026-12-07).
+- [x] Message view: each statement's outcome (S-031, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -390,6 +391,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — See every statement's outcome in Message (S-031). `run_read`
+  records a `StatementOutcome` per statement sent (SQL, rows returned or
+  changed, time, error) on both `QueryOutcome` and `QueryError`. The query tab
+  keeps a line per statement, adding "Not run" for those after a failure, a
+  locked write or a declined one, and its footer gained a **Data / Message**
+  switch. Chart joins the switch with S-036. Tests: `message_lines` (rows,
+  rows changed, OK, the error, Not run) and a live test that a failing second
+  statement reports two steps with its error. On macOS, three statements with
+  a missing table in the middle showed 2 rows, the error and Not run.
 
 - **2026-12-07** — Run all statements or only the current one (S-030). The
   query bar's two run buttons became one split button: **Run current ⌘↵** and

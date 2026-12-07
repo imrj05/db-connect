@@ -109,6 +109,80 @@ pub fn outcome_text(
     format!("{what} · {elapsed_ms} ms")
 }
 
+/// Which part of a query tab's results shows: the rows, or a line per
+/// statement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResultsPane {
+    #[default]
+    Data,
+    Message,
+}
+
+/// How one statement went, as the Message view writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineOutcome {
+    Rows(usize),
+    Changed(u64),
+    Ran,
+    Failed(String),
+    /// After a failure, or a write that was refused or declined.
+    NotRun,
+}
+
+/// One line of the Message view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageLine {
+    pub sql: String,
+    pub outcome: LineOutcome,
+    /// None for a statement that was not run.
+    pub elapsed_ms: Option<u128>,
+}
+
+impl MessageLine {
+    fn not_run(sql: &str) -> Self {
+        Self {
+            sql: sql.trim().to_string(),
+            outcome: LineOutcome::NotRun,
+            elapsed_ms: None,
+        }
+    }
+
+    /// The status column: "3 rows", "1 row changed", "Not run".
+    pub fn status(&self) -> String {
+        let rows = |count: usize, noun: &str| match count {
+            1 => format!("1 {noun}"),
+            count => format!("{} {noun}s", super::grid::thousands(count)),
+        };
+        match &self.outcome {
+            LineOutcome::Rows(count) => rows(*count, "row"),
+            LineOutcome::Changed(count) => format!("{} changed", rows(*count as usize, "row")),
+            LineOutcome::Ran => "OK".to_string(),
+            LineOutcome::Failed(message) => message.clone(),
+            LineOutcome::NotRun => "Not run".to_string(),
+        }
+    }
+}
+
+/// A line per statement in `sent`: what ran, from `steps`, then "Not run" for
+/// the statements after them.
+pub fn message_lines(steps: &[db::StatementOutcome], sent: &[String]) -> Vec<MessageLine> {
+    let ran = steps.iter().map(|step| MessageLine {
+        sql: step.sql.clone(),
+        outcome: match (&step.error, step.rows) {
+            (Some(error), _) => LineOutcome::Failed(error.clone()),
+            (None, Some(rows)) => LineOutcome::Rows(rows),
+            (None, None) if step.rows_affected > 0 => LineOutcome::Changed(step.rows_affected),
+            (None, None) => LineOutcome::Ran,
+        },
+        elapsed_ms: Some(step.elapsed.as_millis()),
+    });
+    let rest = sent
+        .iter()
+        .skip(steps.len())
+        .map(|sql| MessageLine::not_run(sql));
+    ran.chain(rest).collect()
+}
+
 /// A run finished, for the query history. The workspace adds where it ran.
 #[derive(Clone, Debug)]
 pub struct QueryRan {
@@ -271,6 +345,9 @@ pub struct QueryView {
     run_handle: Option<db::ReadHandle>,
     /// The Run button's menu: Run Current and Run All.
     run_menu: bool,
+    /// The last run, a line per statement.
+    messages: Vec<MessageLine>,
+    pane: ResultsPane,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -315,9 +392,92 @@ impl QueryView {
             name_field: None,
             run_handle: None,
             run_menu: false,
+            messages: Vec::new(),
+            pane: ResultsPane::Data,
             _run: None,
             _subscriptions,
         }
+    }
+
+    pub fn results_pane(&self) -> ResultsPane {
+        self.pane
+    }
+
+    /// The footer's Data / Message switch.
+    pub fn set_results_pane(&mut self, pane: ResultsPane, cx: &mut Context<Self>) {
+        self.pane = pane;
+        cx.notify();
+    }
+
+    /// The Message view: a line per statement of the last run.
+    fn message_view(&self, theme: Theme) -> gpui::AnyElement {
+        if self.messages.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(theme.text_muted)
+                .child("Run a statement to see how each one went.")
+                .into_any_element();
+        }
+        div()
+            .id("query-messages")
+            .size_full()
+            .overflow_y_scroll()
+            .py(px(4.0))
+            .flex()
+            .flex_col()
+            .children(self.messages.iter().enumerate().map(|(index, line)| {
+                let color = match line.outcome {
+                    LineOutcome::Failed(_) => theme.danger,
+                    LineOutcome::NotRun => theme.text_subtle,
+                    _ => theme.text_muted,
+                };
+                let selector = format!("message-line {}", index + 1);
+                div()
+                    .debug_selector(move || selector.clone())
+                    .min_h(px(26.0))
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .text_size(px(12.0))
+                    .child(
+                        div()
+                            .w(px(24.0))
+                            .flex_shrink_0()
+                            .text_color(theme.text_subtle)
+                            .child(format!("{}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .w(px(320.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .font_family("Menlo")
+                            .text_color(theme.text)
+                            .child(line.sql.replace('\n', " ")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(color)
+                            .child(line.status()),
+                    )
+                    .children(line.elapsed_ms.map(|ms| {
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.text_muted)
+                            .child(format!("{ms} ms"))
+                    }))
+            }))
+            .into_any_element()
     }
 
     /// The chevron beside Run: opens or closes its menu.
@@ -632,6 +792,7 @@ impl QueryView {
         }
 
         let sql = sent_text(&pieces);
+        self.messages.clear();
         self.start(pieces, sql, 1, first_access(self.guard()), cx);
     }
 
@@ -661,7 +822,9 @@ impl QueryView {
     }
 
     pub fn decline_write(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, Status::Confirm(_)) {
+        if let Status::Confirm(pending) = &self.status {
+            let skipped = pending.pieces.iter().map(|sql| MessageLine::not_run(sql));
+            self.messages.extend(skipped);
             self.status = Status::NotRun;
             cx.notify();
         }
@@ -704,9 +867,16 @@ impl QueryView {
                 });
                 if let Err(error) = &result {
                     if error.writes {
+                        // The refused write isn't a failure: it waits to be asked.
+                        let ran = &error.steps[..error.steps.len().saturating_sub(1)];
+                        view.messages.extend(message_lines(ran, &[]));
                         view.hold_write(sent, first, error.statement, total, sql, cx);
                         return;
                     }
+                }
+                match &result {
+                    Ok(outcome) => view.messages.extend(message_lines(&outcome.steps, &sent)),
+                    Err(error) => view.messages.extend(message_lines(&error.steps, &sent)),
                 }
                 cx.emit(QueryRan {
                     sql,
@@ -758,6 +928,10 @@ impl QueryView {
         cx: &mut Context<Self>,
     ) {
         self.results.update(cx, |grid, cx| grid.clear(cx));
+        if self.guard() == WriteGuard::Locked {
+            let skipped = sent[statement - first..].iter().map(|sql| MessageLine::not_run(sql));
+            self.messages.extend(skipped);
+        }
         self.status = match self.guard() {
             WriteGuard::Locked => Status::Locked { statement, total },
             WriteGuard::Confirm | WriteGuard::Allowed => Status::Confirm(PendingWrite {
@@ -906,6 +1080,7 @@ impl Render for QueryView {
             Status::Confirm(_) | Status::Locked { .. } => self
                 .write_panel(theme)
                 .unwrap_or_else(|| div().into_any_element()),
+            _ if self.pane == ResultsPane::Message => self.message_view(theme),
             Status::Failed(error) => div()
                 .size_full()
                 .p_4()
@@ -1030,6 +1205,40 @@ mod tests {
             assert!(!view.run_menu);
             assert!(view.is_running());
         });
+    }
+
+    #[test]
+    fn three_statements_make_three_lines_with_the_error_on_the_failed_one() {
+        let step = |sql: &str, rows, rows_affected, error: Option<&str>| db::StatementOutcome {
+            sql: sql.to_string(),
+            rows,
+            rows_affected,
+            elapsed: std::time::Duration::from_millis(3),
+            error: error.map(str::to_string),
+        };
+        let sent = [
+            "select 1".to_string(),
+            "update t set a = 1".to_string(),
+            "selec 3".to_string(),
+            "select 4".to_string(),
+        ];
+        let steps = [
+            step("select 1", Some(1), 0, None),
+            step("update t set a = 1", None, 2, None),
+            step("selec 3", None, 0, Some("syntax error at or near \"selec\"")),
+        ];
+        let lines = message_lines(&steps, &sent);
+        let statuses: Vec<String> = lines.iter().map(MessageLine::status).collect();
+        assert_eq!(
+            statuses,
+            ["1 row", "2 rows changed", "syntax error at or near \"selec\"", "Not run"]
+        );
+        assert_eq!(lines[2].elapsed_ms, Some(3));
+        assert_eq!(lines[3].elapsed_ms, None);
+        assert_eq!(lines[3].sql, "select 4");
+        // A statement that neither returns nor changes rows just ran.
+        let lines = message_lines(&[step("create table x ()", None, 0, None)], &[]);
+        assert_eq!(lines[0].status(), "OK");
     }
 
     #[test]

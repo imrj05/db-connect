@@ -267,7 +267,7 @@ Depends: S-030
 Acceptance:
 - [live] Three statements produce three lines, with the error on the one that failed.
 - [snap] A Data / Message / Chart switch in the results footer.
-Status: todo
+Status: done
 
 ### S-032 Set a row limit for the editor
 As the user, I pick a limit (none, 100, 1,000, 10,000) from the editor's
