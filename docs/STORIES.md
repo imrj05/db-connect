@@ -374,7 +374,7 @@ Acceptance:
 - [unit] The host key is checked against known_hosts, and an unknown key asks first.
 - [live] Connecting through a local sshd forward reaches the scratch server.
 - [snap] The SSH section appears under the form when the toggle is on.
-Status: todo
+Status: done
 
 ### S-053 Run bootstrap commands on connect
 As the user, I write SQL (such as `SET search_path`) that runs every time

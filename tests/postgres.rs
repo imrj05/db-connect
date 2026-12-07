@@ -16,6 +16,7 @@ use db_connect_gpui::db::{
     ConnectionConfig, DbError, ForeignKey, Operator, PageRequest, QueryError, RowInsert, RowUpdate,
     Sort, SortDirection, TableChanges, TableKind, TablePage, TlsMode,
 };
+use db_connect_gpui::db::ssh::{SshAuth, SshConfig, SshError};
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +34,7 @@ fn from_env(password: &str) -> ConnectionConfig {
         user: variable("DB_USER", "db_connect"),
         tls_mode: TlsMode::Disable,
         password: password.to_string(),
+        extras: Default::default(),
     }
 }
 
@@ -2734,4 +2736,78 @@ async fn reconnects_after_the_server_drops_the_connection() {
     let rows = read.result.unwrap().rows;
     assert_eq!(rows[0][0].as_deref(), Some("42"));
     assert!(!dropped.is_closed());
+}
+
+/// An SSH server that forwards to the database, from `SSH_PORT`, `SSH_USER`
+/// and `SSH_KEY` (a private key it accepts). Its key starts out unknown.
+fn ssh_from_env(known_hosts: &std::path::Path) -> Option<SshConfig> {
+    let port = std::env::var("SSH_PORT").ok()?.parse().ok()?;
+    Some(SshConfig {
+        host: "127.0.0.1".into(),
+        port,
+        user: std::env::var("SSH_USER").ok()?,
+        auth: SshAuth::Key {
+            path: std::env::var("SSH_KEY").ok()?.into(),
+            passphrase: None,
+        },
+        known_hosts: Some(known_hosts.to_path_buf()),
+        trust: None,
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance and an SSH server (SSH_PORT, SSH_USER, SSH_KEY)"]
+async fn connects_through_an_ssh_tunnel_after_trusting_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let known_hosts = dir.path().join("known_hosts");
+    let Some(ssh) = ssh_from_env(&known_hosts) else {
+        panic!("set SSH_PORT, SSH_USER and SSH_KEY");
+    };
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    let mut config = from_env(&password);
+    config.extras.ssh = Some(ssh.clone());
+
+    // An unknown key stops the connection and names its fingerprint.
+    let fingerprint = match Connection::connect(config.clone(), TIMEOUT).await {
+        Err(DbError::Ssh(SshError::UnknownHost { fingerprint, .. })) => fingerprint,
+        other => panic!("expected an unknown host key, got {:?}", other.err()),
+    };
+    assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
+    assert!(!known_hosts.exists());
+
+    // Trusted, it is recorded, and the database answers through the tunnel.
+    let mut trusted = config.clone();
+    trusted.extras.ssh.as_mut().unwrap().trust = Some(fingerprint);
+    let connection = Connection::connect(trusted, TIMEOUT).await.unwrap();
+    let read = connection
+        .run_statements(&["select current_database(), 6 * 7".to_string()], 1)
+        .await
+        .unwrap();
+    let row = &read.result.unwrap().rows[0];
+    assert_eq!(row[1].as_deref(), Some("42"));
+    assert!(std::fs::read_to_string(&known_hosts)
+        .unwrap()
+        .contains("[127.0.0.1]:"));
+    connection.close().await;
+
+    // Known now, it connects without asking.
+    let again = Connection::connect(config.clone(), TIMEOUT).await.unwrap();
+    again.close().await;
+
+    // A different key for the same host is refused, trust or not.
+    let other_key = std::fs::read_to_string(format!(
+        "{}.pub",
+        std::env::var("SSH_KEY").unwrap()
+    ))
+    .unwrap();
+    let port = std::env::var("SSH_PORT").unwrap();
+    std::fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{port} {}\n", other_key.trim()),
+    )
+    .unwrap();
+    match Connection::connect(config, TIMEOUT).await {
+        Err(DbError::Ssh(SshError::HostKeyChanged { line, .. })) => assert_eq!(line, 1),
+        other => panic!("expected a changed host key, got {:?}", other.err()),
+    }
 }

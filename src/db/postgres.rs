@@ -4,10 +4,13 @@
 //! [`DbError`] messages, so these types are safe to log.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+
+use super::ssh::{self, SshConfig, SshError, Tunnel};
 
 /// How a PostgreSQL connection uses TLS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +40,15 @@ pub struct ConnectionConfig {
     /// as-is. Ambient credentials such as `PGPASSWORD` or `~/.pgpass` are never
     /// read, so the connection uses exactly what is set here.
     pub password: String,
+    pub extras: ConnectExtras,
+}
+
+/// How the connection gets there, beyond host and port.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectExtras {
+    /// Reach the database through this SSH server; `host` and `port` are
+    /// then as the SSH server sees them.
+    pub ssh: Option<SshConfig>,
 }
 
 impl ConnectionConfig {
@@ -52,6 +64,17 @@ impl ConnectionConfig {
         }
         if self.user.trim().is_empty() {
             return Err(ConfigError::MissingUser);
+        }
+        if let Some(ssh) = &self.extras.ssh {
+            if ssh.host.trim().is_empty() {
+                return Err(ConfigError::MissingSshHost);
+            }
+            if ssh.port == 0 {
+                return Err(ConfigError::InvalidSshPort);
+            }
+            if ssh.user.trim().is_empty() {
+                return Err(ConfigError::MissingSshUser);
+            }
         }
         Ok(())
     }
@@ -82,6 +105,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("user", &self.user)
             .field("tls_mode", &self.tls_mode)
             .field("password", &"<redacted>")
+            .field("extras", &self.extras)
             .finish()
     }
 }
@@ -101,6 +125,7 @@ pub enum DbError {
     /// message says what happened and is shown as it is.
     Refused(String),
     Failed(String),
+    Ssh(SshError),
 }
 
 impl DbError {
@@ -140,6 +165,7 @@ impl fmt::Display for DbError {
             ),
             Self::ReadOnly(detail) | Self::Refused(detail) => f.write_str(detail),
             Self::Failed(detail) => write!(f, "The connection failed: {detail}"),
+            Self::Ssh(error) => write!(f, "{error}"),
         }
     }
 }
@@ -159,6 +185,9 @@ pub enum ConfigError {
     InvalidPort,
     MissingDatabase,
     MissingUser,
+    MissingSshHost,
+    InvalidSshPort,
+    MissingSshUser,
 }
 
 impl fmt::Display for ConfigError {
@@ -168,6 +197,9 @@ impl fmt::Display for ConfigError {
             Self::InvalidPort => "Enter a port between 1 and 65535.",
             Self::MissingDatabase => "Enter a database name.",
             Self::MissingUser => "Enter a user name.",
+            Self::MissingSshHost => "Enter the SSH server.",
+            Self::InvalidSshPort => "Enter an SSH port between 1 and 65535.",
+            Self::MissingSshUser => "Enter the SSH user.",
         };
         f.write_str(message)
     }
@@ -182,6 +214,9 @@ impl std::error::Error for ConfigError {}
 #[derive(Clone)]
 pub struct Connection {
     pool: PgPool,
+    /// The SSH tunnel the pool connects through, kept open while any handle
+    /// to the pool is.
+    tunnel: Option<Arc<Tunnel>>,
 }
 
 impl Connection {
@@ -191,7 +226,17 @@ impl Connection {
     /// painting while the server answers.
     pub async fn connect(config: ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
         config.validate()?;
-        Self::connect_with(config.connect_options(), timeout).await
+        let Some(ssh) = &config.extras.ssh else {
+            return Self::connect_with(config.connect_options(), None, timeout).await;
+        };
+        let tunnel = ssh::open(ssh, &config.host, config.port, timeout)
+            .await
+            .map_err(DbError::Ssh)?;
+        let options = config
+            .connect_options()
+            .host("127.0.0.1")
+            .port(tunnel.local_port());
+        Self::connect_with(options, Some(Arc::new(tunnel)), timeout).await
     }
 
     /// Opens database `database` on the same server, as the same user, with
@@ -201,10 +246,15 @@ impl Connection {
             return Err(ConfigError::MissingDatabase.into());
         }
         let options = (*self.pool.connect_options()).clone().database(database);
-        Self::connect_with(options, timeout).await
+        // Through the same tunnel, which the new pool keeps open too.
+        Self::connect_with(options, self.tunnel.clone(), timeout).await
     }
 
-    async fn connect_with(options: PgConnectOptions, timeout: Duration) -> Result<Self, DbError> {
+    async fn connect_with(
+        options: PgConnectOptions,
+        tunnel: Option<Arc<Tunnel>>,
+        timeout: Duration,
+    ) -> Result<Self, DbError> {
         let connecting = PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(timeout)
@@ -213,7 +263,7 @@ impl Connection {
         match tokio::time::timeout(timeout, connecting).await {
             Err(_) => Err(DbError::Timeout(timeout)),
             Ok(Err(error)) => Err(DbError::from_sqlx(error)),
-            Ok(Ok(pool)) => Ok(Self { pool }),
+            Ok(Ok(pool)) => Ok(Self { pool, tunnel }),
         }
     }
 
@@ -269,6 +319,7 @@ impl Connection {
             pool: PgPoolOptions::new()
                 .max_connections(1)
                 .connect_lazy_with(options),
+            tunnel: None,
         }
     }
 }
@@ -285,6 +336,7 @@ mod tests {
             user: "analyst".to_string(),
             tls_mode: TlsMode::default(),
             password: "hunter2".to_string(),
+            extras: Default::default(),
         }
     }
 

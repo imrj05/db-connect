@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::ssh::{SshAuth, SshConfig};
 use crate::db::TlsMode;
 use crate::storage::{data_dir, write_atomically};
 
@@ -152,6 +153,53 @@ pub struct ProfileOptions {
     /// under its environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Reach the database through this SSH server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshSettings>,
+}
+
+/// The SSH server a profile goes through. Its password, or the key's
+/// passphrase, is kept in the credential store like the database password.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshSettings {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// A private key file, as written (`~/` allowed); none signs in with a
+    /// password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+}
+
+impl SshSettings {
+    /// Settings to connect with; `secret` is the password, or the key's
+    /// passphrase (empty for none).
+    pub fn config(&self, secret: String, trust: Option<String>) -> SshConfig {
+        let auth = match self.key_file.as_deref().map(str::trim) {
+            Some(path) if !path.is_empty() => SshAuth::Key {
+                path: expand_home(path).into(),
+                passphrase: (!secret.is_empty()).then_some(secret),
+            },
+            _ => SshAuth::Password(secret),
+        };
+        SshConfig {
+            host: self.host.trim().to_string(),
+            port: self.port,
+            user: self.user.trim().to_string(),
+            auth,
+            // A test run points this at a file of its own.
+            known_hosts: std::env::var_os("DB_CONNECT_KNOWN_HOSTS").map(Into::into),
+            trust,
+        }
+    }
+}
+
+/// `~/x` as a path in the home folder.
+pub fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+        _ => path.to_string(),
+    }
 }
 
 /// A heading on Welcome: a group the person named, or an environment for
@@ -209,6 +257,11 @@ impl Profile {
 
 pub fn secret_account(id: u64) -> String {
     format!("profile-{id}")
+}
+
+/// Where profile `id`'s SSH password or key passphrase is filed.
+pub fn ssh_secret_account(id: u64) -> String {
+    format!("profile-{id}-ssh")
 }
 
 /// A name for a profile saved without one: `database on host`.

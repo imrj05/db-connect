@@ -299,6 +299,7 @@ checkbox above.
 - [x] Reconnect after the server drops the connection; ⌘R reloads the table tab (S-042, 2026-12-07).
 - [x] A colour for each connection, on Welcome and in the toolbar (S-050, 2026-12-07).
 - [x] Group connections on Welcome; rows show `host : database` (S-051, 2026-12-07).
+- [x] Connect over SSH, with known_hosts checking (S-052, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -405,6 +406,27 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Connect over SSH (S-052). New `db::ssh` on `russh`
+  (with `ring`, as sqlx's TLS already uses; no aws-lc): `ssh::open` signs in
+  with a password or a key file, listens on 127.0.0.1:0 and forwards each
+  accepted socket through a `direct-tcpip` channel. `ConnectionConfig` gained
+  `extras: ConnectExtras { ssh }`; `Connection` keeps the `Tunnel` in an
+  `Arc` beside its pool, and `connect_to` (⌘K) shares it. The host key is
+  checked with `check_known_hosts_path`: unknown keys fail with
+  `SshError::UnknownHost { fingerprint }`, and a retry carrying that
+  fingerprint as `trust` records it; a changed key fails with
+  `HostKeyChanged`. The sheet has **Connect over SSH** and its fields; the
+  profile stores `SshSettings` (no secret) and the SSH password or passphrase
+  goes to the credential store as `profile-<id>-ssh`. An unknown key opens a
+  confirmation with the fingerprint, then retries Test, Connect or the
+  double-clicked profile. `DB_CONNECT_KNOWN_HOSTS` points a dev run at its
+  own known_hosts. Tests: a live test through a user-level `sshd` in the
+  scratch folder (unknown → trusted → read 42 → known → changed key refused),
+  a GPUI test of the section's validation, saving and separate secrets, and
+  redaction of the SSH password in `Debug`. Checked in the dev app: Test
+  asked to trust the scratch sshd's key (fingerprint matched `ssh-keygen -l`),
+  then "The connection works."; the key went to the scratch known_hosts. Not
+  covered: keyboard-interactive sign-in, SSH agents and jump hosts.
 - **2026-12-07** — Groups on Welcome (S-051). `ProfileOptions.group` names a
   heading; `Profiles::grouped` now returns `Heading`s: the person's groups
   first (A to Z, matched whatever their case, a blank group counting as

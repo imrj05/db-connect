@@ -13,6 +13,7 @@ mod read;
 mod rows;
 mod runtime;
 mod server;
+pub mod ssh;
 pub use server::create_database_statement;
 mod write;
 
@@ -23,7 +24,7 @@ pub use metadata::{
     Column, ForeignKey, Function, StructureColumn, Table, TableColumns, TableIndex, TableKind,
     CATALOG_COLUMN_LIMIT,
 };
-pub use postgres::{ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
+pub use postgres::{ConfigError, ConnectExtras, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome, StatementOutcome};
 pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};
 pub use rows::{

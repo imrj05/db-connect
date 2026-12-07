@@ -40,6 +40,23 @@ a **Group** to list them under a heading of your own (groups come first, A to
 Z); the rest are listed under their environment. The search box matches a
 profile's name, host, database, user, environment or group.
 
+### Over SSH
+
+Turn on **Connect over SSH** in the connection sheet to reach a database that
+only an SSH server can see. Give the SSH server, port (22 if left blank) and
+user, then either a password or a **Private key** file (`~/` works) with its
+passphrase, if it has one, in **SSH password**. Host and Port above are then
+the database's address as the SSH server sees it, often `127.0.0.1` and 5432.
+DB Connect signs in, listens on a free local port and carries the pool's
+connections through the server; other databases opened with ⌘K go through
+the same tunnel.
+
+The SSH server's key is checked against `~/.ssh/known_hosts`. The first time,
+a confirmation shows its fingerprint: **Trust and connect** records it and goes
+on. A key that differs from the recorded one is refused. The SSH password or
+passphrase is kept in the Keychain beside the database password when **Save
+passwords** is on, never in `profiles.json`.
+
 Welcome stays open when a workspace opens. From a connected window, choose
 **Open Connection** (⇧⌘K on macOS) to bring it back. Opening the same database
 focuses its existing workspace. To apply a different TLS mode or environment to

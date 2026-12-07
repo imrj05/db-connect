@@ -17,7 +17,11 @@ use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
-use crate::profiles::{Draft, Environment, Heading, Profile, ProfileOptions, Profiles, Swatch};
+use crate::db::ssh::SshError;
+use crate::profiles::{
+    ssh_secret_account, Draft, Environment, Heading, Profile, ProfileOptions, Profiles,
+    SshSettings, Swatch,
+};
 use crate::secrets::{self, Secrets};
 use crate::theme::Theme;
 
@@ -184,16 +188,33 @@ pub(crate) fn profile_config(
     } else {
         String::new()
     };
-    let config = ConnectionConfig {
+    let mut config = ConnectionConfig {
         host: profile.host.clone(),
         port: profile.port,
         database: profile.database.clone(),
         user: profile.user.clone(),
         tls_mode: profile.tls_mode,
         password,
+        extras: Default::default(),
     };
+    if let Some(ssh) = &profile.options.ssh {
+        config.extras.ssh = Some(ssh.config(saved_ssh_secret(profile, secrets)?, None));
+    }
     config.validate().map_err(|error| error.to_string())?;
     Ok(config)
+}
+
+/// `profile`'s SSH password or key passphrase, when it keeps passwords.
+fn saved_ssh_secret(profile: &Profile, secrets: &dyn Secrets) -> Result<String, String> {
+    if !profile.save_password {
+        return Ok(String::new());
+    }
+    secrets
+        .get(&ssh_secret_account(profile.id))
+        .map(Option::unwrap_or_default)
+        .map_err(|error| {
+            format!("Couldn't read the saved SSH password from {STORE_NAME}: {error}")
+        })
 }
 
 /// A pool not yet handed to the workspace must close on the DB runtime, even
@@ -216,11 +237,22 @@ pub struct ConnectionForm {
     sheet_focus: FocusHandle,
     sheet_return: Option<FocusHandle>,
     sheet_scroll: ScrollHandle,
-    row_focus: [FocusHandle; 6],
+    row_focus: [FocusHandle; 8],
     focus_field: Option<FocusHandle>,
     _sheet_listeners: Vec<Subscription>,
     name: Entity<TextField>,
     group: Entity<TextField>,
+    /// Over SSH: the toggle, the server and how to sign in to it.
+    ssh_on: bool,
+    ssh_host: Entity<TextField>,
+    ssh_port: Entity<TextField>,
+    ssh_user: Entity<TextField>,
+    ssh_key: Entity<TextField>,
+    ssh_password: Entity<TextField>,
+    /// The fingerprint of an SSH host key the person trusted in this sheet.
+    ssh_trust: Option<String>,
+    /// An unknown SSH host key to ask about; the modal opens on the next frame.
+    trust_pending: Option<TrustAsk>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     database: Entity<TextField>,
@@ -239,7 +271,7 @@ pub struct ConnectionForm {
     selected: Option<u64>,
     /// The confirmation modal asking to delete profile `id`, and where focus
     /// goes back to if the answer is no.
-    confirming_delete: Option<DeleteAsk>,
+    asking: Option<DeleteAsk>,
     notice: Option<Notice>,
     pending: Option<Pending>,
     _field_listeners: Vec<Subscription>,
@@ -260,6 +292,12 @@ impl ConnectionForm {
         let search = cx.new(|cx| TextField::new("Search connections", cx));
         let name = cx.new(|cx| TextField::new("database on host", cx));
         let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
+        let ssh_host = cx.new(|cx| TextField::new("bastion.example.com", cx));
+        let ssh_port = cx.new(|cx| TextField::new("22", cx).with_text("22"));
+        let ssh_user = cx.new(|cx| TextField::new("user", cx));
+        let ssh_key = cx.new(|cx| TextField::new("~/.ssh/id_ed25519, or empty for a password", cx));
+        let ssh_password =
+            cx.new(|cx| TextField::new("password or key passphrase (optional)", cx).masked());
         let host = cx.new(|cx| TextField::new("localhost", cx).with_text("localhost"));
         let port = cx.new(|cx| TextField::new("5432", cx).with_text("5432"));
         let database = cx.new(|cx| TextField::new("database", cx));
@@ -275,7 +313,20 @@ impl ConnectionForm {
             }),
             cx.subscribe(&search, |form, _, _: &Submitted, cx| form.open_selected(cx)),
         ];
-        for field in [&name, &group, &host, &port, &database, &user, &password] {
+        for field in [
+            &name,
+            &group,
+            &host,
+            &port,
+            &database,
+            &user,
+            &password,
+            &ssh_host,
+            &ssh_port,
+            &ssh_user,
+            &ssh_key,
+            &ssh_password,
+        ] {
             field_listeners.extend([
                 cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)),
                 cx.subscribe(field, |form, _, _: &Cancelled, cx| form.dismiss_sheet(cx)),
@@ -296,6 +347,14 @@ impl ConnectionForm {
             _sheet_listeners: Vec::new(),
             name,
             group,
+            ssh_on: false,
+            ssh_host,
+            ssh_port,
+            ssh_user,
+            ssh_key,
+            ssh_password,
+            ssh_trust: None,
+            trust_pending: None,
             host,
             port,
             database,
@@ -311,7 +370,7 @@ impl ConnectionForm {
             profiles,
             secrets,
             selected,
-            confirming_delete: None,
+            asking: None,
             notice: None,
             pending: None,
             _field_listeners: field_listeners,
@@ -407,6 +466,27 @@ impl ConnectionForm {
         let group = profile
             .and_then(|profile| profile.options.group.clone())
             .unwrap_or_default();
+        let ssh = profile.and_then(|profile| profile.options.ssh.clone());
+        let ssh_secret = profile
+            .and_then(|profile| saved_ssh_secret(profile, self.secrets.as_ref()).ok())
+            .unwrap_or_default();
+        self.ssh_on = ssh.is_some();
+        self.ssh_trust = None;
+        let ssh = ssh.unwrap_or(SshSettings {
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            key_file: None,
+        });
+        for (field, value) in [
+            (&self.ssh_host, ssh.host.clone()),
+            (&self.ssh_port, ssh.port.to_string()),
+            (&self.ssh_user, ssh.user.clone()),
+            (&self.ssh_key, ssh.key_file.clone().unwrap_or_default()),
+            (&self.ssh_password, ssh_secret),
+        ] {
+            field.update(cx, |field, cx| field.set_text(value, cx));
+        }
         let (name, host, port, database, user, password) = if let Some(profile) = profile {
             self.environment = profile.environment;
             self.color = profile.options.color;
@@ -493,6 +573,9 @@ impl ConnectionForm {
                     ConfigError::InvalidPort => (&self.port, 2),
                     ConfigError::MissingDatabase => (&self.database, 0),
                     ConfigError::MissingUser => (&self.user, 3),
+                    ConfigError::MissingSshHost => (&self.ssh_host, 7),
+                    ConfigError::InvalidSshPort => (&self.ssh_port, 7),
+                    ConfigError::MissingSshUser => (&self.ssh_user, 7),
                 };
                 self.sheet_scroll.scroll_to_item(row);
                 self.focus_field = Some(field.focus_handle(cx));
@@ -504,14 +587,42 @@ impl ConnectionForm {
 
     /// Reads the fields into settings, validating before any network work.
     fn config(&self, cx: &App) -> Result<ConnectionConfig, ConfigError> {
-        config_from_fields(
+        let mut config = config_from_fields(
             self.host.read(cx).text(),
             self.port.read(cx).text(),
             self.database.read(cx).text(),
             self.user.read(cx).text(),
             self.password.read(cx).text(),
             self.tls_mode,
-        )
+        )?;
+        if let Some(ssh) = self.ssh_settings(cx)? {
+            let secret = self.ssh_password.read(cx).text().to_string();
+            config.extras.ssh = Some(ssh.config(secret, self.ssh_trust.clone()));
+            config.validate()?;
+        }
+        Ok(config)
+    }
+
+    /// The SSH section as settings, when Over SSH is on. A blank port is 22.
+    fn ssh_settings(&self, cx: &App) -> Result<Option<SshSettings>, ConfigError> {
+        if !self.ssh_on {
+            return Ok(None);
+        }
+        let port = match self.ssh_port.read(cx).text().trim() {
+            "" => 22,
+            port => port
+                .parse()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or(ConfigError::InvalidSshPort)?,
+        };
+        let key = self.ssh_key.read(cx).text().trim().to_string();
+        Ok(Some(SshSettings {
+            host: self.ssh_host.read(cx).text().trim().to_string(),
+            port,
+            user: self.ssh_user.read(cx).text().trim().to_string(),
+            key_file: (!key.is_empty()).then_some(key),
+        }))
     }
 
     /// Saves the form as a profile (new or the selected one), and its password
@@ -536,7 +647,15 @@ impl ConnectionForm {
                 color: self.color,
                 group: Some(self.group.read(cx).text().trim().to_string())
                     .filter(|group| !group.is_empty()),
+                ssh: config.extras.ssh.as_ref().and(self.ssh_settings(cx).ok().flatten()),
             },
+        };
+        let had_ssh = match sheet {
+            Sheet::Edit(id) => self
+                .profiles
+                .get(id)
+                .is_some_and(|profile| profile.options.ssh.is_some()),
+            Sheet::New => false,
         };
         let id = match sheet {
             Sheet::Edit(id) if self.profiles.update(id, draft.clone()) => id,
@@ -572,6 +691,21 @@ impl ConnectionForm {
                 }
             },
         );
+        // The SSH password follows the database password's choice.
+        let ssh_secret = self.ssh_password.read(cx).text().to_string();
+        let account = ssh_secret_account(id);
+        let stored = if self.save_password && self.ssh_on && !ssh_secret.is_empty() {
+            self.secrets.set(&account, &ssh_secret)
+        } else if self.ssh_on || had_ssh {
+            self.secrets.delete(&account)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = stored {
+            self.notice = Some(Notice::Error(format!(
+                "Saved, but the SSH password couldn't be stored in {STORE_NAME}: {error}"
+            )));
+        }
         // The name field shows the name the profile got (a blank one is filled).
         if let Some(name) = self.profiles.get(id).map(|profile| profile.name.clone()) {
             self.name.update(cx, |field, cx| field.set_text(name, cx));
@@ -587,17 +721,42 @@ impl ConnectionForm {
         let Some(profile) = self.profiles.get(id) else {
             return;
         };
-        let modal = cx.new(|cx| Confirmation::new(delete_request(profile), cx));
+        self.open_ask(delete_request(profile), Asked::Delete(id), window, cx);
+    }
+
+    /// Asks before an unknown SSH host key is trusted.
+    fn ask_trust(&mut self, ask: TrustAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let request = trust_request(&ask);
+        let what = Asked::Trust {
+            fingerprint: ask.fingerprint,
+            retry: ask.retry,
+        };
+        self.open_ask(request, what, window, cx);
+    }
+
+    fn open_ask(&mut self, request: Request, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let modal = cx.new(|cx| Confirmation::new(request, cx));
         let subscription = cx.subscribe_in(
             &modal,
             window,
             |form, _, answer: &ConfirmEvent, window, cx| {
-                let Some(ask) = form.confirming_delete.take() else {
+                let Some(ask) = form.asking.take() else {
                     return;
                 };
-                match answer {
-                    ConfirmEvent::Confirmed => form.delete(ask.id, cx),
-                    ConfirmEvent::Cancelled => {
+                match (answer, ask.what) {
+                    (ConfirmEvent::Confirmed, Asked::Delete(id)) => form.delete(id, cx),
+                    (ConfirmEvent::Confirmed, Asked::Trust { fingerprint, retry }) => {
+                        form.ssh_trust = Some(fingerprint.clone());
+                        match retry {
+                            Retry::Test => form.test(cx),
+                            Retry::Connect => form.connect(cx),
+                            Retry::Profile(Some(id)) => {
+                                form.open_profile_trusting(id, Some(fingerprint), cx)
+                            }
+                            Retry::Profile(None) => {}
+                        }
+                    }
+                    (ConfirmEvent::Cancelled, _) => {
                         if let Some(focus) = ask.focus_return {
                             window.focus(&focus);
                         }
@@ -608,8 +767,8 @@ impl ConnectionForm {
         );
         let focus_return = window.focused(cx);
         window.focus(&modal.focus_handle(cx));
-        self.confirming_delete = Some(DeleteAsk {
-            id,
+        self.asking = Some(DeleteAsk {
+            what,
             modal,
             focus_return,
             _subscription: subscription,
@@ -668,6 +827,19 @@ impl ConnectionForm {
                     } else {
                         match result {
                             Ok(()) => Notice::Info("The connection works.".to_string()),
+                            Err(DbError::Ssh(SshError::UnknownHost {
+                                host,
+                                port,
+                                fingerprint,
+                            })) => {
+                                form.trust_pending = Some(TrustAsk {
+                                    host,
+                                    port,
+                                    fingerprint,
+                                    retry: Retry::Test,
+                                });
+                                Notice::Info("Check the SSH server's key.".to_string())
+                            }
                             Err(error) => {
                                 Notice::Error(describe(error, !attempted.password.is_empty()))
                             }
@@ -699,6 +871,7 @@ impl ConnectionForm {
                         && profile.user == config.user
                         && profile.environment == self.environment
                         && profile.tls_mode == config.tls_mode
+                        && profile.options.ssh == self.ssh_settings(cx).ok().flatten()
                         && self
                             .saved_password(profile)
                             .is_ok_and(|password| password == config.password)
@@ -742,6 +915,12 @@ impl ConnectionForm {
     }
 
     fn open_profile(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.open_profile_trusting(id, None, cx);
+    }
+
+    /// Opens profile `id`, recording `trust` (an SSH host key's fingerprint
+    /// the person agreed to) if its server sends that key.
+    fn open_profile_trusting(&mut self, id: u64, trust: Option<String>, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.sheet.is_some() {
             return;
         }
@@ -755,6 +934,7 @@ impl ConnectionForm {
             user: profile.user.clone(),
             tls_mode: profile.tls_mode,
             password: String::new(),
+            extras: Default::default(),
         };
         if let Err(error) = config.validate() {
             self.report(Notice::Error(error.to_string()), cx);
@@ -772,6 +952,15 @@ impl ConnectionForm {
             Err(notice) => {
                 self.report(notice, cx);
                 return;
+            }
+        }
+        if let Some(ssh) = &profile.options.ssh {
+            match saved_ssh_secret(profile, self.secrets.as_ref()) {
+                Ok(secret) => config.extras.ssh = Some(ssh.config(secret, trust)),
+                Err(error) => {
+                    self.report(Notice::Error(error), cx);
+                    return;
+                }
             }
         }
         self.start_connect(config, target, Some(id), cx);
@@ -841,6 +1030,23 @@ impl ConnectionForm {
                             }
                         }
                     }
+                    Err(DbError::Ssh(SshError::UnknownHost {
+                        host,
+                        port,
+                        fingerprint,
+                    })) => {
+                        form.trust_pending = Some(TrustAsk {
+                            host,
+                            port,
+                            fingerprint,
+                            retry: if attempted.is_some() {
+                                Retry::Connect
+                            } else {
+                                Retry::Profile(id)
+                            },
+                        });
+                        cx.notify();
+                    }
                     Err(error) => form.report(Notice::Error(describe(error, had_password)), cx),
                 }
             });
@@ -888,6 +1094,7 @@ fn config_from_fields(
         user: user.trim().to_string(),
         password: password.to_string(),
         tls_mode,
+        extras: Default::default(),
     };
 
     config.validate()?;
@@ -1468,9 +1675,28 @@ impl ConnectionForm {
     }
 
     fn save_password_checkbox(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let checked = self.save_password;
+        let label = format!("Save passwords in {STORE_NAME}");
+        Self::checkbox("save-password", label, self.save_password, theme)
+            .on_click(cx.listener(|form, _, _, cx| {
+                form.save_password = !form.save_password;
+                cx.notify();
+            }))
+    }
+
+    fn ssh_checkbox(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        Self::checkbox("over-ssh", "Connect over SSH".to_string(), self.ssh_on, theme).on_click(
+            cx.listener(|form, _, _, cx| {
+                form.ssh_on = !form.ssh_on;
+                form.notice = None;
+                cx.notify();
+            }),
+        )
+    }
+
+    fn checkbox(id: &'static str, label: String, checked: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
         div()
-            .id("save-password")
+            .id(id)
+            .debug_selector(move || id.to_string())
             .tab_index(0)
             .rounded(px(4.0))
             .border_2()
@@ -1480,10 +1706,6 @@ impl ConnectionForm {
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .on_click(cx.listener(|form, _, _, cx| {
-                form.save_password = !form.save_password;
-                cx.notify();
-            }))
             .child(
                 div()
                     .size(px(16.0))
@@ -1508,7 +1730,7 @@ impl ConnectionForm {
                 div()
                     .text_sm()
                     .text_color(theme.text)
-                    .child(format!("Save password in {STORE_NAME}")),
+                    .child(label),
             )
     }
 }
@@ -1690,7 +1912,32 @@ impl ConnectionForm {
                     .child(field("Password", &self.password)),
             )
             .child(row(4).flex_col().child(self.tls_select(theme, cx)))
-            .child(row(5).child(self.save_password_checkbox(theme, cx)));
+            .child(row(5).child(self.save_password_checkbox(theme, cx)))
+            .child(row(6).child(self.ssh_checkbox(theme, cx)))
+            .child(
+                row(7)
+                    .flex_col()
+                    .gap_1()
+                    .when(!self.ssh_on, |row| row.h(px(0.0)).overflow_hidden())
+                    .when(self.ssh_on, |row| {
+                        row.debug_selector(|| "ssh-section".to_string())
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(field("SSH server", &self.ssh_host))
+                                    .child(div().w(px(96.0)).child(field("SSH port", &self.ssh_port))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(field("SSH user", &self.ssh_user))
+                                    .child(field("SSH password", &self.ssh_password)),
+                            )
+                            .child(field("Private key", &self.ssh_key))
+                    }),
+            );
 
         let buttons = div()
             .flex()
@@ -1781,6 +2028,11 @@ impl ConnectionForm {
 
 impl Render for ConnectionForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.asking.is_none() {
+            if let Some(ask) = self.trust_pending.take() {
+                self.ask_trust(ask, window, cx);
+            }
+        }
         if self._sheet_listeners.is_empty() {
             self._sheet_listeners = self
                 .row_focus
@@ -1813,7 +2065,7 @@ impl Render for ConnectionForm {
                 };
                 window.focus(&focus);
             }
-        } else if self.confirming_delete.is_none() && !self.sheet_focus.contains_focused(window, cx)
+        } else if self.asking.is_none() && !self.sheet_focus.contains_focused(window, cx)
         {
             window.focus(&self.name.focus_handle(cx));
         }
@@ -1827,7 +2079,7 @@ impl Render for ConnectionForm {
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
             .child(self.welcome(theme, window, cx))
             .when_some(
-                self.sheet.filter(|_| self.confirming_delete.is_none()),
+                self.sheet.filter(|_| self.asking.is_none()),
                 |root, sheet| {
                     root.key_context("ConnectionSheet")
                         .capture_action(cx.listener(|form, _: &FocusNext, window, cx| {
@@ -1849,18 +2101,61 @@ impl Render for ConnectionForm {
             // While the modal asks, the sheet stays put under it but its
             // Tab and Esc handling step aside.
             .when_some(
-                self.sheet.filter(|_| self.confirming_delete.is_some()),
+                self.sheet.filter(|_| self.asking.is_some()),
                 |root, sheet| root.child(self.render_sheet(sheet, theme, cx)),
             )
-            .when_some(self.confirming_delete.as_ref(), |root, ask| {
+            .when_some(self.asking.as_ref(), |root, ask| {
                 root.child(confirm::overlay(ask.modal.clone()))
             })
     }
 }
 
-/// The confirmation modal asking to delete a profile.
+/// What the open confirmation modal asks.
+enum Asked {
+    Delete(u64),
+    Trust { fingerprint: String, retry: Retry },
+}
+
+/// What to try again once an SSH host key is trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    Test,
+    Connect,
+    Profile(Option<u64>),
+}
+
+/// An unknown SSH host key, to ask about.
+struct TrustAsk {
+    host: String,
+    port: u16,
+    fingerprint: String,
+    retry: Retry,
+}
+
+/// What it asks before trusting an SSH server's key for the first time.
+fn trust_request(ask: &TrustAsk) -> Request {
+    let at = if ask.port == 22 {
+        ask.host.clone()
+    } else {
+        format!("{}:{}", ask.host, ask.port)
+    };
+    Request {
+        title: format!("Trust the SSH server {at}?"),
+        message: "This server's key isn't in known_hosts yet. Check that its \
+                  fingerprint below is the one your administrator gave you; \
+                  trusting it records the key in ~/.ssh/known_hosts, and a \
+                  different key will be refused later."
+            .to_string(),
+        statements: vec![ask.fingerprint.clone()],
+        verb: "Trust and connect".to_string(),
+        copy: true,
+        blocked: None,
+    }
+}
+
+/// The confirmation modal open over the sheet.
 struct DeleteAsk {
-    id: u64,
+    what: Asked,
     modal: Entity<Confirmation>,
     focus_return: Option<FocusHandle>,
     _subscription: Subscription,
@@ -2017,6 +2312,100 @@ mod tests {
                 assert_eq!(profile.group(), Some("Billing"));
             })
         });
+    }
+
+    #[gpui::test]
+    fn the_ssh_section_validates_saves_and_keeps_its_secret_apart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{
+            profile_config, trust_request, ConnectionForm, Notice, Profiles, Retry, Sheet,
+            SshSettings, TrustAsk,
+        };
+        use crate::db::ssh::SshAuth;
+        use crate::secrets::{MemorySecrets, Secrets};
+        use std::rc::Rc;
+
+        let secrets = Rc::new(MemorySecrets::default());
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            ConnectionForm::with_stores(Profiles::default(), secrets.clone(), cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(900.0)));
+        cx.update(|window, cx| form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ssh-section").is_none());
+        assert!(cx.debug_bounds("over-ssh").is_some(), "the SSH toggle shows");
+        // The toggle sits below the sheet's scrolled fold; flip it as its click does.
+        cx.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                form.ssh_on = true;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ssh-section").is_some(), "the SSH fields show");
+
+        cx.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                for (field, text) in [(&form.database, "app"), (&form.user, "me")] {
+                    field.update(cx, |field, cx| field.set_text(text, cx));
+                }
+                // No SSH server yet: nothing is saved.
+                form.save(cx);
+                assert!(matches!(&form.notice, Some(Notice::Error(text)) if text == "Enter the SSH server."));
+                assert!(form.profiles.is_empty());
+
+                for (field, text) in [
+                    (&form.ssh_host, "bastion"),
+                    (&form.ssh_port, ""),
+                    (&form.ssh_user, "ada"),
+                    (&form.ssh_key, "~/.ssh/id_test"),
+                    (&form.ssh_password, "passphrase"),
+                    (&form.password, "db-secret"),
+                ] {
+                    field.update(cx, |field, cx| field.set_text(text, cx));
+                }
+                form.save(cx);
+                let profile = form.profiles.grouped()[0].1[0].clone();
+                assert_eq!(
+                    profile.options.ssh,
+                    Some(SshSettings {
+                        host: "bastion".into(),
+                        port: 22,
+                        user: "ada".into(),
+                        key_file: Some("~/.ssh/id_test".into()),
+                    })
+                );
+                // Each secret under its own account.
+                assert_eq!(
+                    secrets.get(&format!("profile-{}-ssh", profile.id)).unwrap().as_deref(),
+                    Some("passphrase")
+                );
+                assert_eq!(
+                    secrets.get(&profile.secret_account()).unwrap().as_deref(),
+                    Some("db-secret")
+                );
+                let config = profile_config(&profile, secrets.as_ref()).unwrap();
+                let ssh = config.extras.ssh.unwrap();
+                match ssh.auth {
+                    SshAuth::Key { path, passphrase } => {
+                        assert!(path.ends_with(".ssh/id_test"));
+                        assert!(!path.to_string_lossy().starts_with('~'));
+                        assert_eq!(passphrase.as_deref(), Some("passphrase"));
+                    }
+                    SshAuth::Password(_) => panic!("a key file means key sign-in"),
+                }
+            })
+        });
+
+        let request = trust_request(&TrustAsk {
+            host: "bastion".into(),
+            port: 2222,
+            fingerprint: "SHA256:abc".into(),
+            retry: Retry::Connect,
+        });
+        assert_eq!(request.title, "Trust the SSH server bastion:2222?");
+        assert_eq!(request.statements, ["SHA256:abc"]);
     }
 
     #[test]

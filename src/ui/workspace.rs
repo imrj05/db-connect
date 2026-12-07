@@ -4107,6 +4107,7 @@ mod window_tests {
                 user: env("DB_USER", "db_connect"),
                 password: env("DB_PASSWORD", "db_connect"),
                 tls_mode: TlsMode::Disable,
+                extras: Default::default(),
             };
             let target = Target {
                 host: config.host.clone(),

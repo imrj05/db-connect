@@ -31,6 +31,7 @@ fn config(host: &str, port_variable: &str, tls_mode: TlsMode) -> ConnectionConfi
         user: variable("DB_USER", "db_connect"),
         password: variable("DB_PASSWORD", "db_connect"),
         tls_mode,
+        extras: Default::default(),
     }
 }
 
