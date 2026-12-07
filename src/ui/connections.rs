@@ -17,7 +17,7 @@ use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
-use crate::profiles::{Draft, Environment, Profile, Profiles};
+use crate::profiles::{Draft, Environment, Profile, ProfileOptions, Profiles, Swatch};
 use crate::secrets::{self, Secrets};
 use crate::theme::Theme;
 
@@ -116,6 +116,8 @@ pub struct Target {
     pub environment: Environment,
     /// The saved profile's name, when connected through one.
     pub name: Option<String>,
+    /// The colour picked for the profile, if any.
+    pub color: Option<Swatch>,
 }
 
 impl Target {
@@ -128,6 +130,7 @@ impl Target {
             tls_mode: config.tls_mode,
             environment,
             name,
+            color: None,
         }
     }
 
@@ -146,6 +149,7 @@ impl Target {
             tls_mode: profile.tls_mode,
             environment: profile.environment,
             name: Some(profile.name.clone()),
+            color: profile.options.color,
         }
     }
 
@@ -222,6 +226,7 @@ pub struct ConnectionForm {
     user: Entity<TextField>,
     password: Entity<TextField>,
     environment: Environment,
+    color: Option<Swatch>,
     tls_mode: TlsMode,
     /// Highlighted option while the TLS menu is open.
     tls_picker: Option<usize>,
@@ -294,6 +299,7 @@ impl ConnectionForm {
             user,
             password,
             environment: Environment::Local,
+            color: None,
             tls_mode: TlsMode::default(),
             tls_picker: None,
             tls_focus: cx.focus_handle().tab_stop(true),
@@ -397,6 +403,7 @@ impl ConnectionForm {
         self.password_unavailable = false;
         let (name, host, port, database, user, password) = if let Some(profile) = profile {
             self.environment = profile.environment;
+            self.color = profile.options.color;
             self.tls_mode = profile.tls_mode;
             self.save_password = profile.save_password;
             let password = match self.saved_password(profile) {
@@ -417,6 +424,7 @@ impl ConnectionForm {
             )
         } else {
             self.environment = Environment::Local;
+            self.color = None;
             self.tls_mode = TlsMode::default();
             self.save_password = true;
             ("", "localhost", 5432, "", "", String::new())
@@ -517,6 +525,7 @@ impl ConnectionForm {
             user: config.user.clone(),
             tls_mode: config.tls_mode,
             save_password: self.save_password,
+            options: ProfileOptions { color: self.color },
         };
         let id = match sheet {
             Sheet::Edit(id) if self.profiles.update(id, draft.clone()) => id,
@@ -690,11 +699,12 @@ impl ConnectionForm {
 
     fn open_config(&mut self, config: ConnectionConfig, id: Option<u64>, cx: &mut Context<Self>) {
         let name = self.name.read(cx).text().trim();
-        let target = Target::new(
+        let mut target = Target::new(
             &config,
             self.environment,
             (!name.is_empty()).then(|| name.to_string()),
         );
+        target.color = self.color;
         if !self.reuse_workspace(&target, id, cx) {
             self.start_connect(config, target, id, cx);
         }
@@ -1069,7 +1079,13 @@ impl ConnectionForm {
                                 form.open_profile(id, cx);
                             }
                         }))
-                        .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color))
+                        .child(
+                            div()
+                                .size(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(profile.options.color.map_or(color, |swatch| gpui::rgb(swatch.rgb()))),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -1214,6 +1230,60 @@ impl ConnectionForm {
                             .child(environment.label())
                     })),
             )
+            .child(self.swatch_picker(theme, cx))
+    }
+
+    /// A row of colours, "None" first, for the profile's dot and the toolbar.
+    fn swatch_picker(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let options = std::iter::once(None).chain(Swatch::ALL.into_iter().map(Some));
+        div()
+            .pt_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(48.0))
+                    .text_sm()
+                    .text_color(theme.text_muted)
+                    .child("Colour"),
+            )
+            .children(options.map(|swatch| {
+                let chosen = swatch == self.color;
+                let id = swatch.map_or("none", Swatch::label).to_lowercase();
+                div()
+                    .id(ElementId::Name(format!("swatch-{id}").into()))
+                    .debug_selector(move || format!("swatch-{id}"))
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if chosen {
+                        theme.focus_ring
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |form, _, _, cx| {
+                        form.color = swatch;
+                        cx.notify();
+                    }))
+                    .child(match swatch {
+                        Some(swatch) => div()
+                            .size(px(14.0))
+                            .rounded_full()
+                            .bg(gpui::rgb(swatch.rgb())),
+                        // No colour: an empty ring.
+                        None => div()
+                            .size(px(14.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border),
+                    })
+            }))
     }
 
     fn select_tls_mode(&mut self, mode: TlsMode) {
@@ -1828,6 +1898,7 @@ mod tests {
             user: "reader".into(),
             tls_mode: TlsMode::Disable,
             save_password: true,
+            options: Default::default(),
         });
         let secrets = Rc::new(UnavailablePassword::default());
         let (form, cx) =
@@ -1851,6 +1922,40 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn the_picked_colour_is_saved_and_carried_to_the_toolbar(cx: &mut gpui::TestAppContext) {
+        use super::{ConnectionForm, Profiles, Sheet, Swatch, Target};
+        use crate::secrets::MemorySecrets;
+        use std::rc::Rc;
+
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            ConnectionForm::with_stores(Profiles::default(), Rc::new(MemorySecrets::default()), cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(560.0)));
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx))
+        });
+        cx.run_until_parked();
+        // The swatch row is drawn; "None" is chosen for a new connection.
+        let purple = cx
+            .debug_bounds("swatch-purple")
+            .expect("the colour row shows");
+        assert!(cx.debug_bounds("swatch-none").is_some());
+        cx.simulate_click(purple.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                assert_eq!(form.color, Some(Swatch::Purple));
+                for (field, text) in [(&form.database, "app"), (&form.user, "me")] {
+                    field.update(cx, |field, cx| field.set_text(text, cx));
+                }
+                form.save(cx);
+                let profile = form.profiles.grouped()[0].1[0].clone();
+                assert_eq!(profile.options.color, Some(Swatch::Purple));
+                assert_eq!(Target::of_profile(&profile).color, Some(Swatch::Purple));
+            })
+        });
+    }
+
     #[test]
     fn search_matches_profile_and_environment_labels() {
         let profile = Profile {
@@ -1863,6 +1968,7 @@ mod tests {
             user: "reader".into(),
             tls_mode: TlsMode::default(),
             save_password: false,
+            options: Default::default(),
         };
         assert!(matches_search(&profile, "bill"));
         assert!(matches_search(&profile, "prod"));

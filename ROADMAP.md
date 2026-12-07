@@ -297,6 +297,7 @@ checkbox above.
 - [x] Process List: see and kill server sessions (S-040, 2026-12-07).
 - [x] Create a database from ⌘K's New… (S-041, 2026-12-07).
 - [x] Reconnect after the server drops the connection; ⌘R reloads the table tab (S-042, 2026-12-07).
+- [x] A colour for each connection, on Welcome and in the toolbar (S-050, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -403,6 +404,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Connection colour (S-050). The environment already serves
+  as the tag and drives the write rules; a profile can now also have a
+  colour, one of eight `Swatch`es or none. New per-profile settings go in
+  `ProfileOptions`, flattened into the profile in `profiles.json` and
+  defaulted, so older files load unchanged and an unset colour writes no key.
+  The connection sheet has a Colour row under Environment; the Welcome row's
+  dot and the toolbar's environment bar (tinted, with a ring) use it, and the
+  environment word keeps its own colour. Tests: the colour survives
+  reopening and leaves the write guard alone, and a GPUI test clicks a swatch,
+  saves, and finds it on the profile and its `Target`. Checked in the dev
+  app: teal on the scratch "Billing staging" profile.
 - **2026-12-07** — Reconnect and Reload (S-042). **Reconnect** in ⌘P runs
   `Connection::reconnect`, a `select 1`: the pool tests each idle connection
   before lending it, so sessions the server dropped are replaced and the same

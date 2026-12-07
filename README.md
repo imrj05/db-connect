@@ -30,6 +30,11 @@ double-click it or press Enter to open a separate workspace. Use **Create a
 connection** (⌘N on macOS) to open the connection sheet, or **Edit** to change
 the selected profile. **Test** checks the settings without opening a workspace.
 
+Each profile has an environment (Local, Development, Staging or Production),
+which decides how writes are guarded, and may have a **Colour**. The colour
+marks the profile's dot on Welcome and tints the toolbar's environment bar;
+the environment's word is always shown beside it.
+
 Welcome stays open when a workspace opens. From a connected window, choose
 **Open Connection** (⇧⌘K on macOS) to bring it back. Opening the same database
 focuses its existing workspace. To apply a different TLS mode or environment to

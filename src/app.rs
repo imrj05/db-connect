@@ -242,6 +242,7 @@ mod tests {
             tls_mode: TlsMode::Disable,
             environment: Environment::Local,
             name: Some("Local app".into()),
+            color: None,
         };
         let mut requested = open.clone();
         requested.name = Some("Other profile".into());

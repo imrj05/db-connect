@@ -356,7 +356,7 @@ Screens: 06-pg-connection.jpg, 08-workspace-empty.jpg
 Acceptance:
 - [unit] The tag drives the existing environment rules (writes, lock).
 - [snap] A swatch row and a tag pop-up in the form; the pill is tinted.
-Status: todo
+Status: done
 
 ### S-051 Group and search connections on the Welcome window
 As the user, I put connections into groups and search them by name or host.

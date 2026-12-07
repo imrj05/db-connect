@@ -2396,10 +2396,11 @@ impl Workspace {
         } else {
             theme.text
         };
-        let (background, border) = if production {
-            (theme.env_prod, theme.env_prod)
-        } else {
-            (theme.surface, theme.border)
+        let (background, border) = match target.color {
+            _ if production => (theme.env_prod, theme.env_prod),
+            // A picked colour tints the bar and rings it.
+            Some(swatch) => (rgba(swatch.rgb() << 8 | 0x14), gpui::rgb(swatch.rgb())),
+            None => (theme.surface, theme.border),
         };
 
         div()
@@ -3826,6 +3827,7 @@ mod window_tests {
                 tls_mode: TlsMode::Disable,
                 environment: Environment::Local,
                 name: None,
+                color: None,
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
         });
@@ -3895,6 +3897,7 @@ mod window_tests {
                 tls_mode: TlsMode::Disable,
                 environment: Environment::Local,
                 name: None,
+                color: None,
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
         });
@@ -3977,6 +3980,7 @@ mod window_tests {
                 tls_mode: TlsMode::Disable,
                 environment: Environment::Staging,
                 name: None,
+                color: None,
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
         });
@@ -4112,6 +4116,7 @@ mod window_tests {
                 tls_mode: config.tls_mode,
                 environment: Environment::Local,
                 name: None,
+                color: None,
             };
             let connection = connect(config.clone());
             cx.update(|cx| {
@@ -4198,6 +4203,7 @@ mod window_tests {
                 tls_mode: TlsMode::Disable,
                 environment: Environment::Local,
                 name: None,
+                color: None,
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
         });
@@ -4282,6 +4288,7 @@ mod panel_sizing_tests {
             user: "me".into(),
             tls_mode: crate::db::TlsMode::Disable,
             save_password: false,
+            options: Default::default(),
         };
         let prod = profiles.add(draft("Billing prod", Environment::Production, "billing"));
         let local = profiles.add(draft("Scratch", Environment::Local, "scratch"));
@@ -4295,6 +4302,7 @@ mod panel_sizing_tests {
             tls_mode: crate::db::TlsMode::Disable,
             environment: Environment::Production,
             name: None,
+            color: None,
         };
 
         let items = connection_items(&profiles, &here);
@@ -4348,6 +4356,7 @@ mod panel_sizing_tests {
             user: "app".into(),
             tls_mode: crate::db::TlsMode::Disable,
             save_password: false,
+            options: Default::default(),
         };
         let target = Target::of_profile(&profile);
         assert_eq!(target.server(), "app@db.test:5433");
@@ -4379,6 +4388,7 @@ mod panel_sizing_tests {
         assert_eq!((config.port, config.password.as_str()), (5433, ""));
         let keeps = crate::profiles::Profile {
             save_password: true,
+            options: Default::default(),
             ..profile
         };
         assert!(profile_config(&keeps, &Broken)

@@ -86,6 +86,70 @@ pub enum WriteGuard {
     Locked,
 }
 
+/// A colour picked for a connection, shown beside its name on Welcome and
+/// in the toolbar's environment bar. The environment's word stays, so the
+/// colour is never the only signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Swatch {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Gray,
+}
+
+impl Swatch {
+    pub const ALL: [Self; 8] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Gray,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Orange => "Orange",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Teal => "Teal",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+            Self::Gray => "Gray",
+        }
+    }
+
+    /// `0xRRGGBB`.
+    pub fn rgb(self) -> u32 {
+        match self {
+            Self::Red => 0xdc2626,
+            Self::Orange => 0xea580c,
+            Self::Yellow => 0xca8a04,
+            Self::Green => 0x16a34a,
+            Self::Teal => 0x0d9488,
+            Self::Blue => 0x2563eb,
+            Self::Purple => 0x7c3aed,
+            Self::Gray => 0x6b7280,
+        }
+    }
+}
+
+/// A profile's settings beyond where it points; each one may be left out of
+/// `profiles.json`, so files written before it existed still load.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Swatch>,
+}
+
 /// Everything about a connection except its password.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -102,6 +166,8 @@ pub struct Profile {
     /// A password is kept in the credential store for this profile.
     #[serde(default)]
     pub save_password: bool,
+    #[serde(flatten)]
+    pub options: ProfileOptions,
 }
 
 impl Profile {
@@ -131,6 +197,7 @@ pub struct Draft {
     pub user: String,
     pub tls_mode: TlsMode,
     pub save_password: bool,
+    pub options: ProfileOptions,
 }
 
 impl Draft {
@@ -149,6 +216,7 @@ impl Draft {
             user: self.user,
             tls_mode: self.tls_mode,
             save_password: self.save_password,
+            options: self.options,
         }
     }
 }
@@ -304,6 +372,7 @@ mod tests {
             user: "me".to_string(),
             tls_mode: TlsMode::default(),
             save_password: true,
+            options: Default::default(),
         }
     }
 
@@ -332,6 +401,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(profile.tls_mode, TlsMode::Disable);
+    }
+
+    #[test]
+    fn a_colour_survives_reopening_and_old_files_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(dir.path());
+        let mut coloured = draft("a", Environment::Staging);
+        coloured.options.color = Some(Swatch::Teal);
+        let id = profiles.add(coloured);
+        let plain = profiles.add(draft("b", Environment::Local));
+
+        let reopened = Profiles::open(dir.path());
+        assert_eq!(reopened.get(id).unwrap().options.color, Some(Swatch::Teal));
+        assert_eq!(reopened.get(plain).unwrap().options.color, None);
+        let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(text.contains(r#""color": "teal""#), "{text}");
+        assert_eq!(text.matches("color").count(), 1, "no colour, no key");
+        // The colour sits beside the environment; it doesn't change the rules.
+        let profile = reopened.get(id).unwrap();
+        assert_eq!(profile.environment.write_guard(false), WriteGuard::Confirm);
     }
 
     #[test]
