@@ -282,6 +282,7 @@ checkbox above.
 - [x] Switch schema from the sidebar footer (S-022, 2026-12-06).
 - [x] Search each sidebar tab; history grouped by day (S-023, 2026-12-07).
 - [x] Follow a foreign key from a cell (S-024, 2026-12-07).
+- [x] Open Anything: tables, databases, saved queries and commands in ⌘P (S-025, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -385,6 +386,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Open Anything (S-025). ⌘P's list now holds the server's
+  other databases too, read fresh each time it opens and added when they
+  arrive, between tables and saved queries; choosing one opens it as ⌘K does,
+  with the palette staying up to say "Opening…" or why it couldn't. Results
+  are grouped tables, databases, saved queries, then commands (with their
+  shortcuts), best match first in each group. Views and materialized views
+  still show the table icon in the palette: the completion catalog it lists
+  from doesn't record a relation's kind. Tests: one list ranking all four
+  kinds with shortcuts and icons, and the current database left out. On
+  macOS, the palette listed `postgres` under Databases and ranked `orders`
+  first for "ord".
 
 - **2026-12-07** — Follow a foreign key (S-024). A table tab reads its
   one-column foreign keys with its first page (`Connection::foreign_keys`);

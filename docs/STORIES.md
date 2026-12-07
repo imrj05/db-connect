@@ -221,7 +221,7 @@ Screens: 26-open-anything.jpg
 Acceptance:
 - [unit] One list ranks tables, databases, saved queries and commands, with their shortcuts.
 - [snap] The palette matches the reference layout, with an icon per row.
-Status: todo
+Status: done
 
 ### S-026 Switch to another saved connection with ⌘⇧K
 As the user, I press ⌘⇧K and pick a saved connection to open in a new

@@ -43,6 +43,11 @@ in its own window with the same user, password, TLS mode and environment, or
 brings forward the window it's already open in. The password is reused from
 the open connection, not read again from the Keychain.
 
+⌘P (Ctrl+P elsewhere, or the toolbar's search button) opens Open Anything:
+one list of tables, the server's other databases, saved queries, and the
+commands that apply now with their shortcuts, each row with its own icon.
+Type to rank them; Enter opens the best match.
+
 ## Layout
 
 - `src/app.rs` — Welcome and workspace window setup.

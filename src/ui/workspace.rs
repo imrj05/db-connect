@@ -73,6 +73,18 @@ const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(500);
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
 
 /// Monospace for anything that is data: names of servers, databases, tables.
+/// ⌘P's list with the server's databases added, except the one this window
+/// shows: opening it would only bring this window forward.
+fn with_databases(mut items: Vec<Item>, names: &[String], current: &str) -> Vec<Item> {
+    items.extend(
+        names
+            .iter()
+            .filter(|name| *name != current)
+            .map(|name| Item::database(name, false)),
+    );
+    items
+}
+
 /// The schema pop-up's first choice: the tree lists every schema.
 const ALL_SCHEMAS: &str = "All Schemas";
 
@@ -1247,13 +1259,24 @@ impl Workspace {
         items.extend(self.available_actions(cx).into_iter().map(Item::action));
 
         let note = (!self.catalog_loaded).then(|| Note::new(Group::Tables, "Loading tables…"));
-        let palette = cx
-            .new(|cx| CommandPalette::new(items, note, "Search tables, queries, and actions", cx));
+        let palette = cx.new(|cx| {
+            CommandPalette::new(
+                items.clone(),
+                note,
+                "Search tables, databases, queries, and actions",
+                cx,
+            )
+        });
         let subscription = cx.subscribe_in(
             &palette,
             window,
             |workspace, _, event: &PaletteEvent, window, cx| match event {
                 PaletteEvent::Dismissed => workspace.close_palette(window, cx),
+                // Opening another database takes a moment and can fail: the
+                // palette stays up and says so, as ⌘K's does.
+                PaletteEvent::Chosen(Command::OpenDatabase(name)) => {
+                    workspace.open_database(name.clone(), window, cx)
+                }
                 PaletteEvent::Chosen(command) => {
                     let command = command.clone();
                     workspace.close_palette(window, cx);
@@ -1263,7 +1286,21 @@ impl Workspace {
         );
         self.palette_return = window.focused(cx);
         window.focus(&gpui::Focusable::focus_handle(&palette, cx));
-        self.palette = Some((palette, subscription));
+        self.palette = Some((palette.clone(), subscription));
+
+        // The server's other databases join the list once read; if they
+        // can't be read, the rest of the list is still there.
+        let connection = self.connection.clone();
+        let current = self.target.database.clone();
+        let palette = palette.downgrade();
+        self.database_task = Some(cx.spawn(async move |_, cx| {
+            let Ok(names) = db::run(async move { connection.databases().await }).await else {
+                return;
+            };
+            let _ = palette.update(cx, |palette, cx| {
+                palette.set_items(with_databases(items, &names, &current), cx)
+            });
+        }));
         cx.notify();
     }
 
@@ -3575,6 +3612,16 @@ mod window_tests {
 #[cfg(test)]
 mod panel_sizing_tests {
     use super::*;
+
+    #[test]
+    fn open_anything_adds_the_other_databases() {
+        let items = vec![Item::action(Action::NewQuery)];
+        let names = ["analytics".to_string(), "billing".to_string()];
+        let listed = with_databases(items, &names, "billing");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[1].label, "analytics");
+        assert_eq!(listed[1].command, Command::OpenDatabase("analytics".into()));
+    }
 
     #[test]
     fn maximum_panel_widths_leave_reading_room_at_the_minimum_window_size() {

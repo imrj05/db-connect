@@ -117,12 +117,13 @@ pub enum Command {
     OpenDatabase(String),
 }
 
-/// design.md §9: results are grouped tables, then queries, then actions.
+/// design.md §9: results are grouped tables, then databases, then queries,
+/// then actions. ⌘K's picker lists only databases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
-    /// Only in ⌘K's picker.
-    Databases,
     Tables,
+    /// The server's other databases, opened in a window of their own.
+    Databases,
     Queries,
     Actions,
 }
@@ -378,6 +379,63 @@ pub fn filter(items: &[Item], query: &str) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_list_ranks_tables_databases_queries_and_commands() {
+        let items = vec![
+            Item::action(Action::OpenDatabase),
+            Item::saved(7, "Orders by month", "select date_trunc('month', placed_at)"),
+            Item::database("orders_archive", false),
+            Item::table(TableRef::new("public", "order_items")),
+            Item::table(TableRef::new("public", "orders")),
+            Item::action(Action::NewQuery),
+        ];
+        let hits = filter(&items, "ord");
+        let listed: Vec<(Group, &str, &str)> = hits
+            .iter()
+            .map(|hit| {
+                let item = &items[hit.item];
+                (item.group, item.label.as_str(), item.shortcut)
+            })
+            .collect();
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(
+            listed,
+            [
+                // Grouped in this order, the closer name first in a group.
+                (Group::Tables, "orders", ""),
+                (Group::Tables, "order_items", ""),
+                (Group::Databases, "orders_archive", ""),
+                (Group::Queries, "Orders by month", ""),
+            ]
+        );
+        // A command keeps its shortcut, shown at the row's end.
+        let hits = filter(&items, "open db");
+        assert_eq!(hits.len(), 1);
+        let open = &items[hits[0].item];
+        assert_eq!(
+            (open.group, open.label.as_str(), open.shortcut),
+            (
+                Group::Actions,
+                "Open Database…",
+                if mac { "⌘K" } else { "Ctrl+K" }
+            )
+        );
+        // Each kind has its own icon.
+        let icons: Vec<IconKind> = [0, 1, 2, 4].iter().map(|&i| items[i].icon).collect();
+        assert_eq!(
+            icons,
+            [
+                IconKind::Bolt,
+                IconKind::CodeBracket,
+                IconKind::CircleStack,
+                IconKind::TableCells
+            ]
+        );
+        // Enter goes to the best match anywhere: the table named exactly.
+        let exact = filter(&items, "orders");
+        assert_eq!(items[exact[best(&exact)].item].label, "orders");
+    }
 
     #[test]
     fn databases_match_by_name_and_mark_this_window() {
