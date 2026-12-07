@@ -2561,3 +2561,26 @@ async fn the_row_limit_caps_reading_without_changing_the_sql() {
         .unwrap();
     assert_eq!(rows(&none), (500, false));
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn a_long_result_reads_whole_and_pages_in_three_hundreds() {
+    use db_connect_gpui::result_pages::{page_count, page_range, range_label};
+    let connection = connect_fixture().await;
+    let outcome = connection
+        .run_statements(&["select n from generate_series(1, 1500) n".to_string()], 10_000)
+        .await
+        .unwrap();
+    let set = outcome.result.expect("rows");
+    assert_eq!(set.rows.len(), 1_500);
+    assert!(!set.truncated);
+    assert_eq!(page_count(set.rows.len()), 5);
+    for page in 0..5 {
+        let range = page_range(set.rows.len(), page);
+        let first = set.rows[range.clone()][0][0].clone();
+        assert_eq!(first, Some((page * 300 + 1).to_string()), "page {page}");
+        assert_eq!(range.len(), 300);
+    }
+    assert_eq!(range_label(set.rows.len(), 1, set.truncated), "Rows 301–600 of 1,500");
+    assert_eq!(range_label(set.rows.len(), 4, set.truncated), "Rows 1,201–1,500 of 1,500");
+}

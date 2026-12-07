@@ -1623,7 +1623,8 @@ impl Workspace {
         }
         let tab = self.tabs.active()?;
         let query = self.active_query()?;
-        let rows = query.read(cx).results().read(cx).rows()?.clone();
+        // Every row read, not just the page on screen.
+        let rows = query.read(cx).result_rows()?.clone();
         let label = self.tab_label(tab, cx);
         let shown = super::grid::thousands(rows.rows.len());
         let detail = if rows.truncated {
@@ -2519,10 +2520,17 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .px(px(4.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(summary),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(summary),
+                        )
+                        .children(QueryView::pager(&query, cx)),
                 )
                 .into_any_element();
         }

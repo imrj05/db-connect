@@ -263,6 +263,10 @@ read: no limit, 100, 1,000 (the default) or 10,000. Your SQL is sent as
 written, so a statement with its own `LIMIT` returns what it asks for. The
 choice applies to every query tab and is kept between launches.
 
+A result of more than 300 rows shows a page at a time: the footer says which
+rows are on screen ("Rows 301–600 of 1,500") and has **Prev** and **Next**.
+Exporting a query's results takes every row read, not just the page.
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

@@ -28,6 +28,7 @@ use crate::icons::{IconKind, IconTone};
 use crate::profiles::{Environment, WriteGuard};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
+use crate::result_pages;
 use crate::theme::Theme;
 
 actions!(query, [RunCurrent, RunAll, CancelRun, Save]);
@@ -405,6 +406,9 @@ pub struct QueryView {
     limit_menu: bool,
     /// The last run, a line per statement.
     messages: Vec<MessageLine>,
+    /// Every row read from the last result; the grid shows one page.
+    result: Option<db::RowSet>,
+    result_page: usize,
     pane: ResultsPane,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -453,6 +457,8 @@ impl QueryView {
             limit: RowLimit::default(),
             limit_menu: false,
             messages: Vec::new(),
+            result: None,
+            result_page: 0,
             pane: ResultsPane::Data,
             _run: None,
             _subscriptions,
@@ -537,6 +543,89 @@ impl QueryView {
                     .child(menu),
             )
             .with_priority(1),
+        )
+    }
+
+    /// Keeps `result` and shows its first page.
+    fn show_result(&mut self, result: Option<db::RowSet>, cx: &mut Context<Self>) {
+        self.result = result;
+        self.result_page = 0;
+        self.show_page(cx);
+    }
+
+    /// Hands the grid the rows of the current page.
+    fn show_page(&mut self, cx: &mut Context<Self>) {
+        let page = self.result.as_ref().map(|set| {
+            let range = result_pages::page_range(set.rows.len(), self.result_page);
+            db::RowSet {
+                columns: set.columns.clone(),
+                rows: set.rows[range].to_vec(),
+                // The footer's range says when the limit cut it short.
+                truncated: set.truncated && !self.paged(),
+            }
+        });
+        self.results.update(cx, |grid, cx| match page {
+            Some(set) => grid.set_rows(set, cx),
+            None => grid.clear(cx),
+        });
+        cx.notify();
+    }
+
+    /// Every row read from the last result, across its pages.
+    pub fn result_rows(&self) -> Option<&db::RowSet> {
+        self.result.as_ref()
+    }
+
+    /// The result needs more than one page.
+    fn paged(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|set| result_pages::page_count(set.rows.len()) > 1)
+    }
+
+    /// Prev (`next` false) or Next, when there is such a page.
+    pub fn turn_page(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(total) = self.result.as_ref().map(|set| set.rows.len()) else {
+            return;
+        };
+        let last = result_pages::page_count(total) - 1;
+        let page = match next {
+            true if self.result_page < last => self.result_page + 1,
+            false if self.result_page > 0 => self.result_page - 1,
+            _ => return,
+        };
+        self.result_page = page;
+        self.show_page(cx);
+    }
+
+    /// The footer's Prev and Next, for a result of more than one page.
+    pub fn pager(view: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
+        let query = view.read(cx);
+        if !query.paged() || query.pane != ResultsPane::Data {
+            return None;
+        }
+        let total = query.result.as_ref().map_or(0, |set| set.rows.len());
+        let page = query.result_page;
+        let button = |id, label, next: bool, enabled: bool| {
+            let view = view.downgrade();
+            Button::new(id, label)
+                .disabled(!enabled)
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |query, cx| query.turn_page(next, cx));
+                })
+        };
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .gap_1()
+                .child(button("result-prev", "Prev", false, page > 0))
+                .child(button(
+                    "result-next",
+                    "Next",
+                    true,
+                    page + 1 < result_pages::page_count(total),
+                )),
         )
     }
 
@@ -897,6 +986,10 @@ impl QueryView {
             Status::Confirm(_) => "Waiting for confirmation".into(),
             Status::Locked { .. } => "Read-only: nothing was written".into(),
             Status::NotRun => "Not run: nothing was written".into(),
+            Status::Done(_) if self.paged() => {
+                let set = self.result.as_ref().expect("a paged result");
+                result_pages::range_label(set.rows.len(), self.result_page, set.truncated).into()
+            }
             Status::Done(text) => self
                 .results
                 .read(cx)
@@ -1042,10 +1135,7 @@ impl QueryView {
                             outcome.rows_affected,
                             outcome.elapsed.as_millis(),
                         ));
-                        view.results.update(cx, |grid, cx| match outcome.result {
-                            Some(set) => grid.set_rows(set, cx),
-                            None => grid.clear(cx),
-                        });
+                        view.show_result(outcome.result, cx);
                     }
                     Err(error) if error.cancelled => view.status = Status::Cancelled,
                     Err(error) => view.status = Status::Failed(error.to_string()),
@@ -1069,7 +1159,7 @@ impl QueryView {
         sql: String,
         cx: &mut Context<Self>,
     ) {
-        self.results.update(cx, |grid, cx| grid.clear(cx));
+        self.show_result(None, cx);
         if self.guard() == WriteGuard::Locked {
             let skipped = sent[statement - first..].iter().map(|sql| MessageLine::not_run(sql));
             self.messages.extend(skipped);
@@ -1442,6 +1532,57 @@ mod tests {
             assert_eq!(view.read(cx).row_limit(), RowLimit::Hundred);
             assert!(!view.read(cx).limit_menu);
         });
+    }
+
+    #[gpui::test]
+    fn a_long_result_pages_in_three_hundreds(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let set = db::RowSet {
+            columns: vec![db::Column {
+                name: "n".into(),
+                type_name: "int4".into(),
+                sql_type: "int4".into(),
+                primary_key: false,
+            }],
+            rows: (1..=1_500).map(|n| vec![Some(n.to_string())]).collect(),
+            truncated: false,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.status = Status::Done("1,500 rows".into());
+                view.show_result(Some(set), cx);
+            })
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let view = view.read(cx);
+                let first = view
+                    .results
+                    .read(cx)
+                    .rows()
+                    .and_then(|set| set.rows.first()?.first()?.clone());
+                (view.summary(cx).to_string(), first)
+            })
+        };
+        assert_eq!(state(cx), ("Rows 1–300 of 1,500".into(), Some("1".into())));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(true, cx)));
+        assert_eq!(state(cx), ("Rows 301–600 of 1,500".into(), Some("301".into())));
+        for _ in 0..5 {
+            cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(true, cx)));
+        }
+        // Next stops at the last page; Prev goes back.
+        assert_eq!(state(cx), ("Rows 1,201–1,500 of 1,500".into(), Some("1201".into())));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(false, cx)));
+        assert_eq!(state(cx).0, "Rows 901–1,200 of 1,500");
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod export;
 pub mod icons;
 pub mod profiles;
 pub mod query_log;
+pub mod result_pages;
 pub mod saved_queries;
 pub mod secrets;
 pub mod sql;

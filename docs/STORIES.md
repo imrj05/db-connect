@@ -283,7 +283,7 @@ As the user, I page through a result larger than one page.
 Screens: 20-sql-results.jpg
 Acceptance:
 - [live] A 1,500-row query pages in 300s, with the right range in the footer.
-Status: todo
+Status: done
 
 ### S-034 Beautify SQL
 As the user, I press ⌘I in the editor to reformat the SQL.

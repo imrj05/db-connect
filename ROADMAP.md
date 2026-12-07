@@ -289,6 +289,9 @@ checkbox above.
 - [x] Split Run button with Run Current and Run All (S-030, 2026-12-07).
 - [x] Message view: each statement's outcome (S-031, 2026-12-07).
 - [x] Row limit pop-up for the editor (S-032, 2026-12-07).
+- [x] Page through SQL editor results in 300s (S-033, 2026-12-07).
+- [ ] Row numbers count from the page's first row, not from 1 on every page
+  (table and query results).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -392,6 +395,17 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Page through SQL editor results (S-033). The query tab
+  keeps every row read (up to the editor's limit) and hands the grid one
+  300-row page; the footer shows "Rows 301–600 of 1,500" (a `+` when the limit
+  cut it short) with **Prev** and **Next**. The paging math lives in the
+  public `result_pages` module. Exporting a query's results now takes
+  `QueryView::result_rows`, every row read, not the grid's page. Tests: page
+  ranges and labels, a GPUI test that pages a 1,500-row result and stops at
+  the last page, and a live test that reads a 1,500-row series whole and
+  checks each page's first row. On macOS, Next moved from 1–300 to 301–600.
+  The row number gutter restarts at 1 on each page (noted in the backlog).
 
 - **2026-12-07** — Set a row limit for the editor (S-032). A **Limit** pop-up
   beside the caret readout offers No limit, 100, 1,000 (default) and 10,000
