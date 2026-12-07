@@ -415,7 +415,7 @@ Screens: 30-settings-general.jpg
 Depends: S-060
 Acceptance:
 - [live] A timeout of 1 second stops `pg_sleep(5)`.
-Status: todo
+Status: done
 
 ### S-062 Choose grid display options
 As the user, I turn striped rows and row numbers on or off, and choose the

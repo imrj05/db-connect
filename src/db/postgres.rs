@@ -269,6 +269,8 @@ pub struct Connection {
     tunnel: Option<Arc<Tunnel>>,
     /// Run on each session the pool opens, for other databases too.
     bootstrap: Arc<str>,
+    /// A statement timeout of its own, instead of Settings'.
+    timeout: Option<Duration>,
 }
 
 impl Connection {
@@ -355,6 +357,7 @@ impl Connection {
                 pool,
                 tunnel,
                 bootstrap,
+                timeout: None,
             }),
         }
     }
@@ -382,6 +385,16 @@ impl Connection {
             .await
             .map_err(DbError::from_sqlx)?;
         Ok(())
+    }
+
+    /// This handle's reads stop after `timeout` whatever Settings says.
+    pub fn with_statement_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    pub(super) fn timeout_override(&self) -> Option<Duration> {
+        self.timeout
     }
 
     pub(super) fn pool(&self) -> &PgPool {
@@ -413,6 +426,7 @@ impl Connection {
                 .connect_lazy_with(options),
             tunnel: None,
             bootstrap: "".into(),
+            timeout: None,
         }
     }
 }

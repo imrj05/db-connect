@@ -27,7 +27,10 @@ pub use metadata::{
 };
 pub use postgres::{ConfigError, ConnectExtras, Connection, ConnectionConfig, DbError, TlsMode};
 pub use query::{QueryError, QueryOutcome, StatementOutcome};
-pub use read::{cancellable_read, Access, ReadCancellation, ReadHandle, READ_TIMEOUT};
+pub use read::{
+    cancellable_read, set_statement_timeout, statement_timeout, Access, ReadCancellation,
+    ReadHandle, READ_TIMEOUT,
+};
 pub use rows::{
     escape_like, quote_ident, select_statement, shown_columns, where_clause, Condition, Operator,
     PageRequest, RowSet, RowSink, Sort, SortDirection, TablePage, WhereClause,

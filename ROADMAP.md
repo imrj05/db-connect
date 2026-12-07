@@ -304,6 +304,7 @@ checkbox above.
 - [x] TLS client certificates and a custom CA (S-054, 2026-12-07).
 - [x] Fill the connection sheet from a `postgresql://` URL (S-055, 2026-12-07).
 - [x] A Settings window (⌘,) with panes and search, saved to `settings.json` (S-060, 2026-12-07).
+- [x] Settings: query timeout and keep-alive (S-061, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -410,6 +411,19 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Query timeout and keep-alive (S-061). The statement
+  timeout is now a process-wide value (`db::set_statement_timeout`, read as
+  each read transaction starts), set from Settings at launch and whenever
+  Settings changes (`observe_global`); `Connection::with_statement_timeout`
+  overrides it for one handle, which the live test uses so the tests beside
+  it keep 30 seconds. sqlx 0.8 has no TCP keepalive option, so keep-alive is
+  a workspace task that runs `select 1` every minute while the setting is
+  on. Tests: a live test that a 1-second timeout stops `pg_sleep(5)` within
+  four seconds with the server's "statement timeout" message. Checked in the
+  dev app: Settings opened with 25 (read back from the file), five `−`
+  clicks reached 1 second, and `select pg_sleep(5)` in a query tab failed
+  with "canceling statement due to statement timeout"; the scratch setting
+  was put back to 30.
 - **2026-12-07** — Settings window (S-060). New `settings.rs`: `Settings`
   (a GPUI global, `serde(default)` so older and newer files load) and
   `SettingsFile`, which writes `settings.json` atomically and sets a file it

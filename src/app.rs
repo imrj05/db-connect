@@ -31,6 +31,12 @@ fn set_menus(cx: &mut App) {
     }]);
 }
 
+/// Hands the settings that live outside views to where they act.
+fn apply_settings(cx: &mut App) {
+    let settings = cx.global::<crate::settings::Settings>();
+    db::set_statement_timeout(std::time::Duration::from_secs(settings.query_timeout_secs));
+}
+
 /// design.md §3: the window's minimum size.
 const MIN_SIZE: (f32, f32) = (960.0, 600.0);
 
@@ -209,6 +215,9 @@ pub fn run() {
             let file = SettingsFile::default_location();
             cx.set_global(file.load());
             cx.set_global(file);
+            apply_settings(cx);
+            cx.observe_global::<crate::settings::Settings>(apply_settings)
+                .detach();
             set_menus(cx);
             crate::ui::bind_settings_keys(cx);
             crate::ui::bind_text_field_keys(cx);

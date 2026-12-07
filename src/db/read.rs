@@ -1,6 +1,7 @@
 //! Transactions shared by the SQL editor and table grid: read-only and rolled
 //! back, or, for the editor where the window allows writes, committed.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{future, pin::pin, time::Duration};
 
 use sqlx::{postgres::PgConnection, Connection as _, Postgres, Transaction};
@@ -8,8 +9,22 @@ use tokio::sync::oneshot;
 
 use super::{Connection, DbError};
 
-/// PostgreSQL's per-statement timeout for table reads and editor SQL.
+/// PostgreSQL's per-statement timeout for table reads and editor SQL, until
+/// Settings says otherwise.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The timeout every connection uses unless it has its own: Settings' query
+/// timeout, in milliseconds.
+static STATEMENT_TIMEOUT_MS: AtomicU64 = AtomicU64::new(READ_TIMEOUT.as_millis() as u64);
+
+/// Sets the statement timeout for reads from now on, on every connection.
+pub fn set_statement_timeout(timeout: Duration) {
+    STATEMENT_TIMEOUT_MS.store(timeout.as_millis().max(1) as u64, Ordering::Relaxed);
+}
+
+pub fn statement_timeout() -> Duration {
+    Duration::from_millis(STATEMENT_TIMEOUT_MS.load(Ordering::Relaxed))
+}
 
 /// Dropping the handle (closing a tab or replacing a read) also requests cancellation.
 pub struct ReadHandle(oneshot::Sender<()>);
@@ -39,14 +54,15 @@ impl ReadHandle {
 }
 
 impl Connection {
-    /// A transaction whose statements stop after [`READ_TIMEOUT`].
+    /// A transaction whose statements stop after the statement timeout.
     pub(super) async fn read_transaction<T>(
         &self,
         access: Access,
         cancellation: Option<&mut ReadCancellation>,
         read: impl AsyncFnOnce(&mut Transaction<'_, Postgres>) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        self.read_transaction_with(access, Some(READ_TIMEOUT), cancellation, read)
+        let timeout = self.timeout_override().unwrap_or_else(statement_timeout);
+        self.read_transaction_with(access, Some(timeout), cancellation, read)
             .await
     }
 

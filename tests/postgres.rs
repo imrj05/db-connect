@@ -2851,3 +2851,27 @@ async fn bootstrap_sql_runs_on_every_new_session() {
     let error = Connection::connect(config, TIMEOUT).await.err().unwrap();
     assert!(error.to_string().contains("no_such_setting"), "{error}");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn a_one_second_query_timeout_stops_a_long_sleep() {
+    let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
+    // Its own timeout, so the tests running beside it keep the default.
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap()
+        .with_statement_timeout(Duration::from_secs(1));
+    let started = std::time::Instant::now();
+    let error = connection
+        .run_statements(&["select pg_sleep(5)".to_string()], 1)
+        .await
+        .err()
+        .expect("the timeout stops it");
+    assert!(error.message.contains("statement timeout"), "{}", error.message);
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+
+    // The default every other connection uses follows Settings, read when
+    // each read starts.
+    assert_eq!(db_connect_gpui::db::statement_timeout(), Duration::from_secs(30));
+    connection.close().await;
+}

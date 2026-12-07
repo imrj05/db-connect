@@ -297,6 +297,12 @@ once to `settings.json` in the data folder and applies to every window. A
 settings file that can't be read is kept as `settings.json.bad`, and the
 defaults are used.
 
+**General**: **Query timeout** (30 seconds by default) is how long a table
+read or a statement in the editor may run before the server stops it; a change
+applies to the next statement in every window. **Keep connections alive**
+runs `select 1` every minute in each open window so the server and firewalls
+don't drop an idle connection.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it
@@ -311,7 +317,8 @@ doesn't already trust, and a **Client certificate** with its **Client key** for
 servers that sign in by certificate. A certificate needs its key.
 
 Use a dedicated database role with only the grants you need. Table reads run in
-read-only transactions, and every statement has a 30-second server timeout.
+read-only transactions, and every statement has a server timeout (30 seconds
+unless Settings says otherwise).
 
 In a query tab, ⌘↵ (Ctrl+Enter) runs the statement under the caret, or the
 selection, and ⇧⌘↵ runs them all. The Run button does the first; the chevron

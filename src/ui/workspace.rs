@@ -184,6 +184,28 @@ fn fit_panels(window_width: f32, sidebar: Option<f32>, inspector: Option<f32>) -
     (sidebar, inspector)
 }
 
+/// How often an idle connection is checked while keep-alive is on.
+const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(60);
+
+/// Every minute, while Settings keeps connections alive, runs `select 1` so
+/// the server and firewalls see traffic. A failure is left for the next read
+/// (or Reconnect) to report.
+fn keep_alive(connection: Connection, cx: &mut Context<Workspace>) -> Task<()> {
+    cx.spawn(async move |_, cx| loop {
+        cx.background_executor().timer(KEEP_ALIVE_EVERY).await;
+        let on = cx
+            .update(|cx| {
+                cx.try_global::<crate::settings::Settings>()
+                    .is_none_or(|settings| settings.keep_alive)
+            })
+            .unwrap_or(false);
+        if on && !connection.is_closed() {
+            let ping = connection.clone();
+            let _ = db::run(async move { ping.reconnect().await }).await;
+        }
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Reconnecting,
@@ -403,6 +425,8 @@ pub struct Workspace {
     /// A reconnect under way, done, or failed.
     link: Option<Link>,
     link_task: Option<Task<()>>,
+    /// Pings the server every minute while Settings keeps connections alive.
+    _keep_alive: Task<()>,
     /// The confirmation modal while it asks, what it asks about, and where
     /// focus goes back to.
     confirmation: Option<Asking>,
@@ -433,6 +457,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let connection_for_ping = connection.clone();
         let explorer = cx.new(|cx| Explorer::new(connection.clone(), cx));
         // The tree opens limited to the schema chosen last time here.
         let only = stores
@@ -596,6 +621,7 @@ impl Workspace {
             processes: None,
             link: None,
             link_task: None,
+            _keep_alive: keep_alive(connection_for_ping, cx),
             confirmation: None,
             window: handle,
             query_history,
