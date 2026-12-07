@@ -1,13 +1,16 @@
 //! The filter bar above a table's grid (design.md §3, §7).
 //!
 //! Each row is `[✓] column operator value [−] [+]`. Rows are edited freely and
-//! nothing reloads until Apply (or Enter in a value), so a half-typed value
-//! never runs. The bar knows what was applied last and shows "Applied" when
-//! the rows still match it.
+//! nothing reloads until Apply (Enter in a value, or ⌘↵), so a half-typed
+//! value never runs. Enabled rows join with AND. A row whose operator is
+//! "raw SQL" has no column: its value is a condition used as written. ⌘I adds
+//! a row after the one being typed in, and ⌘B turns that row on or off. The
+//! bar knows what was applied last and shows "Applied" when the rows still
+//! match it.
 
 use gpui::{
-    anchored, deferred, div, prelude::*, px, svg, App, Context, ElementId, Entity, EventEmitter,
-    Focusable, FontWeight, Subscription, Window,
+    actions, anchored, deferred, div, prelude::*, px, svg, App, Context, ElementId, Entity,
+    EventEmitter, Focusable, FontWeight, KeyBinding, Subscription, Window,
 };
 
 use crate::db::{Column, Condition, Operator};
@@ -17,6 +20,18 @@ use crate::ui::components::{Button, IconButton, Submitted, TextField};
 
 /// Read the table again with these filters. They become applied on success.
 pub struct ApplyFilters(pub Vec<Condition>);
+
+const CONTEXT: &str = "FilterBar";
+
+actions!(filter_bar, [AddFilterRow, ToggleFilterRow, ApplyEveryFilter]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-i", AddFilterRow, Some(CONTEXT)),
+        KeyBinding::new("secondary-b", ToggleFilterRow, Some(CONTEXT)),
+        KeyBinding::new("secondary-enter", ApplyEveryFilter, Some(CONTEXT)),
+    ]);
+}
 
 /// Text-like columns default to "contains"; everything else to "=".
 pub fn default_operator(type_name: &str) -> Operator {
@@ -155,6 +170,31 @@ impl FilterBar {
         cx.notify();
     }
 
+    /// The row whose value is being typed in.
+    fn focused_row(&self, window: &Window, cx: &App) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.value.focus_handle(cx).is_focused(window))
+    }
+
+    /// ⌘I: a new row after the focused one, on the same column.
+    fn add_after_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.focused_row(window, cx).map_or(self.rows.len(), |row| row + 1);
+        let column = at
+            .checked_sub(1)
+            .and_then(|row| self.rows.get(row))
+            .map_or(0, |row| row.column);
+        self.add_row(at, column, window, cx);
+    }
+
+    /// ⌘B: turns the focused row on or off. Nothing reloads until Apply.
+    fn toggle_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.focused_row(window, cx) {
+            self.rows[row].enabled = !self.rows[row].enabled;
+            cx.notify();
+        }
+    }
+
     fn remove_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.rows.len() {
             self.rows.remove(index);
@@ -236,7 +276,8 @@ impl FilterBar {
             let list = div()
                 .id(ElementId::Name(format!("filter-{row}-{kind}-list").into()))
                 .w(px(width.max(160.0)))
-                .max_h(px(280.0))
+                // Every operator fits: 13 rows of 24px and the padding.
+                .max_h(px(320.0))
                 .overflow_y_scroll()
                 .py(px(4.0))
                 .bg(theme.surface)
@@ -376,6 +417,7 @@ impl Render for FilterBar {
                     .map(|op| (op.label().to_string(), *op == row.operator))
                     .collect();
 
+                let raw = row.operator == Operator::RawSql;
                 let value: gpui::AnyElement = if row.operator.takes_value() {
                     div()
                         .flex_1()
@@ -392,14 +434,17 @@ impl Render for FilterBar {
                     .gap_2()
                     .when(!row.enabled, |line| line.opacity(0.55))
                     .child(self.checkbox(index, row.enabled, theme, cx))
-                    .child(self.select(
-                        index,
-                        Picker::Column,
-                        column.name.clone(),
-                        160.0,
-                        column_items,
-                        cx,
-                    ))
+                    // Raw SQL names its own columns.
+                    .when(!raw, |line| {
+                        line.child(self.select(
+                            index,
+                            Picker::Column,
+                            column.name.clone(),
+                            160.0,
+                            column_items,
+                            cx,
+                        ))
+                    })
                     .child(self.select(
                         index,
                         Picker::Operator,
@@ -457,6 +502,14 @@ impl Render for FilterBar {
             .collect();
 
         div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|bar, _: &AddFilterRow, window, cx| {
+                bar.add_after_focused(window, cx)
+            }))
+            .on_action(cx.listener(|bar, _: &ToggleFilterRow, window, cx| {
+                bar.toggle_focused(window, cx)
+            }))
+            .on_action(cx.listener(|bar, _: &ApplyEveryFilter, _, cx| bar.apply(cx)))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -503,6 +556,78 @@ mod tests {
             assert_eq!(bar.conditions(cx), [by_id], "the missing column is left out");
             assert_eq!(bar.rows[0].column, 1);
         });
+    }
+
+    #[gpui::test]
+    fn keys_add_toggle_and_apply_rows_including_raw_sql(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (bar, cx) = cx.add_window_view(|_, _| FilterBar::new());
+        let applied = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = applied.clone();
+        let column = |name: &str, type_name: &str| Column {
+            name: name.into(),
+            type_name: type_name.into(),
+            sql_type: type_name.into(),
+            primary_key: false,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.subscribe(&bar, move |_, event: &ApplyFilters, _| {
+                seen.borrow_mut().push(event.0.clone())
+            })
+            .detach();
+            bar.update(cx, |bar, cx| {
+                bar.set_columns(vec![column("id", "int4"), column("note", "text")], cx);
+                bar.open(None, window, cx);
+            });
+        });
+        cx.simulate_input("9");
+        // ⌘I: a second row, focused; ⌘B turns it off.
+        cx.simulate_keystrokes("cmd-i");
+        cx.simulate_input("ignored");
+        cx.simulate_keystrokes("cmd-b");
+        // ⌘I again, switched to raw SQL.
+        cx.simulate_keystrokes("cmd-i");
+        cx.update(|_, cx| {
+            bar.update(cx, |bar, cx| {
+                let raw = Operator::ALL
+                    .iter()
+                    .position(|op| *op == Operator::RawSql)
+                    .unwrap();
+                bar.pick(2, Picker::Operator, raw, cx);
+            })
+        });
+        cx.simulate_input("id % 2 = 0");
+        cx.simulate_keystrokes("cmd-enter");
+
+        let rows = cx.update(|_, cx| {
+            bar.read(cx)
+                .rows
+                .iter()
+                .map(|row| (row.enabled, row.operator))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows,
+            [
+                (true, Operator::Equals),
+                (false, Operator::Equals),
+                (true, Operator::RawSql)
+            ]
+        );
+        let applied = applied.borrow();
+        assert_eq!(applied.len(), 1);
+        let applied: Vec<(Operator, &str)> = applied[0]
+            .iter()
+            .map(|condition| (condition.operator, condition.value.as_str()))
+            .collect();
+        assert_eq!(
+            applied,
+            [(Operator::Equals, "9"), (Operator::RawSql, "id % 2 = 0")]
+        );
     }
 
     #[test]

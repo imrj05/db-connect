@@ -2584,3 +2584,49 @@ async fn a_long_result_reads_whole_and_pages_in_three_hundreds() {
     assert_eq!(range_label(set.rows.len(), 1, set.truncated), "Rows 301–600 of 1,500");
     assert_eq!(range_label(set.rows.len(), 4, set.truncated), "Rows 1,201–1,500 of 1,500");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn typed_and_raw_sql_filters_join_with_and() {
+    let connection = connect_fixture().await;
+    let conditions = [
+        Condition {
+            column: "id".into(),
+            operator: Operator::Greater,
+            value: "3".into(),
+        },
+        Condition {
+            column: String::new(),
+            operator: Operator::RawSql,
+            value: "id % 2 = 0 or id = 5".into(),
+        },
+    ];
+    let (_handle, cancellation) = cancellable_read();
+    let page = connection
+        .table_page("public", "orders", &conditions, None, 0, 4, cancellation)
+        .await
+        .expect("filtered page");
+    let ids: Vec<_> = page.rows.rows.iter().map(|row| row[0].clone().unwrap()).collect();
+    // `id > 3 and (id % 2 = 0 or id = 5)`: the raw SQL keeps its own `or`.
+    assert_eq!(ids, ["4", "5", "6", "8"]);
+
+    // Raw SQL can't write: table reads are read-only.
+    let (_handle, cancellation) = cancellable_read();
+    let error = connection
+        .table_page(
+            "public",
+            "orders",
+            &[Condition {
+                column: String::new(),
+                operator: Operator::RawSql,
+                value: "nextval('orders_id_seq') > 0".into(),
+            }],
+            None,
+            0,
+            1,
+            cancellation,
+        )
+        .await
+        .expect_err("a write in a read-only read");
+    assert!(error.to_string().contains("read-only"), "{error}");
+}

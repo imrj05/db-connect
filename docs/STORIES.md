@@ -299,7 +299,7 @@ Screens: 18-filters-columns-menu.jpg
 Acceptance:
 - [unit] Enabled rows join with AND into one parameterised WHERE; raw SQL is used as written.
 - [snap] Each row has an on/off box, a column, an operator, a value, and − / +.
-Status: todo
+Status: done
 
 ### S-036 Chart a result
 As the user, I switch the results to Chart, pick the x and y columns, and

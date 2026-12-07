@@ -15,4 +15,5 @@ pub use view::{ColumnsHidden, CommitHeld, TableView};
 pub fn bind_keys(cx: &mut gpui::App) {
     result::bind_keys(cx);
     view::bind_keys(cx);
+    filters::bind_keys(cx);
 }

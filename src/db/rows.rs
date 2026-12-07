@@ -69,10 +69,12 @@ pub enum Operator {
     EndsWith,
     IsNull,
     IsNotNull,
+    /// The value is a condition in SQL, used as written; the column is ignored.
+    RawSql,
 }
 
 impl Operator {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Equals,
         Self::NotEquals,
         Self::Less,
@@ -85,6 +87,7 @@ impl Operator {
         Self::EndsWith,
         Self::IsNull,
         Self::IsNotNull,
+        Self::RawSql,
     ];
 
     pub fn label(self) -> &'static str {
@@ -101,6 +104,7 @@ impl Operator {
             Self::EndsWith => "ends with",
             Self::IsNull => "is NULL",
             Self::IsNotNull => "is not NULL",
+            Self::RawSql => "raw SQL",
         }
     }
 
@@ -363,12 +367,23 @@ pub struct WhereClause {
 /// - Text matches compare the column's text form case-insensitively, with `%`,
 ///   `_`, and `\` in the value matched literally.
 ///
+/// - A raw SQL condition is used as written, in brackets, and needs no
+///   column; an empty one is left out. Table reads are read-only, so it can't
+///   write.
+///
 /// Fails when a condition names a column the table doesn't have.
 pub fn where_clause(conditions: &[Condition], columns: &[Column]) -> Result<WhereClause, String> {
     let mut parts = Vec::new();
     let mut values = Vec::new();
 
     for condition in conditions {
+        if condition.operator == Operator::RawSql {
+            let sql = condition.value.trim();
+            if !sql.is_empty() {
+                parts.push(format!("({sql})"));
+            }
+            continue;
+        }
         let column = columns
             .iter()
             .find(|column| column.name == condition.column)
@@ -382,6 +397,7 @@ pub fn where_clause(conditions: &[Condition], columns: &[Column]) -> Result<Wher
         let typed = |parameter: String| format!("cast({parameter} as {})", column.sql_type);
 
         let part = match condition.operator {
+            Operator::RawSql => unreachable!("raw SQL is handled above"),
             Operator::IsNull => format!("{name} is null"),
             Operator::IsNotNull => format!("{name} is not null"),
             Operator::Equals => format!("{name} = {}", typed(parameter(condition.value.clone()))),
@@ -802,6 +818,27 @@ mod tests {
 
         assert_eq!(clause.sql, r#" where "a" is null and "b" is not null"#);
         assert!(clause.values.is_empty());
+    }
+
+    #[test]
+    fn enabled_rows_join_with_and_and_raw_sql_is_used_as_written() {
+        let clause = where_clause(
+            &[
+                condition("id", Operator::Greater, "9"),
+                condition("ignored", Operator::RawSql, " total > 2 * discount or note ~ '^x' "),
+                condition("note", Operator::Contains, "a"),
+                condition("id", Operator::RawSql, "  "),
+            ],
+            &[typed("id", "integer"), column("note")],
+        )
+        .unwrap();
+
+        assert_eq!(
+            clause.sql,
+            r#" where "id" > cast($1 as integer) and (total > 2 * discount or note ~ '^x') and "note"::text ilike $2"#
+        );
+        // Typed values stay parameters, numbered past the raw SQL.
+        assert_eq!(clause.values, ["9", "%a%"]);
     }
 
     #[test]

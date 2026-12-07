@@ -291,6 +291,7 @@ checkbox above.
 - [x] Row limit pop-up for the editor (S-032, 2026-12-07).
 - [x] Page through SQL editor results in 300s (S-033, 2026-12-07).
 - [x] Beautify SQL with ⌘I (S-034, 2026-12-07).
+- [x] Filter rows with ⌘I / ⌘B / ⌘↵ and raw SQL conditions (S-035, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -396,6 +397,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Build a filter from several conditions (S-035). The filter
+  bar already had rows with an on/off box, column, operator, value and − / +.
+  New: ⌘I adds a row after the focused one (same column), ⌘B turns the
+  focused row on or off, ⌘↵ applies; and a **raw SQL** operator whose value
+  is a condition used as written, in brackets, with no column picker.
+  `where_clause` joins enabled rows with AND, keeps typed values as numbered
+  parameters, and skips an empty raw row. The operator list now fits all 13
+  operators. Tests: the WHERE built from typed and raw rows, a GPUI test of
+  ⌘I, ⌘B, a raw row and ⌘↵, and a live test that `id > 3` and a raw `or`
+  combine correctly and that a raw condition can't write. On macOS the
+  operator list showed "raw SQL" at the end.
 
 - **2026-12-07** — Beautify SQL (S-034). `sql::format` re-spaces the lexer's
   tokens: keywords upper-cased, operator characters that touched kept as one

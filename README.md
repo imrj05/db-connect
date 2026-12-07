@@ -147,6 +147,13 @@ shows in the bar, where it can be changed or removed.
 columns with their types; type to filter, and Enter selects that column in
 the current row and scrolls it into view.
 
+⌘F, or the footer's **Filters**, opens a filter row: an on/off box, a column,
+an operator, a value, and − / +. ⌘I adds a row after the one you're typing
+in, ⌘B turns it off or on, and Enter or ⌘↵ applies them; enabled rows must
+all match. Pick **raw SQL** as the operator to write the condition yourself
+(`total > 2 * discount or note is null`): it's used as written, in brackets.
+Table reads are read-only, so a raw condition can't change data.
+
 ⌥⌘F (Ctrl+Alt+F elsewhere), the footer's **Columns** button, or **Show or
 Hide Columns…** in ⌘P lists the table's columns as a checklist with **Show
 all** and **Hide all**. Unticked columns are not read from the server, though
