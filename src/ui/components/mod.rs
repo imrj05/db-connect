@@ -10,7 +10,7 @@ mod panel;
 mod text_edit;
 mod text_field;
 
-pub use button::Button;
+pub use button::{Button, Join};
 pub use checkbox::{CheckState, Checkbox};
 pub use code_editor::{
     bind_keys as bind_code_editor_keys, sql_highlights, CodeEditor, CompletionSource,

@@ -247,6 +247,11 @@ to plaintext. **Disable** uses plaintext and is the default for new and older pr
 Use a dedicated database role with only the grants you need. Table reads run in
 read-only transactions, and every statement has a 30-second server timeout.
 
+In a query tab, ⌘↵ (Ctrl+Enter) runs the statement under the caret, or the
+selection, and ⇧⌘↵ runs them all. The Run button does the first; the chevron
+beside it opens a menu with both. A `;` inside a string, a quoted name, a
+dollar-quoted body or a comment doesn't end a statement.
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

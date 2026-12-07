@@ -14,16 +14,17 @@
 //! view asks with [`SaveRequest`] and is told the result with `set_saved`.
 
 use gpui::{
-    actions, div, prelude::*, px, relative, App, Context, Entity, EventEmitter, Focusable,
-    FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
+    actions, anchored, deferred, div, prelude::*, px, relative, App, Context, Entity, EventEmitter,
+    Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
 };
 
 use std::rc::Rc;
 
-use super::components::{Button, Cancelled, CodeEditor, Submitted, TextField};
+use super::components::{Button, Cancelled, CodeEditor, Join, Submitted, TextField};
 use super::confirm::Request;
 use super::grid::{ResultGrid, ROW_LIMIT};
 use crate::db::{self, Access, Connection};
+use crate::icons::IconKind;
 use crate::profiles::{Environment, WriteGuard};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
@@ -268,6 +269,8 @@ pub struct QueryView {
     /// Shown in the run bar while asking for a name.
     name_field: Option<NameField>,
     run_handle: Option<db::ReadHandle>,
+    /// The Run button's menu: Run Current and Run All.
+    run_menu: bool,
     _run: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -311,9 +314,74 @@ impl QueryView {
             saved: None,
             name_field: None,
             run_handle: None,
+            run_menu: false,
             _run: None,
             _subscriptions,
         }
+    }
+
+    /// The chevron beside Run: opens or closes its menu.
+    pub fn toggle_run_menu(&mut self, cx: &mut Context<Self>) {
+        self.run_menu = !self.run_menu;
+        cx.notify();
+    }
+
+    /// A choice in the Run menu, which then closes.
+    fn run_from_menu(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.run_menu = false;
+        self.run(all, cx);
+    }
+
+    /// The Run menu: each way to run, with its key, below the chevron.
+    fn run_menu(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |id: &'static str, label: &'static str, keys: &'static str, all: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .h(px(26.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                .on_click(cx.listener(move |view, _, _, cx| view.run_from_menu(all, cx)))
+                .child(label)
+                .child(div().text_color(theme.text_muted).child(keys))
+        };
+        let menu = div()
+            .id("run-menu")
+            .min_w(px(220.0))
+            .p(px(4.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(6.0))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.run_menu = false;
+                cx.notify();
+            }))
+            .child(item(
+                "run-menu-current",
+                "Run Current Statement",
+                shortcut("⌘↵", "Ctrl+Enter"),
+                false,
+            ))
+            .child(item(
+                "run-menu-all",
+                "Run All Statements",
+                shortcut("⇧⌘↵", "Ctrl+Shift+Enter"),
+                true,
+            ));
+        div().absolute().top(px(34.0)).left_0().child(
+            deferred(anchored().snap_to_window_with_margin(px(8.0)).child(menu)).with_priority(1),
+        )
     }
 
     /// Puts `sql` in the editor, for a query re-opened from the history. It
@@ -769,6 +837,7 @@ impl Render for QueryView {
             Status::NotRun => Some(("Not run".to_string(), theme.text_muted)),
         };
 
+        let menu = (self.run_menu && !running).then(|| self.run_menu(theme, cx));
         let bar = div()
             .h(px(40.0))
             .flex_shrink_0()
@@ -780,28 +849,44 @@ impl Render for QueryView {
             .border_y_1()
             .border_color(theme.border)
             // While a run is going, the run button becomes Cancel.
-            .child(if running {
-                Button::new(
-                    "cancel-run",
-                    format!("Cancel  {}", shortcut("⌘.", "Ctrl+.")),
-                )
-                .disabled(matches!(self.status, Status::Cancelling))
-                .on_click(cx.listener(|view, _, _, cx| view.cancel_run(cx)))
-            } else {
-                Button::new(
-                    "run-current",
-                    format!("Run current  {}", shortcut("⌘↵", "Ctrl+Enter")),
-                )
-                .primary()
-                .on_click(cx.listener(|view, _, _, cx| view.run(false, cx)))
-            })
             .child(
-                Button::new(
-                    "run-all",
-                    format!("Run all  {}", shortcut("⇧⌘↵", "Ctrl+Shift+Enter")),
-                )
-                .disabled(running)
-                .on_click(cx.listener(|view, _, _, cx| view.run(true, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .child(if running {
+                        Button::new(
+                            "cancel-run",
+                            format!("Cancel  {}", shortcut("⌘.", "Ctrl+.")),
+                        )
+                        .disabled(matches!(self.status, Status::Cancelling))
+                        .on_click(cx.listener(|view, _, _, cx| view.cancel_run(cx)))
+                        .join(Join::Left)
+                    } else {
+                        Button::new(
+                            "run-current",
+                            format!("Run current  {}", shortcut("⌘↵", "Ctrl+Enter")),
+                        )
+                        .primary()
+                        .join(Join::Left)
+                        .on_click(cx.listener(|view, _, _, cx| view.run(false, cx)))
+                    })
+                    // The split half: a menu with every way to run.
+                    .child(
+                        div()
+                            .relative()
+                            .debug_selector(|| "run-options".to_owned())
+                            .child(
+                                Button::new("run-options", "")
+                                    .icon(IconKind::ChevronDown)
+                                    .join(Join::Right)
+                                    .when(!running, |button| button.primary())
+                                    .disabled(running)
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.toggle_run_menu(cx)),
+                                    ),
+                            )
+                            .children(menu),
+                    ),
             )
             .child(div().w(px(1.0)).h(px(20.0)).bg(theme.border))
             .child(self.save_controls(theme, cx))
@@ -908,6 +993,43 @@ mod tests {
             pieces_to_run(TEXT, 0..0, 0, true),
             ["select 1", "select 2", "select 3"]
         );
+    }
+
+    #[gpui::test]
+    fn the_run_menu_runs_every_statement(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.set_text(TEXT, cx));
+        });
+        cx.run_until_parked();
+        let chevron = cx
+            .debug_bounds("run-options")
+            .expect("the Run menu's chevron");
+        cx.simulate_click(chevron.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| assert!(view.read(cx).run_menu));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("run-menu-current").is_some());
+        let all = cx.debug_bounds("run-menu-all").expect("Run All Statements");
+        cx.simulate_click(all.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.run_menu);
+            assert!(view.is_running());
+        });
     }
 
     #[test]

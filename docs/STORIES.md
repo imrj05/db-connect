@@ -257,7 +257,7 @@ Screens: 19-sql-empty.jpg
 Acceptance:
 - [unit] The current statement is found by caret position, across comments and strings.
 - [snap] A split Run button with a menu.
-Status: todo
+Status: done
 
 ### S-031 See every statement's outcome in Message
 As the user, I switch the results to Message and see each statement's

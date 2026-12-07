@@ -8,10 +8,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, rgba, App, ClickEvent, ElementId, FocusHandle, FontWeight, MouseButton,
-    SharedString, Window,
+    div, prelude::*, px, rgba, svg, App, ClickEvent, ElementId, FocusHandle, FontWeight,
+    MouseButton, SharedString, Window,
 };
 
+use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
 
 /// The hover group shared by a button's focus wrapper and its face.
@@ -27,6 +28,18 @@ pub enum ButtonVariant {
     Danger,
 }
 
+/// Which side of a split button this half is: its inner edge is square, and
+/// the two halves touch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Join {
+    /// The button's own corners, all round.
+    None,
+    /// The left half: square on the right.
+    Left,
+    /// The right half: square on the left.
+    Right,
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -35,6 +48,9 @@ pub struct Button {
     disabled: bool,
     /// A handle the owner moves focus with, as a modal does to keep Tab inside it.
     focus: Option<FocusHandle>,
+    join: Join,
+    /// Drawn after the label, such as a split button's chevron.
+    icon: Option<IconKind>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -49,8 +65,22 @@ impl Button {
             variant: ButtonVariant::Secondary,
             disabled: false,
             focus: None,
+            join: Join::None,
+            icon: None,
             on_click: None,
         }
+    }
+
+    /// One half of a split button.
+    pub fn join(mut self, join: Join) -> Self {
+        self.join = join;
+        self
+    }
+
+    /// An icon after the label; with an empty label, the icon alone.
+    pub fn icon(mut self, icon: IconKind) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn primary(mut self) -> Self {
@@ -109,14 +139,26 @@ impl RenderOnce for Button {
                 }
             };
 
-        let mut face = div()
+        let tone = match (self.variant, self.disabled) {
+            (_, true) => IconTone::Subtle,
+            (ButtonVariant::Secondary, false) => IconTone::Primary,
+            _ => IconTone::OnAccent,
+        };
+        let icon_only = self.label.is_empty();
+        let face = div()
             // design.md §6: the `md` control height.
             .h(px(28.0))
-            .px(px(12.0))
+            .px(px(if icon_only { 6.0 } else { 12.0 }))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.0))
+            .gap_1();
+        let mut face = match self.join {
+            Join::None => face.rounded(px(6.0)),
+            Join::Left => face.rounded_l(px(6.0)),
+            Join::Right => face.rounded_r(px(6.0)),
+        };
+        face = face
             .border_1()
             .border_color(border_color)
             .bg(background)
@@ -124,8 +166,28 @@ impl RenderOnce for Button {
             // design.md §5: control text is 12 / 500.
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .child(self.label);
+            .when(!icon_only, |face| face.child(self.label))
+            .children(self.icon.map(|icon| {
+                svg()
+                    .path(icon.path(tone))
+                    .size(px(12.0))
+                    .text_color(text_color)
+            }));
 
+        if self.join == Join::Right {
+            // A short line in the label's colour marks the seam.
+            let mut seam = text_color;
+            seam.a = 0.4;
+            face = face.relative().border_l_0().child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(6.0))
+                    .bottom(px(6.0))
+                    .w(px(1.0))
+                    .bg(seam),
+            );
+        }
         if !self.disabled {
             face = face.group_hover(GROUP, move |style| style.bg(background_hover));
         }
@@ -140,7 +202,10 @@ impl RenderOnce for Button {
             .flex_col()
             .rounded(px(8.0))
             .border_2()
-            .border_color(rgba(0x00000000));
+            .border_color(rgba(0x00000000))
+            // Each half's focus ring is outside its face: pull the right half
+            // back over both rings so the faces touch.
+            .when(self.join == Join::Right, |button| button.ml(px(-4.0)));
 
         if let (false, Some(on_click)) = (self.disabled, self.on_click) {
             if let Some(focus) = &self.focus {

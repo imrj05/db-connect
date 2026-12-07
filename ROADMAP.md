@@ -286,6 +286,7 @@ checkbox above.
 - [x] Switch to a saved connection with ⌘⇧K (S-026, 2026-12-07).
 - [x] Jump to a column with ⌘L (S-027, 2026-12-07).
 - [x] Choose the columns to show with ⌥⌘F (S-028, 2026-12-07).
+- [x] Split Run button with Run Current and Run All (S-030, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -389,6 +390,16 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Run all statements or only the current one (S-030). The
+  query bar's two run buttons became one split button: **Run current ⌘↵** and
+  a chevron whose menu lists Run Current Statement (⌘↵) and Run All
+  Statements (⇧⌘↵). `Button` gained `join(Join::Left | Join::Right)` for the
+  halves (square inner corners, a seam line) and a trailing `icon`. Finding
+  the statement under the caret was already done by `sql::statement_at`; a
+  new test covers `;` inside a string, a comment, a dollar-quoted body and a
+  quoted name. Tests: that lexer test and a GPUI test that clicks the chevron
+  then Run All Statements. On macOS the menu opened under the chevron.
 
 - **2026-12-07** — Choose the columns to show (S-028). ⌥⌘F, the footer's
   **Columns** button, or "Show or Hide Columns…" in ⌘P opens a checklist above

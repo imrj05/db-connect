@@ -424,6 +424,30 @@ mod tests {
     }
 
     #[test]
+    fn statement_at_ignores_semicolons_in_comments_and_strings() {
+        let text = "select ';' as a -- not; here\n, 1;\n\
+                    /* ; */ select $$x;y$$, \"a;b\";\n\
+                    select 3";
+        let at = |needle: &str| {
+            let cursor = text.find(needle).unwrap() + 1;
+            statement_at(text, cursor).map(|range| text[range].trim().to_string())
+        };
+        assert_eq!(
+            at("as a").as_deref(),
+            Some("select ';' as a -- not; here\n, 1")
+        );
+        // In the comment, the string and the quoted name: the same statement.
+        assert_eq!(at("not;"), at("as a"));
+        assert_eq!(
+            at("x;y").as_deref(),
+            // A comment before the statement isn't part of it.
+            Some("select $$x;y$$, \"a;b\"")
+        );
+        assert_eq!(at("a;b"), at("x;y"));
+        assert_eq!(at("select 3").as_deref(), Some("select 3"));
+    }
+
+    #[test]
     fn nothing_to_run_in_empty_text() {
         assert_eq!(statement_at("", 0), None);
         assert_eq!(statement_at("  -- x", 3), None);
