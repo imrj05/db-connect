@@ -328,7 +328,7 @@ Acceptance:
 - [live] A `pg_sleep` session from another connection shows up, and Kill ends it via `pg_terminate_backend`.
 - [self] Kill asks first, through the confirmation modal.
 - [snap] A sheet with a grid, Refresh, Kill and Dismiss.
-Status: todo
+Status: done
 
 ### S-041 Create a database from ⌘K
 As the user, I press New… in the database picker, name the database, and

@@ -833,7 +833,6 @@ impl ResultGrid {
     }
 
     /// The selected cell, as (row, column) on this page.
-    #[cfg(test)]
     pub fn selected_cell(&self) -> Option<(usize, usize)> {
         self.selected.map(|cell| (cell.row, cell.column))
     }

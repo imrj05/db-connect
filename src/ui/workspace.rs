@@ -23,6 +23,7 @@ use super::connections::{describe, environment_color, profile_config, Target, CO
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
+use super::process_list::{kill_request, KillAsked, ProcessList, ProcessListClosed};
 use super::grid::{ColumnsHidden, ColumnsResized, CommitHeld, FollowKey, ResultGrid, TableView};
 use super::history::History;
 use super::indexes::IndexView;
@@ -276,6 +277,8 @@ enum Subject {
     AlterIndex(Entity<IndexView>),
     DeleteSaved(u64),
     ClearHistory,
+    /// Ending a session from the Process List.
+    Kill(i32),
 }
 
 /// The confirmation modal while it is open.
@@ -380,6 +383,7 @@ pub struct Workspace {
     database_task: Option<Task<()>>,
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
+    processes: Option<(Entity<ProcessList>, [Subscription; 2])>,
     /// The confirmation modal while it asks, what it asks about, and where
     /// focus goes back to.
     confirmation: Option<Asking>,
@@ -570,6 +574,7 @@ impl Workspace {
             database_task: None,
             palette_return: None,
             export: None,
+            processes: None,
             confirmation: None,
             window: handle,
             query_history,
@@ -1596,6 +1601,7 @@ impl Workspace {
             });
         }
         actions.extend([Action::OpenDatabase, Action::OpenConnection]);
+        actions.push(Action::ProcessList);
         actions.push(Action::Disconnect);
         actions
     }
@@ -1680,6 +1686,42 @@ impl Workspace {
         self.palette_return = window.focused(cx);
         window.focus(&gpui::Focusable::focus_handle(&sheet, cx));
         self.export = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    /// The Process List sheet: the server's sessions, to see or kill.
+    fn open_process_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.processes.is_some() {
+            return;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        let connection = self.connection.clone();
+        let database = self.target.database.clone();
+        let list = cx.new(|cx| ProcessList::new(connection, database, cx));
+        let closing = cx.subscribe_in(
+            &list,
+            window,
+            |workspace, _, _: &ProcessListClosed, window, cx| {
+                workspace.processes = None;
+                if let Some(focus) = workspace.palette_return.take() {
+                    window.focus(&focus);
+                }
+                cx.notify();
+            },
+        );
+        let killing = cx.subscribe_in(
+            &list,
+            window,
+            |workspace, _, asked: &KillAsked, window, cx| {
+                let request = kill_request(&asked.0, &workspace.target.database);
+                workspace.ask(request, Subject::Kill(asked.0.pid), window, cx);
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&list, cx));
+        self.processes = Some((list, [closing, killing]));
         cx.notify();
     }
 
@@ -1799,6 +1841,12 @@ impl Workspace {
                     .update(cx, |history, cx| history.clear(cx));
             }
             Subject::DeleteSaved(_) | Subject::ClearHistory => {}
+            Subject::Kill(pid) if confirmed => {
+                if let Some((list, _)) = &self.processes {
+                    list.update(cx, |list, cx| list.kill(pid, cx));
+                }
+            }
+            Subject::Kill(_) => {}
         }
     }
 
@@ -1902,6 +1950,7 @@ impl Workspace {
             Action::OpenDatabase => self.toggle_database_picker(window, cx),
             Action::OpenConnection => self.toggle_connection_picker(window, cx),
             Action::JumpToColumn => self.toggle_column_picker(window, cx),
+            Action::ProcessList => self.open_process_list(window, cx),
             Action::Disconnect => self.disconnect(window, cx),
         }
     }
@@ -3521,6 +3570,19 @@ impl Render for Workspace {
                         .bg(gpui::rgba(0x0f172a1f))
                         .occlude()
                         .child(sheet.clone()),
+                )
+            })
+            .when_some(self.processes.as_ref(), |root, (list, _)| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .pt(px(56.0))
+                        .bg(gpui::rgba(0x0f172a1f))
+                        .occlude()
+                        .child(list.clone()),
                 )
             })
             .when_some(self.confirmation.as_ref(), |root, asking| {

@@ -285,6 +285,12 @@ indented under `WHERE`, subqueries indented, and a blank line between
 statements. Keywords become upper case; names, strings and comments stay as
 written. ⌘Z undoes it in one step.
 
+**Show Process List** in ⌘P lists the server's other client sessions: user,
+database, application, client, state, how long the current query has run,
+what it waits on, and its SQL. Select one and press **Kill…**: after you
+confirm, `pg_terminate_backend` rolls back its transaction and disconnects
+it. **Refresh** (⌘R) reads the list again.
+
 SQL in the editor runs one statement at a time, each in its own transaction.
 What happens to a statement that writes depends on the profile's environment:
 

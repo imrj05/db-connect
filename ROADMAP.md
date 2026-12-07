@@ -294,6 +294,7 @@ checkbox above.
 - [x] Filter rows with ⌘I / ⌘B / ⌘↵ and raw SQL conditions (S-035, 2026-12-07).
 - [x] Chart a query result as lines or bars (S-036, 2026-12-07).
 - [x] Search within query results (S-037, 2026-12-07).
+- [x] Process List: see and kill server sessions (S-040, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -399,6 +400,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — See and stop running queries (S-040). `Connection::sessions`
+  reads `pg_stat_activity` (client backends other than the one asking) and
+  `Connection::terminate` calls `pg_terminate_backend`, both through the
+  read-only statement runner. **Show Process List** in ⌘P opens a sheet with
+  the sessions in a grid, **Refresh** (⌘R), **Kill…** for the selected row,
+  and **Dismiss** (Esc). Kill goes through the confirmation modal, which
+  names the session, what it runs and the exact statement. Tests: the
+  confirmation text, a GPUI test that Kill needs a selection and hands on its
+  session, and a live test that a `pg_sleep` from another connection is
+  listed, ends when killed, and reports "already ended" the second time. On
+  macOS a scratch `psql` sleeper showed up and Kill ended it.
 
 - **2026-12-07** — Search within results (S-037). A search button in the query
   footer opens a field; each keystroke finds the text in every row read

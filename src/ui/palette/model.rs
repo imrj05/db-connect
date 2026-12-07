@@ -44,6 +44,8 @@ pub enum Action {
     OpenConnection,
     /// ⌘L: a column of the grid in front.
     JumpToColumn,
+    /// The server's sessions, to see or kill.
+    ProcessList,
     Disconnect,
 }
 
@@ -77,6 +79,7 @@ impl Action {
             Self::OpenDatabase => "Open Database…",
             Self::OpenConnection => "Open Connection…",
             Self::JumpToColumn => "Jump to Column…",
+            Self::ProcessList => "Show Process List",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -111,6 +114,7 @@ impl Action {
             | Self::ShowHistory
             | Self::UnlockWrites
             | Self::LockWrites
+            | Self::ProcessList
             | Self::Disconnect => "",
         }
     }

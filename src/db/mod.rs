@@ -12,6 +12,7 @@ mod query;
 mod read;
 mod rows;
 mod runtime;
+mod server;
 mod write;
 
 pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};

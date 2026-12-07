@@ -2630,3 +2630,47 @@ async fn typed_and_raw_sql_filters_join_with_and() {
         .expect_err("a write in a read-only read");
     assert!(error.to_string().contains("read-only"), "{error}");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn a_sleeping_session_shows_up_and_kill_ends_it() {
+    let connection = connect_fixture().await;
+    let sleeper = connect_fixture().await;
+    let sleeping = tokio::spawn(async move {
+        sleeper
+            .run_statements(&["select pg_sleep(30), 'db_connect_sleeper'".to_string()], 1)
+            .await
+    });
+    // Wait for the sleep to reach the server.
+    let mut pid = None;
+    for _ in 0..50 {
+        let sessions = connection.sessions().await.expect("sessions");
+        let query = sessions
+            .columns
+            .iter()
+            .position(|column| column.name == "query")
+            .unwrap();
+        pid = sessions
+            .rows
+            .iter()
+            .find(|row| {
+                row[query]
+                    .as_deref()
+                    .is_some_and(|sql| sql.contains("db_connect_sleeper"))
+            })
+            .and_then(|row| row[0].as_deref()?.parse::<i32>().ok());
+        if pid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let pid = pid.expect("the sleeping session is listed");
+    assert!(connection.terminate(pid).await.expect("terminate"));
+    let ended = tokio::time::timeout(Duration::from_secs(5), sleeping)
+        .await
+        .expect("the sleep ends at once")
+        .unwrap();
+    assert!(ended.is_err(), "the killed session's query fails");
+    // Already gone: nothing to end.
+    assert!(!connection.terminate(pid).await.expect("terminate again"));
+}
