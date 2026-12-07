@@ -1,14 +1,35 @@
 use gpui::{
-    point, px, size, App, AppContext, Application, Bounds, Result, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions,
+    actions, point, px, size, App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem,
+    Result, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
 };
 
 use crate::db::{self, Connection};
 use crate::icons::Assets;
+use crate::settings::SettingsFile;
 use crate::storage::target_key;
 use crate::theme::Theme;
 use crate::ui::{ConnectionForm, Gallery, Target, Workspace, WorkspaceStores};
 use crate::workspace_state::{place_window, Rect, WindowMode, WorkspaceState};
+
+actions!(app, [OpenSettings, Quit]);
+
+/// The menu bar: the app menu with Settings and Quit.
+fn set_menus(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-q", Quit, None),
+    ]);
+    cx.on_action(|_: &OpenSettings, cx| crate::ui::open_settings(cx));
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(vec![Menu {
+        name: "DB Connect".into(),
+        items: vec![
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit DB Connect", Quit),
+        ],
+    }]);
+}
 
 /// design.md §3: the window's minimum size.
 const MIN_SIZE: (f32, f32) = (960.0, 600.0);
@@ -185,6 +206,11 @@ pub fn run() {
     Application::new()
         .with_assets(Assets::new(Theme::default()))
         .run(|cx| {
+            let file = SettingsFile::default_location();
+            cx.set_global(file.load());
+            cx.set_global(file);
+            set_menus(cx);
+            crate::ui::bind_settings_keys(cx);
             crate::ui::bind_text_field_keys(cx);
             crate::ui::bind_workspace_keys(cx);
             crate::ui::bind_grid_keys(cx);

@@ -1,0 +1,481 @@
+//! The Settings window (⌘,): panes in a sidebar, with a search field that
+//! narrows them to the settings whose names match.
+//!
+//! Each setting is an [`Item`]: a pane, a label, a line of help and a
+//! control reading and writing one field of [`Settings`]. A change is saved
+//! at once and every window redraws with it.
+
+use gpui::{
+    actions, div, prelude::*, px, rgba, size, App, Bounds, Context, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, KeyBinding, SharedString, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
+};
+
+use super::components::{Checkbox, ListRow, TextField};
+use crate::settings::{update_settings, Settings};
+use crate::theme::Theme;
+
+const CONTEXT: &str = "Settings";
+
+actions!(settings_window, [CloseSettings]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-w", CloseSettings, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseSettings, Some(CONTEXT)),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    General,
+    Table,
+    Editor,
+    Appearance,
+    Security,
+    Keymap,
+}
+
+impl Pane {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Table,
+        Self::Editor,
+        Self::Appearance,
+        Self::Security,
+        Self::Keymap,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Table => "Table",
+            Self::Editor => "Editor",
+            Self::Appearance => "Fonts & Themes",
+            Self::Security => "Security",
+            Self::Keymap => "Keymap",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Table => "table",
+            Self::Editor => "editor",
+            Self::Appearance => "appearance",
+            Self::Security => "security",
+            Self::Keymap => "keymap",
+        }
+    }
+}
+
+/// How a setting is changed.
+pub enum Control {
+    Toggle {
+        get: fn(&Settings) -> bool,
+        set: fn(&mut Settings, bool),
+    },
+    /// A whole number between `min` and `max`, stepped by `step`.
+    Number {
+        get: fn(&Settings) -> u64,
+        set: fn(&mut Settings, u64),
+        min: u64,
+        max: u64,
+        step: u64,
+        unit: &'static str,
+    },
+}
+
+pub struct Item {
+    pub pane: Pane,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub control: Control,
+}
+
+impl Item {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || [self.label, self.help, self.pane.label()]
+                .iter()
+                .any(|text| text.to_lowercase().contains(query))
+    }
+}
+
+/// Every setting, in the order the panes show them.
+pub fn items() -> Vec<Item> {
+    vec![
+        Item {
+            pane: Pane::General,
+            id: "query-timeout",
+            label: "Query timeout",
+            help: "How long a statement may run before the server stops it.",
+            control: Control::Number {
+                get: |settings| settings.query_timeout_secs,
+                set: |settings, value| settings.query_timeout_secs = value,
+                min: 1,
+                max: 3600,
+                step: 5,
+                unit: "seconds",
+            },
+        },
+        Item {
+            pane: Pane::General,
+            id: "keep-alive",
+            label: "Keep connections alive",
+            help: "Check idle connections every minute so the server and \
+                   firewalls don't drop them.",
+            control: Control::Toggle {
+                get: |settings| settings.keep_alive,
+                set: |settings, value| settings.keep_alive = value,
+            },
+        },
+    ]
+}
+
+pub struct SettingsWindow {
+    pane: Pane,
+    search: Entity<TextField>,
+    focus: FocusHandle,
+    _search_changed: Subscription,
+}
+
+impl Focusable for SettingsWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Brings the Settings window forward, opening it the first time.
+pub fn open_settings(cx: &mut App) {
+    if let Some(handle) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<SettingsWindow>())
+    {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let window_size = size(px(760.0), px(520.0));
+    let bounds = Bounds::centered(None, window_size, cx);
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(560.0), px(360.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            let view = cx.new(SettingsWindow::new);
+            let search = view.read(cx).search.clone();
+            window.focus(&search.focus_handle(cx));
+            view
+        },
+    );
+    if let Err(error) = opened {
+        eprintln!("Couldn't open Settings: {error:#}");
+    }
+}
+
+impl SettingsWindow {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("Search settings", cx));
+        let search_changed = cx.observe(&search, |_, _, cx| cx.notify());
+        Self {
+            pane: Pane::General,
+            search,
+            focus: cx.focus_handle(),
+            _search_changed: search_changed,
+        }
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).text().trim().to_lowercase()
+    }
+
+    /// The panes to list: all of them, or those with a setting that matches.
+    fn panes(&self, cx: &App) -> Vec<Pane> {
+        let query = self.query(cx);
+        if query.is_empty() {
+            return Pane::ALL.to_vec();
+        }
+        let items = items();
+        Pane::ALL
+            .into_iter()
+            .filter(|pane| {
+                pane.label().to_lowercase().contains(&query)
+                    || items
+                        .iter()
+                        .any(|item| item.pane == *pane && item.matches(&query))
+            })
+            .collect()
+    }
+
+    /// The pane shown: the chosen one while it is listed, else the first.
+    fn shown_pane(&self, cx: &App) -> Option<Pane> {
+        let panes = self.panes(cx);
+        panes
+            .contains(&self.pane)
+            .then_some(self.pane)
+            .or_else(|| panes.first().copied())
+    }
+
+    fn select(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.pane = pane;
+        cx.notify();
+    }
+
+    fn control(item: &Item, settings: &Settings, theme: Theme) -> gpui::AnyElement {
+        match &item.control {
+            Control::Toggle { get, set } => {
+                let (get, set) = (*get, *set);
+                let on = get(settings);
+                Checkbox::new(
+                    ElementId::Name(format!("setting-{}", item.id).into()),
+                    on,
+                    item.label,
+                )
+                .on_click(move |_, _, cx| update_settings(cx, |settings| set(settings, !on)))
+                .into_any_element()
+            }
+            Control::Number {
+                get,
+                set,
+                min,
+                max,
+                step,
+                unit,
+            } => {
+                let (get, set, min, max, step) = (*get, *set, *min, *max, *step);
+                let value = get(settings);
+                let stepper = |id: &str, text: &'static str, next: u64, enabled: bool| {
+                    div()
+                        .id(ElementId::Name(id.to_string().into()))
+                        .size(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface)
+                        .text_color(if enabled { theme.text } else { theme.text_muted })
+                        .when(enabled, |button| {
+                            button
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(theme.surface_muted))
+                                .on_click(move |_, _, cx| {
+                                    update_settings(cx, |settings| set(settings, next))
+                                })
+                        })
+                        .child(text)
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .text_sm()
+                            .text_color(theme.text)
+                            .child(item.label),
+                    )
+                    .child(stepper(
+                        &format!("setting-{}-less", item.id),
+                        "−",
+                        value.saturating_sub(step).max(min),
+                        value > min,
+                    ))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = item.id;
+                                move || format!("setting-{id}-value")
+                            })
+                            .min_w(px(48.0))
+                            .text_center()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(value.to_string()),
+                    )
+                    .child(stepper(
+                        &format!("setting-{}-more", item.id),
+                        "+",
+                        value.saturating_add(step).min(max),
+                        value < max,
+                    ))
+                    .child(div().text_sm().text_color(theme.text_muted).child(*unit))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::default();
+        let query = self.query(cx);
+        let shown = self.shown_pane(cx);
+        let settings = cx.global::<Settings>().clone();
+
+        let sidebar = div()
+            .w(px(200.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(div().pb_1().child(self.search.clone()))
+            .children(self.panes(cx).into_iter().map(|pane| {
+                div()
+                    .debug_selector(move || format!("settings-pane-{}", pane.id()))
+                    .child(
+                        ListRow::new(ElementId::Name(format!("pane-{}", pane.id()).into()), pane.label())
+                            .on_sidebar()
+                            .selected(Some(pane) == shown)
+                            .on_click(cx.listener(move |view, _, _, cx| view.select(pane, cx))),
+                    )
+            }));
+
+        let content = match shown {
+            None => div()
+                .p_6()
+                .text_sm()
+                .text_color(theme.text_muted)
+                .child("No setting matches that search."),
+            Some(pane) => {
+                let items: Vec<Item> = items()
+                    .into_iter()
+                    .filter(|item| {
+                        item.pane == pane
+                            && (item.matches(&query) || pane.label().to_lowercase().contains(&query))
+                    })
+                    .collect();
+                let empty = items.is_empty();
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(pane.label()),
+                    )
+                    .children(items.into_iter().map(|item| {
+                        div()
+                            .debug_selector({
+                                let id = item.id;
+                                move || format!("setting-{id}")
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Self::control(&item, &settings, theme))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(item.help)),
+                            )
+                    }))
+                    .when(empty, |content| {
+                        content.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_muted)
+                                .child("Nothing to set here yet."),
+                        )
+                    })
+            }
+        };
+
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(|_: &CloseSettings, window, _| window.remove_window())
+            .size_full()
+            .flex()
+            .bg(theme.canvas)
+            .text_color(theme.text)
+            .child(sidebar)
+            .child(
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .border_color(rgba(0x00000000))
+                    .child(content),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::SettingsFile;
+
+    fn window(cx: &mut gpui::TestAppContext) -> (Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(SettingsFile::in_dir(dir.path()));
+        });
+        // The folder lives on in the global; leak it so it outlives the test body.
+        std::mem::forget(dir);
+        cx.add_window_view(|_, cx| SettingsWindow::new(cx))
+    }
+
+    #[gpui::test]
+    fn every_pane_is_listed_and_search_narrows_them(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.run_until_parked();
+        for selector in [
+            "settings-pane-general",
+            "settings-pane-table",
+            "settings-pane-editor",
+            "settings-pane-appearance",
+            "settings-pane-security",
+            "settings-pane-keymap",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is listed");
+        }
+        cx.update(|_, cx| {
+            let search = view.read(cx).search.clone();
+            search.update(cx, |field, cx| field.set_text("timeout", cx));
+            assert_eq!(view.read(cx).panes(cx), [Pane::General]);
+            search.update(cx, |field, cx| field.set_text("keymap", cx));
+            assert_eq!(view.read(cx).panes(cx), [Pane::Keymap]);
+            search.update(cx, |field, cx| field.set_text("zzz", cx));
+            assert!(view.read(cx).panes(cx).is_empty());
+            assert_eq!(view.read(cx).shown_pane(cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_change_is_saved_and_read_back(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = window(cx);
+        cx.run_until_parked();
+        let more = cx
+            .debug_bounds("setting-query-timeout")
+            .expect("the timeout setting shows");
+        assert!(more.size.width > px(0.0));
+        cx.update(|_, cx| update_settings(cx, |settings| settings.query_timeout_secs = 12));
+        let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
+        assert_eq!(saved.query_timeout_secs, 12);
+        assert_eq!(cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs), 12);
+    }
+}

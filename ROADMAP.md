@@ -303,6 +303,7 @@ checkbox above.
 - [x] Run SQL on every new session (S-053, 2026-12-07).
 - [x] TLS client certificates and a custom CA (S-054, 2026-12-07).
 - [x] Fill the connection sheet from a `postgresql://` URL (S-055, 2026-12-07).
+- [x] A Settings window (⌘,) with panes and search, saved to `settings.json` (S-060, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -409,6 +410,21 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Settings window (S-060). New `settings.rs`: `Settings`
+  (a GPUI global, `serde(default)` so older and newer files load) and
+  `SettingsFile`, which writes `settings.json` atomically and sets a file it
+  can't read aside as `settings.json.bad`. `update_settings` saves and
+  redraws every window. The app now has a menu bar (app menu: Settings… ⌘,
+  and Quit ⌘Q) and global `OpenSettings` and `Quit` actions. The new
+  `ui/settings_window.rs` lists six panes, with search over pane names,
+  setting labels and help. Settings are declared as `Item`s (pane, label,
+  help, a `Toggle` or a `Number` stepper), so later stories add rows without
+  new layout. General lists the query timeout and keep-alive; S-061 makes
+  them take effect. Tests: save and reload, missing and unknown fields, a
+  broken file set aside, every pane listed, search narrowing to General,
+  Keymap or nothing, and a change saved. Checked in the dev app: Settings…
+  from the menu bar, `−` saved 25 seconds to the scratch `settings.json`,
+  and "alive" narrowed the list to the keep-alive row.
 - **2026-12-07** — Import from a URL (S-055). New `db::url::parse` reads
   `postgres[ql]://user:password@host:port/db?…` with percent-escapes, an
   `[IPv6]` host, and `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `host`,

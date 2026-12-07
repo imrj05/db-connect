@@ -288,6 +288,15 @@ a query. A table's column widths are also saved in `workspace.json` and come bac
 the next time you open that table, even after a relaunch. SQL result widths last
 until the tab closes.
 
+## Settings
+
+**DB Connect > Settings…** (⌘,) opens the Settings window: panes in a sidebar
+(General, Table, Editor, Fonts & Themes, Security, Keymap) and a search field
+that narrows them to the settings whose names match. A change is saved at
+once to `settings.json` in the data folder and applies to every window. A
+settings file that can't be read is kept as `settings.json.bad`, and the
+defaults are used.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

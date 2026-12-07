@@ -406,7 +406,7 @@ Screens: 30-settings-general.jpg
 Acceptance:
 - [snap] A Settings window with a pane list and a search field.
 - [unit] Settings are saved in the data folder and read at launch.
-Status: todo
+Status: done
 
 ### S-061 Set the query timeout and keep-alive
 As the user, I set the query timeout and choose whether to keep connections

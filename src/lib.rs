@@ -11,6 +11,7 @@ pub mod query_log;
 pub mod result_pages;
 pub mod saved_queries;
 pub mod secrets;
+pub mod settings;
 pub mod sql;
 pub mod storage;
 pub mod theme;
