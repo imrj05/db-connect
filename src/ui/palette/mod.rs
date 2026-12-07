@@ -18,7 +18,7 @@ use gpui::{
 
 use model::{best, filter, Hit};
 
-use super::components::{Cancelled, MenuDown, MenuUp, Submitted, TextField};
+use super::components::{Button, Cancelled, MenuDown, MenuUp, Submitted, TextField};
 use crate::icons::IconTone;
 use crate::theme::Theme;
 
@@ -57,6 +57,8 @@ impl Note {
 pub enum PaletteEvent {
     Chosen(Command),
     Dismissed,
+    /// The name typed after New…, such as a database to create.
+    Create(String),
 }
 
 pub struct CommandPalette {
@@ -68,7 +70,22 @@ pub struct CommandPalette {
     /// ⌘K's "Opening analytics…" and errors.
     note: Option<Note>,
     scroll: ScrollHandle,
+    /// Offers New… beside Open, with what the field asks while naming.
+    new_item: Option<NewItem>,
+    /// New… was pressed: the field takes a name, and Enter creates it.
+    naming: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What New… names, for ⌘K's "New database".
+#[derive(Clone)]
+pub struct NewItem {
+    /// The list's placeholder, put back on Cancel.
+    pub listing: String,
+    /// The field's placeholder while naming.
+    pub naming: String,
+    /// The line under the field while naming.
+    pub hint: String,
 }
 
 impl EventEmitter<PaletteEvent> for CommandPalette {}
@@ -92,7 +109,11 @@ impl CommandPalette {
             // Results follow every keystroke.
             cx.observe(&query, |palette, _, cx| palette.refilter(cx)),
             cx.subscribe(&query, |palette, _, _: &Submitted, cx| {
-                palette.choose(None, cx)
+                if palette.naming {
+                    palette.create(cx)
+                } else {
+                    palette.choose(None, cx)
+                }
             }),
             cx.subscribe(&query, |_, _, _: &Cancelled, cx| {
                 cx.emit(PaletteEvent::Dismissed)
@@ -106,7 +127,46 @@ impl CommandPalette {
             query,
             note,
             scroll: ScrollHandle::new(),
+            new_item: None,
+            naming: false,
             _subscriptions,
+        }
+    }
+
+    /// Adds New… beside Open, which switches the field to naming.
+    pub fn with_new_item(mut self, new_item: NewItem) -> Self {
+        self.new_item = Some(new_item);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn is_naming(&self) -> bool {
+        self.naming
+    }
+
+    /// New…: the field asks for a name; Cancel goes back to the list.
+    pub fn start_naming(&mut self, naming: bool, cx: &mut Context<Self>) {
+        let Some(new_item) = &self.new_item else {
+            return;
+        };
+        self.naming = naming;
+        let placeholder = if naming {
+            new_item.naming.clone()
+        } else {
+            new_item.listing.clone()
+        };
+        self.query.update(cx, |field, cx| {
+            field.set_text("", cx);
+            field.set_placeholder(placeholder, cx);
+        });
+        self.note = None;
+        cx.notify();
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let name = self.query.read(cx).text().trim().to_string();
+        if !name.is_empty() {
+            cx.emit(PaletteEvent::Create(name));
         }
     }
 
@@ -333,7 +393,41 @@ impl Render for CommandPalette {
             rows.push(self.row(theme, index, cx));
         }
 
-        let body = if rows.is_empty() {
+        let naming_hint = self
+            .new_item
+            .as_ref()
+            .filter(|_| self.naming)
+            .map(|new_item| new_item.hint.clone());
+        let body = if let Some(hint) = naming_hint {
+            let mut body = div().py(px(4.0)).flex().flex_col();
+            if let Some(note) = &self.note {
+                body = body.child(
+                    div()
+                        .min_h(px(ROW_HEIGHT))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.0))
+                        .text_color(if note.error {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(note.text.clone()),
+                );
+            }
+            body.child(
+                div()
+                    .min_h(px(ROW_HEIGHT))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.0))
+                    .text_color(theme.text_muted)
+                    .child(hint),
+            )
+            .into_any_element()
+        } else if rows.is_empty() {
             div()
                 .h(px(ROW_HEIGHT * 2.0))
                 .flex()
@@ -364,9 +458,38 @@ impl Render for CommandPalette {
             .border_color(theme.border_subtle)
             .text_size(px(11.0))
             .text_color(theme.text_muted)
-            .child("↑↓ to move")
-            .child("↵ to open")
-            .child("esc to close");
+            .when(!self.naming, |footer| {
+                footer.child("↑↓ to move").child("↵ to open")
+            })
+            .when(self.naming, |footer| footer.child("↵ to create"))
+            .child("esc to close")
+            .when(self.new_item.is_some(), |footer| {
+                let naming = self.naming;
+                footer
+                    .child(div().flex_1())
+                    .child(
+                        div().debug_selector(|| "palette-new".to_owned()).child(
+                            Button::new("palette-new", if naming { "Cancel" } else { "New…" })
+                                .on_click(cx.listener(move |palette, _, window, cx| {
+                                    palette.start_naming(!naming, cx);
+                                    window.focus(&palette.query.focus_handle(cx));
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "palette-open".to_owned()).child(
+                            Button::new("palette-open", if naming { "Create" } else { "Open" })
+                                .primary()
+                                .on_click(cx.listener(move |palette, _, _, cx| {
+                                    if naming {
+                                        palette.create(cx)
+                                    } else {
+                                        palette.choose(None, cx)
+                                    }
+                                })),
+                        ),
+                    )
+            });
 
         div()
             .w(px(WIDTH))
@@ -390,5 +513,50 @@ impl Render for CommandPalette {
             )
             .child(body)
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn new_names_an_item_and_enter_creates_it(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::ui::components::bind_text_field_keys);
+        let (palette, cx) = cx.add_window_view(|_, cx| {
+            CommandPalette::new(
+                vec![Item::database("billing", true)],
+                None,
+                "Open a database",
+                cx,
+            )
+            .with_new_item(NewItem {
+                listing: "Open a database".into(),
+                naming: "Name of the new database".into(),
+                hint: "Enter creates it.".into(),
+            })
+        });
+        let created = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = created.clone();
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.subscribe(&palette, move |_, event: &PaletteEvent, _| {
+                if let PaletteEvent::Create(name) = event {
+                    seen.borrow_mut().push(name.clone());
+                }
+            })
+            .detach();
+            window.focus(&palette.focus_handle(cx));
+        });
+        cx.run_until_parked();
+        let new = cx.debug_bounds("palette-new").expect("New… sits by Open");
+        assert!(cx.debug_bounds("palette-open").is_some());
+        cx.simulate_click(new.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| assert!(palette.read(cx).is_naming()));
+        // Enter with no name does nothing; a name creates.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("  reports ");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*created.borrow(), ["reports"]);
     }
 }

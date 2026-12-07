@@ -14,7 +14,22 @@ const SESSIONS: &str = "select pid, usename as user, datname as database, \
      where backend_type = 'client backend' and pid <> pg_backend_pid() \
      order by query_start nulls last";
 
+/// The statement that creates database `name`, as the confirmation shows it.
+pub fn create_database_statement(name: &str) -> String {
+    format!("create database {}", super::quote_ident(name))
+}
+
 impl Connection {
+    /// Creates database `name` on this server, owned by this user. It runs on
+    /// its own, outside a transaction, as PostgreSQL requires.
+    pub async fn create_database(&self, name: &str) -> Result<(), DbError> {
+        if name.trim().is_empty() {
+            return Err(DbError::Failed("Name the database first.".into()));
+        }
+        self.execute(&create_database_statement(name)).await?;
+        Ok(())
+    }
+
     /// The server's client sessions, other than the one asking.
     pub async fn sessions(&self) -> Result<RowSet, DbError> {
         let outcome = self
@@ -38,5 +53,19 @@ impl Connection {
             .and_then(|set| set.rows.into_iter().next())
             .and_then(|row| row.into_iter().next().flatten());
         Ok(ended.as_deref() == Some("t"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_new_database_name_is_quoted() {
+        assert_eq!(create_database_statement("reports"), r#"create database "reports""#);
+        assert_eq!(
+            create_database_statement(r#"Q4 "draft""#),
+            r#"create database "Q4 ""draft""""#
+        );
     }
 }

@@ -337,7 +337,7 @@ Screens: 27-open-database.jpg
 Acceptance:
 - [live] `CREATE DATABASE` runs, and the new database opens in the workspace.
 - [snap] New… sits next to Open.
-Status: todo
+Status: done
 
 ### S-042 Reconnect, or reload the current tab
 As the user, I use Connection > Reconnect after the server dropped me, and

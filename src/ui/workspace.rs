@@ -28,7 +28,9 @@ use super::grid::{ColumnsHidden, ColumnsResized, CommitHeld, FollowKey, ResultGr
 use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
-use super::palette::{Action, Command, CommandPalette, Group, Item, Note, PaletteEvent};
+use super::palette::{
+    Action, Command, CommandPalette, Group, Item, NewItem, Note, PaletteEvent,
+};
 use super::query::{
     QueryRan, QueryView, ResultsPane, RowLimit, RowLimitChosen, SaveRequest, Saved, WriteHeld,
 };
@@ -119,6 +121,9 @@ const ALL_SCHEMAS: &str = "All Schemas";
 const MONO: &str = "Menlo";
 /// ⌘K: how long another database on the server gets to answer.
 const DATABASE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// ⌘K's field, listing this server's databases.
+const DATABASE_PICKER: &str = "Open a database on this server";
 
 // Leave room for the grid and query editor even at the 960pt minimum window.
 const MIN_CENTER_WIDTH: f32 = 440.0;
@@ -279,6 +284,8 @@ enum Subject {
     ClearHistory,
     /// Ending a session from the Process List.
     Kill(i32),
+    /// A database to create from ⌘K's New….
+    CreateDatabase(String),
 }
 
 /// The confirmation modal while it is open.
@@ -1199,9 +1206,14 @@ impl Workspace {
             CommandPalette::new(
                 Vec::new(),
                 Some(Note::new(Group::Databases, "Loading databases…")),
-                "Open a database on this server",
+                DATABASE_PICKER,
                 cx,
             )
+            .with_new_item(NewItem {
+                listing: DATABASE_PICKER.to_string(),
+                naming: "Name of the new database".to_string(),
+                hint: "Press Enter to create it on this server and open it.".to_string(),
+            })
         });
         let subscription = cx.subscribe_in(
             &palette,
@@ -1212,6 +1224,7 @@ impl Workspace {
                     workspace.open_database(name.clone(), window, cx)
                 }
                 PaletteEvent::Chosen(_) => {}
+                PaletteEvent::Create(name) => workspace.create_database(name.clone(), window, cx),
             },
         );
         self.palette_return = window.focused(cx);
@@ -1242,6 +1255,71 @@ impl Workspace {
             });
         }));
         cx.notify();
+    }
+
+    /// ⌘K's New…: creates database `name` and opens it. Creating writes to
+    /// the server, so it follows the environment: a local connection goes
+    /// ahead, staging and unlocked production ask first, and locked
+    /// production refuses.
+    fn create_database(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let statement = db::create_database_statement(&name) + ";";
+        match self.target.environment.write_guard(self.writes_unlocked) {
+            WriteGuard::Allowed => self.run_create_database(name, cx),
+            WriteGuard::Locked => self.set_picker_note(
+                Some(Note::error(
+                    Group::Databases,
+                    "Production is locked: unlock writes to create a database.",
+                )),
+                cx,
+            ),
+            WriteGuard::Confirm => {
+                let environment = self.target.environment.label().to_lowercase();
+                let request = Request {
+                    title: format!("Create database {name}?"),
+                    message: format!(
+                        "This is a {environment} server. Creating runs this statement, then \
+                         opens {name} in a new window."
+                    ),
+                    statements: vec![statement],
+                    verb: "Create database".to_string(),
+                    copy: true,
+                    blocked: None,
+                };
+                self.ask(request, Subject::CreateDatabase(name), window, cx);
+            }
+        }
+    }
+
+    /// Runs `CREATE DATABASE`, then opens the new database as ⌘K would.
+    fn run_create_database(&mut self, name: String, cx: &mut Context<Self>) {
+        self.set_picker_note(
+            Some(Note::new(Group::Databases, format!("Creating {name}…"))),
+            cx,
+        );
+        let connection = self.connection.clone();
+        let database = name.clone();
+        let handle = self.window;
+        self.database_task = Some(cx.spawn(async move |this, cx| {
+            let created = db::run(async move { connection.create_database(&database).await }).await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |workspace, cx| match created {
+                    Ok(()) => workspace.open_database(name, window, cx),
+                    Err(error) => {
+                        // Asking closed the picker: bring it back to say why.
+                        if workspace.palette.is_none() {
+                            workspace.toggle_database_picker(window, cx);
+                        }
+                        workspace.set_picker_note(
+                            Some(Note::error(
+                                Group::Databases,
+                                format!("Couldn't create {name}: {error}"),
+                            )),
+                            cx,
+                        );
+                    }
+                });
+            });
+        }));
     }
 
     /// Opens database `name` from the picker. The picker stays up, saying
@@ -1328,7 +1406,7 @@ impl Workspace {
                     workspace.close_palette(window, cx);
                     workspace.show_column(*index, window, cx);
                 }
-                PaletteEvent::Chosen(_) => {}
+                PaletteEvent::Chosen(_) | PaletteEvent::Create(_) => {}
             },
         );
         self.palette_return = window.focused(cx);
@@ -1368,7 +1446,7 @@ impl Workspace {
                 PaletteEvent::Chosen(Command::OpenProfile(id)) => {
                     workspace.open_profile(*id, window, cx)
                 }
-                PaletteEvent::Chosen(_) => {}
+                PaletteEvent::Chosen(_) | PaletteEvent::Create(_) => {}
             },
         );
         self.palette_return = window.focused(cx);
@@ -1506,6 +1584,7 @@ impl Workspace {
                     workspace.close_palette(window, cx);
                     workspace.run_command(command, window, cx);
                 }
+                PaletteEvent::Create(_) => {}
             },
         );
         self.palette_return = window.focused(cx);
@@ -1847,6 +1926,8 @@ impl Workspace {
                 }
             }
             Subject::Kill(_) => {}
+            Subject::CreateDatabase(name) if confirmed => self.run_create_database(name, cx),
+            Subject::CreateDatabase(_) => {}
         }
     }
 

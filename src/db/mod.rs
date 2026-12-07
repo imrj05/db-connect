@@ -13,6 +13,7 @@ mod read;
 mod rows;
 mod runtime;
 mod server;
+pub use server::create_database_statement;
 mod write;
 
 pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};

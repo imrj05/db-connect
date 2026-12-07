@@ -295,6 +295,7 @@ checkbox above.
 - [x] Chart a query result as lines or bars (S-036, 2026-12-07).
 - [x] Search within query results (S-037, 2026-12-07).
 - [x] Process List: see and kill server sessions (S-040, 2026-12-07).
+- [x] Create a database from ⌘K's New… (S-041, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -400,6 +401,21 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Create a database from ⌘K (S-041). The palette can offer
+  **New…** beside **Open** (`with_new_item`); pressing it turns the field into
+  "Name of the new database" with a hint, and Enter (or **Create**) emits
+  `PaletteEvent::Create`. `Connection::create_database` runs
+  `create database "name"` outside a transaction, as PostgreSQL requires. The
+  workspace follows the environment's write guard: local creates at once,
+  staging and unlocked production ask through the confirmation modal with the
+  exact statement, locked production refuses in the picker. Once created it
+  opens like any ⌘K choice; a failure brings the picker back with the
+  server's message. `TextField::set_placeholder` is new. Tests: the quoted
+  statement, a GPUI test of New… then a name then Enter, and a live test that
+  creates a database, connects to it, gets "already exists" the second time,
+  and drops it. On macOS, staging asked, then `app_check_db` opened in a new
+  window (dropped afterwards).
 
 - **2026-12-07** — See and stop running queries (S-040). `Connection::sessions`
   reads `pg_stat_activity` (client backends other than the one asking) and

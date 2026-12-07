@@ -43,6 +43,11 @@ in its own window with the same user, password, TLS mode and environment, or
 brings forward the window it's already open in. The password is reused from
 the open connection, not read again from the Keychain.
 
+**New…** beside **Open** in that list creates a database: type its name and
+press Enter, and it opens in its own window. A local connection creates it at
+once, staging and unlocked production ask first, and a locked production
+window refuses.
+
 ⌘P (Ctrl+P elsewhere, or the toolbar's search button) opens Open Anything:
 one list of tables, the server's other databases, saved queries, and the
 commands that apply now with their shortcuts, each row with its own icon.

@@ -262,6 +262,12 @@ impl TextField {
         self.edit.text()
     }
 
+    /// What the empty field says, such as a palette asking for a name.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.edit.set_text(text);
         cx.notify();

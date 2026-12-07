@@ -2674,3 +2674,28 @@ async fn a_sleeping_session_shows_up_and_kill_ends_it() {
     // Already gone: nothing to end.
     assert!(!connection.terminate(pid).await.expect("terminate again"));
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn creates_a_database_that_then_opens() {
+    let connection = connect_fixture().await;
+    let name = "db_connect_created";
+    connection
+        .execute(&format!("drop database if exists {name}"))
+        .await
+        .unwrap();
+    connection.create_database(name).await.expect("create");
+    assert!(connection.databases().await.unwrap().iter().any(|db| db == name));
+    let opened = connection
+        .connect_to(name, TIMEOUT)
+        .await
+        .expect("the new database opens");
+    opened.close().await;
+    // A second time, the server says it exists.
+    let error = connection.create_database(name).await.unwrap_err();
+    assert!(error.to_string().contains("already exists"), "{error}");
+    connection
+        .execute(&format!("drop database {name}"))
+        .await
+        .unwrap();
+}
