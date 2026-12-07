@@ -250,6 +250,10 @@ pub struct ConnectionForm {
     ssh_user: Entity<TextField>,
     ssh_key: Entity<TextField>,
     ssh_password: Entity<TextField>,
+    /// A `postgresql://` URL that fills the fields; its length before the
+    /// last change, to tell a paste from typing.
+    url: Entity<TextField>,
+    url_length: usize,
     /// SQL run on every new session.
     bootstrap: Entity<TextField>,
     /// TLS files: the server's CA, a client certificate and its key.
@@ -300,6 +304,7 @@ impl ConnectionForm {
         let name = cx.new(|cx| TextField::new("database on host", cx));
         let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
         let bootstrap = cx.new(|cx| TextField::new("SET search_path TO app, public;", cx));
+        let url = cx.new(|cx| TextField::new("postgresql://user@host:5432/database", cx));
         let ca_file = cx.new(|cx| TextField::new("system roots", cx));
         let cert_file = cx.new(|cx| TextField::new("none", cx));
         let key_file = cx.new(|cx| TextField::new("none", cx));
@@ -323,6 +328,17 @@ impl ConnectionForm {
                 cx.notify();
             }),
             cx.subscribe(&search, |form, _, _: &Submitted, cx| form.open_selected(cx)),
+            // A paste fills the fields at once; typing waits for Enter.
+            cx.observe(&url, |form, url, cx| {
+                let length = url.read(cx).text().chars().count();
+                let pasted = length > form.url_length + 1;
+                form.url_length = length;
+                if pasted {
+                    form.fill_from_url(false, cx);
+                }
+            }),
+            cx.subscribe(&url, |form, _, _: &Submitted, cx| form.fill_from_url(true, cx)),
+            cx.subscribe(&url, |form, _, _: &Cancelled, cx| form.dismiss_sheet(cx)),
         ];
         for field in [
             &name,
@@ -368,6 +384,8 @@ impl ConnectionForm {
             ssh_user,
             ssh_key,
             ssh_password,
+            url,
+            url_length: 0,
             bootstrap,
             ca_file,
             cert_file,
@@ -496,6 +514,8 @@ impl ConnectionForm {
             .unwrap_or_default();
         self.bootstrap
             .update(cx, |field, cx| field.set_text(bootstrap, cx));
+        self.url_length = 0;
+        self.url.update(cx, |field, cx| field.set_text("", cx));
         let options = profile.map(|profile| profile.options.clone()).unwrap_or_default();
         for (field, value) in [
             (&self.ca_file, options.ca_file),
@@ -637,6 +657,46 @@ impl ConnectionForm {
             config.validate()?;
         }
         Ok(config)
+    }
+
+    /// Fills the fields from the URL field, then empties it so a password
+    /// in it isn't left on show. `report` says what is wrong with a URL that
+    /// doesn't read; a paste that isn't a URL is left alone.
+    fn fill_from_url(&mut self, report: bool, cx: &mut Context<Self>) {
+        let text = self.url.read(cx).text().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let parts = match crate::db::url::parse(&text) {
+            Ok(parts) => parts,
+            Err(error) => {
+                if report {
+                    self.report(Notice::Error(error), cx);
+                }
+                return;
+            }
+        };
+        let fields = [
+            (&self.host, parts.host),
+            (&self.port, parts.port.map(|port| port.to_string())),
+            (&self.user, parts.user),
+            (&self.database, parts.database),
+            (&self.password, parts.password),
+            (&self.ca_file, parts.ca_file),
+            (&self.cert_file, parts.cert_file),
+            (&self.key_file, parts.key_file),
+        ];
+        for (field, value) in fields {
+            if let Some(value) = value {
+                field.update(cx, |field, cx| field.set_text(value, cx));
+            }
+        }
+        if let Some(mode) = parts.tls_mode {
+            self.select_tls_mode(mode);
+        }
+        self.url_length = 0;
+        self.url.update(cx, |field, cx| field.set_text("", cx));
+        self.report(Notice::Info("Filled in from the URL.".to_string()), cx);
     }
 
     /// The bootstrap and TLS files as typed; files only count with TLS on.
@@ -1948,9 +2008,16 @@ impl ConnectionForm {
             .gap_1()
             .child(
                 row(0)
-                    .gap_3()
-                    .child(field("Name", &self.name))
-                    .child(field("Database", &self.database)),
+                    .flex_col()
+                    .gap_1()
+                    .child(field("From URL", &self.url))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(field("Name", &self.name))
+                            .child(field("Database", &self.database)),
+                    ),
             )
             .child(
                 row(1)
@@ -2554,6 +2621,82 @@ mod tests {
                 assert_eq!(config.extras.cert_file, None);
             })
         });
+    }
+
+    #[gpui::test]
+    fn a_pasted_url_fills_the_sheet_and_its_password_stays_out_of_the_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{ConnectionForm, Notice, Profiles, Sheet};
+        use crate::secrets::{MemorySecrets, Secrets};
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Rc::new(MemorySecrets::default());
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            ConnectionForm::with_stores(Profiles::open(dir.path()), secrets.clone(), cx)
+        });
+        cx.update(|window, cx| form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx)));
+        cx.run_until_parked();
+        let text = |field: &gpui::Entity<super::TextField>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| field.read(cx).text().to_string())
+        };
+
+        // Typing one character at a time waits for Enter.
+        let url = cx.update(|_, cx| form.read(cx).url.clone());
+        for typed in ["p", "po"] {
+            cx.update(|_, cx| url.update(cx, |field, cx| field.set_text(typed, cx)));
+        }
+        cx.run_until_parked();
+        assert_eq!(text(&url, cx), "po");
+        cx.update(|_, cx| form.update(cx, |form, cx| form.fill_from_url(true, cx)));
+        cx.update(|_, cx| {
+            assert!(matches!(&form.read(cx).notice, Some(Notice::Error(text)) if text.contains("postgresql://")))
+        });
+
+        // A paste fills everything it names, then the URL field empties.
+        cx.update(|_, cx| {
+            url.update(cx, |field, cx| field.set_text("", cx));
+            url.update(cx, |field, cx| {
+                field.set_text(
+                    "postgresql://ada:s3cr%40t@db.example.com:6543/billing?sslmode=require",
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+        let (host, port, user, database, password) = cx.update(|_, cx| {
+            let form = form.read(cx);
+            (
+                form.host.clone(),
+                form.port.clone(),
+                form.user.clone(),
+                form.database.clone(),
+                form.password.clone(),
+            )
+        });
+        assert_eq!(text(&host, cx), "db.example.com");
+        assert_eq!(text(&port, cx), "6543");
+        assert_eq!(text(&user, cx), "ada");
+        assert_eq!(text(&database, cx), "billing");
+        assert_eq!(text(&password, cx), "s3cr@t");
+        assert_eq!(text(&url, cx), "");
+        cx.update(|_, cx| {
+            let form = form.read(cx);
+            assert_eq!(form.tls_mode, TlsMode::Require);
+            assert!(matches!(&form.notice, Some(Notice::Info(text)) if text == "Filled in from the URL."));
+        });
+
+        // Saved: the password is in the credential store, not in the file.
+        cx.update(|_, cx| form.update(cx, |form, cx| form.save(cx)));
+        let saved = std::fs::read_to_string(dir.path().join("profiles.json")).unwrap();
+        assert!(saved.contains("db.example.com"));
+        assert!(!saved.contains("s3cr"), "{saved}");
+        let id = cx.update(|_, cx| form.read(cx).profiles.grouped()[0].1[0].id);
+        assert_eq!(
+            secrets.get(&crate::profiles::secret_account(id)).unwrap().as_deref(),
+            Some("s3cr@t")
+        );
     }
 
     #[test]

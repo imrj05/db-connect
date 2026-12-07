@@ -396,7 +396,7 @@ As the user, I paste a `postgresql://` URL to fill in the form.
 Screens: 05-driver-picker.jpg
 Acceptance:
 - [unit] Host, port, user, database and `sslmode` are parsed; the password goes to the Keychain, never to a file.
-Status: todo
+Status: done
 
 ## M7 Settings and look
 

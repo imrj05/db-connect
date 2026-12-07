@@ -30,6 +30,12 @@ double-click it or press Enter to open a separate workspace. Use **Create a
 connection** (⌘N on macOS) to open the connection sheet, or **Edit** to change
 the selected profile. **Test** checks the settings without opening a workspace.
 
+To start from a connection URL, paste it into **From URL** at the top of the
+sheet, or type it and press Enter: `postgresql://user:password@host:5432/db`
+with `?sslmode=` (and `sslrootcert`, `sslcert`, `sslkey`) fills the fields it
+names, then the URL field empties. A password in it goes to the Password field,
+and from there only to the Keychain if you save it.
+
 Each profile has an environment (Local, Development, Staging or Production),
 which decides how writes are guarded, and may have a **Colour**. The colour
 marks the profile's dot on Welcome and tints the toolbar's environment bar;

@@ -14,6 +14,7 @@ mod rows;
 mod runtime;
 mod server;
 pub mod ssh;
+pub mod url;
 pub use server::create_database_statement;
 mod write;
 

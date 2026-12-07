@@ -302,6 +302,7 @@ checkbox above.
 - [x] Connect over SSH, with known_hosts checking (S-052, 2026-12-07).
 - [x] Run SQL on every new session (S-053, 2026-12-07).
 - [x] TLS client certificates and a custom CA (S-054, 2026-12-07).
+- [x] Fill the connection sheet from a `postgresql://` URL (S-055, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -408,6 +409,20 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Import from a URL (S-055). New `db::url::parse` reads
+  `postgres[ql]://user:password@host:port/db?…` with percent-escapes, an
+  `[IPv6]` host, and `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `host`,
+  `port`, `user`, `password` and `dbname`; `allow` reads as Prefer and
+  `verify-ca` as Verify full. Several hosts are refused. The sheet's new
+  **From URL** field fills the fields a URL names when text is pasted (more
+  than one character arrives at once) or on Enter, which also reports a URL
+  that doesn't read; then it empties, so a password isn't left on show. The
+  password only goes to the Password field, and so to the credential store
+  if saved. Tests: parser cases (full URL, short ones, IPv6 and parameters,
+  each kind of mistake) and a GPUI test that typing waits, a paste fills,
+  and the saved `profiles.json` has no password while the store does.
+  Checked in the dev app: a typed scratch URL filled 127.0.0.1:55432 on
+  Enter, and Test said "The connection works."
 - **2026-12-07** — Client certificates (S-054). `ConnectExtras` gained
   `ca_file`, `cert_file` and `key_file`, passed to sqlx's `ssl_root_cert`,
   `ssl_client_cert` and `ssl_client_key` (so ⌘K's other databases use them
