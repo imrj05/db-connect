@@ -288,6 +288,7 @@ checkbox above.
 - [x] Choose the columns to show with ⌥⌘F (S-028, 2026-12-07).
 - [x] Split Run button with Run Current and Run All (S-030, 2026-12-07).
 - [x] Message view: each statement's outcome (S-031, 2026-12-07).
+- [x] Row limit pop-up for the editor (S-032, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -391,6 +392,15 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Set a row limit for the editor (S-032). A **Limit** pop-up
+  beside the caret readout offers No limit, 100, 1,000 (default) and 10,000
+  rows. The limit caps how many rows are read from a result; the SQL is never
+  rewritten, so a statement's own `LIMIT` stands and isn't reported as cut
+  off. The choice is saved as `query_row_limit` in `workspace.json` (0 for
+  none) and given to every open query tab. Tests: the saved values, a GPUI
+  test that picks 100 rows from the pop-up, and a live test of a 500-row
+  series read at 100, with its own `LIMIT 5`, and with no limit.
 
 - **2026-12-07** — See every statement's outcome in Message (S-031). `run_read`
   records a `StatementOutcome` per statement sent (SQL, rows returned or

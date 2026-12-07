@@ -276,7 +276,7 @@ Screens: 19-sql-empty.jpg
 Acceptance:
 - [unit] The limit is applied without rewriting SQL that already has a LIMIT.
 - [snap] A limit pop-up in the editor status line.
-Status: todo
+Status: done
 
 ### S-033 Page through SQL editor results
 As the user, I page through a result larger than one page.

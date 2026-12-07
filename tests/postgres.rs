@@ -2535,3 +2535,29 @@ async fn each_statement_reports_its_own_outcome() {
     assert_eq!(outcome.steps.len(), 2);
     assert!(outcome.steps.iter().all(|step| step.rows == Some(1) && step.error.is_none()));
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn the_row_limit_caps_reading_without_changing_the_sql() {
+    let connection = connect_fixture().await;
+    let rows = |outcome: &db_connect_gpui::db::QueryOutcome| {
+        let set = outcome.result.as_ref().expect("rows");
+        (set.rows.len(), set.truncated)
+    };
+    let many = connection
+        .run_statements(&["select generate_series(1, 500)".to_string()], 100)
+        .await
+        .unwrap();
+    assert_eq!(rows(&many), (100, true));
+    // The statement's own LIMIT stands, and isn't reported as cut off.
+    let own = connection
+        .run_statements(&["select generate_series(1, 500) limit 5".to_string()], 100)
+        .await
+        .unwrap();
+    assert_eq!(rows(&own), (5, false));
+    let none = connection
+        .run_statements(&["select generate_series(1, 500)".to_string()], usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(rows(&none), (500, false));
+}

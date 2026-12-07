@@ -28,7 +28,9 @@ use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
 use super::palette::{Action, Command, CommandPalette, Group, Item, Note, PaletteEvent};
-use super::query::{QueryRan, QueryView, ResultsPane, SaveRequest, Saved, WriteHeld};
+use super::query::{
+    QueryRan, QueryView, ResultsPane, RowLimit, RowLimitChosen, SaveRequest, Saved, WriteHeld,
+};
 use super::query_history::{AskClear, OpenQuery, QueryHistory};
 use super::saved_list::{SavedList, SavedListEvent};
 use super::sidebar::{Sidebar, SidebarTab};
@@ -350,7 +352,7 @@ pub struct Workspace {
     tables: HashMap<TableRef, TableTab>,
     /// One view per open query tab, by query number, with the subscriptions
     /// that redraw the footer, record its runs, and save it.
-    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 4])>,
+    queries: HashMap<usize, (Entity<QueryView>, [Subscription; 5])>,
     saved_list: Entity<SavedList>,
     query_history: Entity<QueryHistory>,
     /// The number the next new query gets.
@@ -819,6 +821,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<QueryView> {
         self.next_query = self.next_query.max(number + 1);
+        let limit = self
+            .stores
+            .state
+            .borrow()
+            .layout()
+            .query_row_limit
+            .map_or_else(RowLimit::default, RowLimit::from_saved);
         let query = cx.new(|cx| {
             let mut query = QueryView::new(
                 self.connection.clone(),
@@ -831,6 +840,7 @@ impl Workspace {
             if let Some(sql) = sql {
                 query.set_text(sql, cx);
             }
+            query.set_row_limit(limit, cx);
             query
         });
         // Every change redraws the footer and, after a pause, saves drafts.
@@ -855,9 +865,22 @@ impl Workspace {
                 });
             });
         });
+        // One limit for every query tab, kept between launches.
+        let limiting = cx.subscribe(&query, |workspace, _, chosen: &RowLimitChosen, cx| {
+            let limit = chosen.0;
+            workspace
+                .stores
+                .state
+                .borrow_mut()
+                .update(|layout| layout.query_row_limit = Some(limit.saved()));
+            let queries: Vec<_> = workspace.queries.values().map(|(q, _)| q.clone()).collect();
+            for query in queries {
+                query.update(cx, |query, cx| query.set_row_limit(limit, cx));
+            }
+        });
         self.queries.insert(
             number,
-            (query.clone(), [observing, recording, saving, holding]),
+            (query.clone(), [observing, recording, saving, holding, limiting]),
         );
         self.tabs.open(Tab::Query(number));
         query

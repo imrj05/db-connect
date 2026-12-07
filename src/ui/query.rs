@@ -14,7 +14,7 @@
 //! view asks with [`SaveRequest`] and is told the result with `set_saved`.
 
 use gpui::{
-    actions, anchored, deferred, div, prelude::*, px, relative, App, Context, Entity, EventEmitter,
+    actions, anchored, deferred, div, prelude::*, svg, px, relative, App, Context, Entity, EventEmitter,
     Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
 };
 
@@ -22,9 +22,9 @@ use std::rc::Rc;
 
 use super::components::{Button, Cancelled, CodeEditor, Join, Submitted, TextField};
 use super::confirm::Request;
-use super::grid::{ResultGrid, ROW_LIMIT};
+use super::grid::ResultGrid;
 use crate::db::{self, Access, Connection};
-use crate::icons::IconKind;
+use crate::icons::{IconKind, IconTone};
 use crate::profiles::{Environment, WriteGuard};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
@@ -108,6 +108,61 @@ pub fn outcome_text(
     };
     format!("{what} · {elapsed_ms} ms")
 }
+
+/// How many rows of each result the editor reads. The SQL is never
+/// rewritten: a statement with its own `LIMIT` returns what it asks for, and
+/// one that returns more stops being read at the limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowLimit {
+    None,
+    Hundred,
+    #[default]
+    Thousand,
+    TenThousand,
+}
+
+impl RowLimit {
+    pub const ALL: [RowLimit; 4] = [Self::None, Self::Hundred, Self::Thousand, Self::TenThousand];
+
+    /// The most rows read from one result.
+    pub fn rows(self) -> usize {
+        match self {
+            Self::None => usize::MAX,
+            Self::Hundred => 100,
+            Self::Thousand => 1_000,
+            Self::TenThousand => 10_000,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "No limit",
+            Self::Hundred => "100 rows",
+            Self::Thousand => "1,000 rows",
+            Self::TenThousand => "10,000 rows",
+        }
+    }
+
+    /// As `workspace.json` keeps it: 0 for no limit.
+    pub fn saved(self) -> usize {
+        match self {
+            Self::None => 0,
+            limit => limit.rows(),
+        }
+    }
+
+    /// A saved value back; anything unknown is the default.
+    pub fn from_saved(rows: usize) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|limit| limit.saved() == rows)
+            .unwrap_or_default()
+    }
+}
+
+/// The person picked another limit; the workspace saves it and gives it to
+/// every query tab.
+pub struct RowLimitChosen(pub RowLimit);
 
 /// Which part of a query tab's results shows: the rows, or a line per
 /// statement.
@@ -345,6 +400,9 @@ pub struct QueryView {
     run_handle: Option<db::ReadHandle>,
     /// The Run button's menu: Run Current and Run All.
     run_menu: bool,
+    limit: RowLimit,
+    /// The status line's limit pop-up.
+    limit_menu: bool,
     /// The last run, a line per statement.
     messages: Vec<MessageLine>,
     pane: ResultsPane,
@@ -392,11 +450,94 @@ impl QueryView {
             name_field: None,
             run_handle: None,
             run_menu: false,
+            limit: RowLimit::default(),
+            limit_menu: false,
             messages: Vec::new(),
             pane: ResultsPane::Data,
             _run: None,
             _subscriptions,
         }
+    }
+
+    #[cfg(test)]
+    pub fn row_limit(&self) -> RowLimit {
+        self.limit
+    }
+
+    /// The limit the workspace keeps; it takes effect at the next run.
+    pub fn set_row_limit(&mut self, limit: RowLimit, cx: &mut Context<Self>) {
+        self.limit = limit;
+        cx.notify();
+    }
+
+    fn toggle_limit_menu(&mut self, cx: &mut Context<Self>) {
+        self.limit_menu = !self.limit_menu;
+        cx.notify();
+    }
+
+    fn choose_limit(&mut self, limit: RowLimit, cx: &mut Context<Self>) {
+        self.limit_menu = false;
+        self.limit = limit;
+        cx.emit(RowLimitChosen(limit));
+        cx.notify();
+    }
+
+    /// The limit pop-up: each choice, the current one ticked.
+    fn limit_menu(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = div()
+            .id("limit-menu")
+            .min_w(px(140.0))
+            .p(px(4.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(6.0))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.limit_menu = false;
+                cx.notify();
+            }))
+            .children(RowLimit::ALL.into_iter().map(|limit| {
+                let chosen = limit == self.limit;
+                let label = limit.label();
+                div()
+                    .id(label)
+                    .debug_selector(move || format!("limit {label}"))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                    .on_click(cx.listener(move |view, _, _, cx| view.choose_limit(limit, cx)))
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .when(chosen, |mark| {
+                                mark.child(
+                                    svg()
+                                        .path(IconKind::Check.path(IconTone::Primary))
+                                        .size(px(12.0))
+                                        .text_color(theme.text),
+                                )
+                            }),
+                    )
+                    .child(label)
+            }));
+        div().absolute().top(px(32.0)).right_0().child(
+            deferred(
+                anchored()
+                    .anchor(gpui::Corner::TopRight)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu),
+            )
+            .with_priority(1),
+        )
     }
 
     pub fn results_pane(&self) -> ResultsPane {
@@ -844,6 +985,7 @@ impl QueryView {
         cx.notify();
 
         let connection = self.connection.clone();
+        let limit = self.limit.rows();
         let sent = pieces.clone();
         let total = first - 1 + pieces.len();
         let (handle, cancellation) = db::cancellable_read();
@@ -852,7 +994,7 @@ impl QueryView {
             let started = std::time::Instant::now();
             let result = db::run(async move {
                 connection
-                    .run_cancellable(&pieces, ROW_LIMIT, cancellation, access)
+                    .run_cancellable(&pieces, limit, cancellation, access)
                     .await
             })
             .await;
@@ -992,6 +1134,7 @@ impl QueryView {
 impl EventEmitter<QueryRan> for QueryView {}
 impl EventEmitter<SaveRequest> for QueryView {}
 impl EventEmitter<WriteHeld> for QueryView {}
+impl EventEmitter<RowLimitChosen> for QueryView {}
 
 impl Render for QueryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1012,6 +1155,7 @@ impl Render for QueryView {
         };
 
         let menu = (self.run_menu && !running).then(|| self.run_menu(theme, cx));
+        let limit_menu = self.limit_menu.then(|| self.limit_menu(theme, cx));
         let bar = div()
             .h(px(40.0))
             .flex_shrink_0()
@@ -1068,7 +1212,18 @@ impl Render for QueryView {
             .children(
                 status.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)),
             )
-            // design.md §15: the caret readout, 11px muted.
+            // The row limit, then design.md §15's caret readout, 11px muted.
+            .child(
+                div()
+                    .relative()
+                    .debug_selector(|| "row-limit".to_owned())
+                    .child(
+                        Button::new("row-limit", format!("Limit: {}", self.limit.label()))
+                            .icon(IconKind::ChevronDown)
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_limit_menu(cx))),
+                    )
+                    .children(limit_menu),
+            )
             .child(
                 div()
                     .text_size(px(11.0))
@@ -1239,6 +1394,54 @@ mod tests {
         // A statement that neither returns nor changes rows just ran.
         let lines = message_lines(&[step("create table x ()", None, 0, None)], &[]);
         assert_eq!(lines[0].status(), "OK");
+    }
+
+    #[test]
+    fn row_limits_are_saved_as_row_counts() {
+        for limit in RowLimit::ALL {
+            assert_eq!(RowLimit::from_saved(limit.saved()), limit);
+        }
+        assert_eq!(RowLimit::None.saved(), 0);
+        assert_eq!(RowLimit::None.rows(), usize::MAX);
+        // An old or hand-edited value falls back to the default.
+        assert_eq!(RowLimit::from_saved(42), RowLimit::Thousand);
+    }
+
+    #[gpui::test]
+    fn the_limit_pop_up_picks_a_limit(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            QueryView::new(
+                Connection::unconnected(),
+                Rc::new(Catalog::default()),
+                Environment::Local,
+                false,
+                "billing".into(),
+                cx,
+            )
+        });
+        let chosen = Rc::new(std::cell::Cell::new(None));
+        let seen = chosen.clone();
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.subscribe(&view, move |_, event: &RowLimitChosen, _| seen.set(Some(event.0)))
+                .detach();
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("row-limit").expect("the limit button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let hundred = cx.debug_bounds("limit 100 rows").expect("the 100 rows choice");
+        assert!(cx.debug_bounds("limit No limit").is_some());
+        cx.simulate_click(hundred.center(), gpui::Modifiers::none());
+        assert_eq!(chosen.get(), Some(RowLimit::Hundred));
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).row_limit(), RowLimit::Hundred);
+            assert!(!view.read(cx).limit_menu);
+        });
     }
 
     #[test]

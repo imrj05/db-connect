@@ -174,6 +174,9 @@ pub struct Layout {
     /// least recently changed first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hidden_columns: BTreeMap<String, Vec<TableHidden>>,
+    /// The query editor's row limit: 0 for none; absent is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_row_limit: Option<usize>,
 }
 
 impl Default for Layout {
@@ -189,6 +192,7 @@ impl Default for Layout {
             column_widths: BTreeMap::new(),
             schemas: BTreeMap::new(),
             hidden_columns: BTreeMap::new(),
+            query_row_limit: None,
         }
     }
 }
