@@ -102,3 +102,58 @@ async fn verify_full_checks_the_requested_host() {
         "expected a host mismatch, got {error}"
     );
 }
+
+/// A server that signs in by client certificate only (`hostssl … cert`), at
+/// `DB_CERT_PORT`, with `ca.pem`, `client.pem`/`client.key` (CN = the user)
+/// and `other.pem`/`other.key` (another CN) in `DB_CERT_DIR`.
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server that asks for client certificates"]
+async fn a_client_certificate_signs_in_where_the_server_requires_one() {
+    let (Ok(port), Ok(dir)) = (std::env::var("DB_CERT_PORT"), std::env::var("DB_CERT_DIR")) else {
+        eprintln!("skipped: set DB_CERT_PORT and DB_CERT_DIR to run it");
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let mut config = ConnectionConfig {
+        host: "localhost".into(),
+        port: port.parse().unwrap(),
+        database: std::env::var("DB_NAME").unwrap_or_else(|_| "db_connect_test".into()),
+        user: std::env::var("DB_USER").unwrap_or_else(|_| "db_connect".into()),
+        password: String::new(),
+        tls_mode: TlsMode::VerifyFull,
+        extras: Default::default(),
+    };
+    config.extras.ca_file = Some(dir.join("ca.pem"));
+
+    // No certificate: refused.
+    let error = Connection::connect(config.clone(), TIMEOUT).await.err().unwrap();
+    assert!(error.to_string().contains("certificate"), "{error}");
+
+    // The user's certificate: in, and the server saw it.
+    let mut signed = config.clone();
+    signed.extras.cert_file = Some(dir.join("client.pem"));
+    signed.extras.key_file = Some(dir.join("client.key"));
+    let connection = Connection::connect(signed, TIMEOUT).await.unwrap();
+    let read = connection
+        .run_statements(
+            &["select client_dn from pg_stat_ssl where pid = pg_backend_pid()".to_string()],
+            1,
+        )
+        .await
+        .unwrap();
+    let dn = read.result.unwrap().rows[0][0].clone().unwrap();
+    assert!(dn.contains("db_connect"), "{dn}");
+    connection.close().await;
+
+    // Someone else's certificate: refused for this user.
+    let mut other = config.clone();
+    other.extras.cert_file = Some(dir.join("other.pem"));
+    other.extras.key_file = Some(dir.join("other.key"));
+    assert!(Connection::connect(other, TIMEOUT).await.is_err());
+
+    // A certificate without its key never reaches the server.
+    let mut half = config;
+    half.extras.cert_file = Some(dir.join("client.pem"));
+    let error = Connection::connect(half, TIMEOUT).await.err().unwrap();
+    assert!(error.to_string().contains("needs its key"), "{error}");
+}

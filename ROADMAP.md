@@ -301,6 +301,7 @@ checkbox above.
 - [x] Group connections on Welcome; rows show `host : database` (S-051, 2026-12-07).
 - [x] Connect over SSH, with known_hosts checking (S-052, 2026-12-07).
 - [x] Run SQL on every new session (S-053, 2026-12-07).
+- [x] TLS client certificates and a custom CA (S-054, 2026-12-07).
 - [ ] Row numbers count from the page's first row, not from 1 on every page
   (table and query results).
 - [ ] A setting to stop recording query history.
@@ -407,6 +408,22 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-07** — Client certificates (S-054). `ConnectExtras` gained
+  `ca_file`, `cert_file` and `key_file`, passed to sqlx's `ssl_root_cert`,
+  `ssl_client_cert` and `ssl_client_key` (so ⌘K's other databases use them
+  too). Validation refuses a certificate without its key and files with TLS
+  off. Profiles keep the paths as written (`ProfileOptions::apply` expands
+  `~/`); the sheet shows **CA certificate**, **Client certificate** and
+  **Client key** under TLS once a mode other than Disable is chosen, and a
+  profile saved with TLS off drops them. Tests: a live test against a scratch
+  cluster on port 55434 that only allows `hostssl … cert` (its own CA, a
+  `localhost` server certificate, a client certificate with CN=db_connect):
+  no certificate is refused, the right one signs in and `pg_stat_ssl` shows
+  its DN, another CN is refused, and a lone certificate fails validation; a
+  GPUI test of the files appearing with TLS, the key rule and `~/`. Checked
+  in the dev app: Verify full with the scratch files on 55434 said "The
+  connection works." Noted: in the background, the TLS pop-up opens with
+  Space and is driven by the arrow keys; a click on it didn't open it.
 - **2026-12-07** — Run on connect (S-053). `ConnectExtras.bootstrap` is run by
   the pool's `after_connect` on each session it opens, as a simple query, so
   `;`-separated statements all run; `Connection` keeps it for ⌘K's other

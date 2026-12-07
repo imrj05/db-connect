@@ -4,6 +4,7 @@
 //! [`DbError`] messages, so these types are safe to log.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,6 +53,12 @@ pub struct ConnectExtras {
     /// SQL run on every new session before it is used, such as
     /// `SET search_path TO app, public`. Blank runs nothing.
     pub bootstrap: String,
+    /// PEM files for TLS: the CA that signed the server's certificate (for
+    /// Verify full), and a client certificate and its key for servers that
+    /// ask for one.
+    pub ca_file: Option<PathBuf>,
+    pub cert_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
 }
 
 impl ConnectionConfig {
@@ -68,6 +75,15 @@ impl ConnectionConfig {
         if self.user.trim().is_empty() {
             return Err(ConfigError::MissingUser);
         }
+        let extras = &self.extras;
+        if extras.cert_file.is_some() != extras.key_file.is_some() {
+            return Err(ConfigError::CertificateWithoutKey);
+        }
+        if self.tls_mode == TlsMode::Disable
+            && (extras.ca_file.is_some() || extras.cert_file.is_some())
+        {
+            return Err(ConfigError::CertificateNeedsTls);
+        }
         if let Some(ssh) = &self.extras.ssh {
             if ssh.host.trim().is_empty() {
                 return Err(ConfigError::MissingSshHost);
@@ -83,6 +99,17 @@ impl ConnectionConfig {
     }
 
     fn connect_options(&self) -> PgConnectOptions {
+        let mut options = self.base_options();
+        if let Some(ca) = &self.extras.ca_file {
+            options = options.ssl_root_cert(ca);
+        }
+        if let (Some(cert), Some(key)) = (&self.extras.cert_file, &self.extras.key_file) {
+            options = options.ssl_client_cert(cert).ssl_client_key(key);
+        }
+        options
+    }
+
+    fn base_options(&self) -> PgConnectOptions {
         PgConnectOptions::new()
             .host(&self.host)
             .port(self.port)
@@ -205,6 +232,8 @@ pub enum ConfigError {
     MissingSshHost,
     InvalidSshPort,
     MissingSshUser,
+    CertificateWithoutKey,
+    CertificateNeedsTls,
 }
 
 impl fmt::Display for ConfigError {
@@ -217,6 +246,10 @@ impl fmt::Display for ConfigError {
             Self::MissingSshHost => "Enter the SSH server.",
             Self::InvalidSshPort => "Enter an SSH port between 1 and 65535.",
             Self::MissingSshUser => "Enter the SSH user.",
+            Self::CertificateWithoutKey => {
+                "A client certificate needs its key, and a key its certificate."
+            }
+            Self::CertificateNeedsTls => "Certificates need TLS: choose a TLS mode other than Disable.",
         };
         f.write_str(message)
     }

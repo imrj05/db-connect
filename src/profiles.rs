@@ -159,6 +159,30 @@ pub struct ProfileOptions {
     /// SQL run on every new session, such as `SET search_path TO app`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bootstrap: String,
+    /// TLS files, as written (`~/` allowed): the server's CA, and a client
+    /// certificate and key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+}
+
+impl ProfileOptions {
+    /// Puts the TLS files and bootstrap into `extras`, `~/` expanded.
+    pub fn apply(&self, extras: &mut crate::db::ConnectExtras) {
+        let path = |file: &Option<String>| {
+            file.as_deref()
+                .map(str::trim)
+                .filter(|file| !file.is_empty())
+                .map(|file| expand_home(file).into())
+        };
+        extras.bootstrap = self.bootstrap.clone();
+        extras.ca_file = path(&self.ca_file);
+        extras.cert_file = path(&self.cert_file);
+        extras.key_file = path(&self.key_file);
+    }
 }
 
 /// The SSH server a profile goes through. Its password, or the key's

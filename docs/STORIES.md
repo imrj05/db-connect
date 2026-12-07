@@ -389,7 +389,7 @@ As the user, I pick a key, a certificate and a CA file for TLS.
 Screens: 06-pg-connection.jpg
 Acceptance:
 - [live] A server that requires a client certificate accepts the connection.
-Status: todo
+Status: done
 
 ### S-055 Import a connection from a URL
 As the user, I paste a `postgresql://` URL to fill in the form.

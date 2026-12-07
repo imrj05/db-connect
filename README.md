@@ -290,6 +290,11 @@ the hostname against the Host field. **Require** encrypts without verifying the
 server's identity. **Prefer** also skips identity verification and can fall back
 to plaintext. **Disable** uses plaintext and is the default for new and older profiles.
 
+With any mode but Disable, the sheet also takes PEM files (`~/` works): a **CA
+certificate** that signed the server's certificate, for servers your system
+doesn't already trust, and a **Client certificate** with its **Client key** for
+servers that sign in by certificate. A certificate needs its key.
+
 Use a dedicated database role with only the grants you need. Table reads run in
 read-only transactions, and every statement has a 30-second server timeout.
 

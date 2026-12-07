@@ -197,7 +197,7 @@ pub(crate) fn profile_config(
         password,
         extras: Default::default(),
     };
-    config.extras.bootstrap = profile.options.bootstrap.clone();
+    profile.options.apply(&mut config.extras);
     if let Some(ssh) = &profile.options.ssh {
         config.extras.ssh = Some(ssh.config(saved_ssh_secret(profile, secrets)?, None));
     }
@@ -252,6 +252,10 @@ pub struct ConnectionForm {
     ssh_password: Entity<TextField>,
     /// SQL run on every new session.
     bootstrap: Entity<TextField>,
+    /// TLS files: the server's CA, a client certificate and its key.
+    ca_file: Entity<TextField>,
+    cert_file: Entity<TextField>,
+    key_file: Entity<TextField>,
     /// The fingerprint of an SSH host key the person trusted in this sheet.
     ssh_trust: Option<String>,
     /// An unknown SSH host key to ask about; the modal opens on the next frame.
@@ -296,6 +300,9 @@ impl ConnectionForm {
         let name = cx.new(|cx| TextField::new("database on host", cx));
         let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
         let bootstrap = cx.new(|cx| TextField::new("SET search_path TO app, public;", cx));
+        let ca_file = cx.new(|cx| TextField::new("system roots", cx));
+        let cert_file = cx.new(|cx| TextField::new("none", cx));
+        let key_file = cx.new(|cx| TextField::new("none", cx));
         let ssh_host = cx.new(|cx| TextField::new("bastion.example.com", cx));
         let ssh_port = cx.new(|cx| TextField::new("22", cx).with_text("22"));
         let ssh_user = cx.new(|cx| TextField::new("user", cx));
@@ -331,6 +338,9 @@ impl ConnectionForm {
             &ssh_key,
             &ssh_password,
             &bootstrap,
+            &ca_file,
+            &cert_file,
+            &key_file,
         ] {
             field_listeners.extend([
                 cx.subscribe(field, |form, _, _: &Submitted, cx| form.connect(cx)),
@@ -359,6 +369,9 @@ impl ConnectionForm {
             ssh_key,
             ssh_password,
             bootstrap,
+            ca_file,
+            cert_file,
+            key_file,
             ssh_trust: None,
             trust_pending: None,
             host,
@@ -483,6 +496,14 @@ impl ConnectionForm {
             .unwrap_or_default();
         self.bootstrap
             .update(cx, |field, cx| field.set_text(bootstrap, cx));
+        let options = profile.map(|profile| profile.options.clone()).unwrap_or_default();
+        for (field, value) in [
+            (&self.ca_file, options.ca_file),
+            (&self.cert_file, options.cert_file),
+            (&self.key_file, options.key_file),
+        ] {
+            field.update(cx, |field, cx| field.set_text(value.unwrap_or_default(), cx));
+        }
         let ssh = ssh.unwrap_or(SshSettings {
             host: String::new(),
             port: 22,
@@ -587,6 +608,8 @@ impl ConnectionForm {
                     ConfigError::MissingSshHost => (&self.ssh_host, 7),
                     ConfigError::InvalidSshPort => (&self.ssh_port, 7),
                     ConfigError::MissingSshUser => (&self.ssh_user, 7),
+                    ConfigError::CertificateWithoutKey => (&self.key_file, 4),
+                    ConfigError::CertificateNeedsTls => (&self.ca_file, 4),
                 };
                 self.sheet_scroll.scroll_to_item(row);
                 self.focus_field = Some(field.focus_handle(cx));
@@ -606,13 +629,29 @@ impl ConnectionForm {
             self.password.read(cx).text(),
             self.tls_mode,
         )?;
-        config.extras.bootstrap = self.bootstrap.read(cx).text().trim().to_string();
+        self.profile_options(cx).apply(&mut config.extras);
+        config.validate()?;
         if let Some(ssh) = self.ssh_settings(cx)? {
             let secret = self.ssh_password.read(cx).text().to_string();
             config.extras.ssh = Some(ssh.config(secret, self.ssh_trust.clone()));
             config.validate()?;
         }
         Ok(config)
+    }
+
+    /// The bootstrap and TLS files as typed; files only count with TLS on.
+    fn profile_options(&self, cx: &App) -> ProfileOptions {
+        let text = |field: &Entity<TextField>| {
+            Some(field.read(cx).text().trim().to_string()).filter(|text| !text.is_empty())
+        };
+        let tls = self.tls_mode != TlsMode::Disable;
+        ProfileOptions {
+            bootstrap: self.bootstrap.read(cx).text().trim().to_string(),
+            ca_file: text(&self.ca_file).filter(|_| tls),
+            cert_file: text(&self.cert_file).filter(|_| tls),
+            key_file: text(&self.key_file).filter(|_| tls),
+            ..ProfileOptions::default()
+        }
     }
 
     /// The SSH section as settings, when Over SSH is on. A blank port is 22.
@@ -660,7 +699,7 @@ impl ConnectionForm {
                 group: Some(self.group.read(cx).text().trim().to_string())
                     .filter(|group| !group.is_empty()),
                 ssh: config.extras.ssh.as_ref().and(self.ssh_settings(cx).ok().flatten()),
-                bootstrap: config.extras.bootstrap.clone(),
+                ..self.profile_options(cx)
             },
         };
         let had_ssh = match sheet {
@@ -886,6 +925,11 @@ impl ConnectionForm {
                         && profile.tls_mode == config.tls_mode
                         && profile.options.ssh == self.ssh_settings(cx).ok().flatten()
                         && profile.options.bootstrap == config.extras.bootstrap
+                        && {
+                            let typed = self.profile_options(cx);
+                            (&profile.options.ca_file, &profile.options.cert_file, &profile.options.key_file)
+                                == (&typed.ca_file, &typed.cert_file, &typed.key_file)
+                        }
                         && self
                             .saved_password(profile)
                             .is_ok_and(|password| password == config.password)
@@ -968,7 +1012,7 @@ impl ConnectionForm {
                 return;
             }
         }
-        config.extras.bootstrap = profile.options.bootstrap.clone();
+        profile.options.apply(&mut config.extras);
         if let Some(ssh) = &profile.options.ssh {
             match saved_ssh_secret(profile, self.secrets.as_ref()) {
                 Ok(secret) => config.extras.ssh = Some(ssh.config(secret, trust)),
@@ -1926,7 +1970,23 @@ impl ConnectionForm {
                     .child(field("User", &self.user))
                     .child(field("Password", &self.password)),
             )
-            .child(row(4).flex_col().child(self.tls_select(theme, cx)))
+            .child(
+                row(4)
+                    .flex_col()
+                    .gap_1()
+                    .child(self.tls_select(theme, cx))
+                    .when(self.tls_mode != TlsMode::Disable, |row| {
+                        row.debug_selector(|| "tls-files".to_string())
+                            .child(field("CA certificate", &self.ca_file))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(field("Client certificate", &self.cert_file))
+                                    .child(field("Client key", &self.key_file)),
+                            )
+                    }),
+            )
             .child(row(5).child(self.save_password_checkbox(theme, cx)))
             .child(row(6).child(self.ssh_checkbox(theme, cx)))
             .child(
@@ -2438,6 +2498,62 @@ mod tests {
         });
         assert_eq!(request.title, "Trust the SSH server bastion:2222?");
         assert_eq!(request.statements, ["SHA256:abc"]);
+    }
+
+    #[gpui::test]
+    fn tls_files_show_with_tls_and_need_a_key_beside_a_certificate(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{ConnectionForm, Notice, Profiles, Sheet};
+        use crate::secrets::MemorySecrets;
+        use std::rc::Rc;
+
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            ConnectionForm::with_stores(Profiles::default(), Rc::new(MemorySecrets::default()), cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(900.0)));
+        cx.update(|window, cx| form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tls-files").is_none(), "no TLS, no files");
+        cx.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                form.select_tls_mode(TlsMode::Require);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tls-files").is_some());
+
+        cx.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                for (field, text) in [
+                    (&form.database, "app"),
+                    (&form.user, "me"),
+                    (&form.cert_file, "~/certs/me.pem"),
+                ] {
+                    field.update(cx, |field, cx| field.set_text(text, cx));
+                }
+                form.save(cx);
+                assert!(
+                    matches!(&form.notice, Some(Notice::Error(text)) if text.contains("needs its key"))
+                );
+                assert!(form.profiles.is_empty());
+
+                form.key_file
+                    .update(cx, |field, cx| field.set_text("~/certs/me.key", cx));
+                form.save(cx);
+                let profile = form.profiles.grouped()[0].1[0].clone();
+                assert_eq!(profile.options.cert_file.as_deref(), Some("~/certs/me.pem"));
+                let config = form.config(cx).unwrap();
+                let cert = config.extras.cert_file.unwrap();
+                assert!(cert.ends_with("certs/me.pem") && !cert.starts_with("~"));
+
+                // With TLS off again the files are left out, not refused.
+                form.select_tls_mode(TlsMode::Disable);
+                let config = form.config(cx).unwrap();
+                assert_eq!(config.extras.cert_file, None);
+            })
+        });
     }
 
     #[test]
