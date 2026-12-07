@@ -48,6 +48,11 @@ one list of tables, the server's other databases, saved queries, and the
 commands that apply now with their shortcuts, each row with its own icon.
 Type to rank them; Enter opens the best match.
 
+⌘⇧K (Ctrl+Shift+K elsewhere, or **Open Connection…** in ⌘P) lists the saved
+connections, grouped by environment with its colour. Choosing one opens it in
+a window of its own with its saved password, or brings forward the window it
+is already open in; the palette says if it can't connect.
+
 ## Layout
 
 - `src/app.rs` — Welcome and workspace window setup.

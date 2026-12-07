@@ -19,7 +19,7 @@ use super::checks::ChecksView;
 use super::components::{Cancelled, Submitted};
 use super::components::{EmptyState, IconButton};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
-use super::connections::{environment_color, Target};
+use super::connections::{describe, environment_color, profile_config, Target, CONNECT_TIMEOUT};
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
@@ -40,7 +40,7 @@ use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
 use crate::export;
 use crate::icons::IconKind;
-use crate::profiles::{Environment, WriteGuard};
+use crate::profiles::{Environment, Profiles, WriteGuard};
 use crate::query_log::{now, QueryLog, QueryRecord};
 use crate::saved_queries::SavedQueries;
 use crate::sql::Catalog;
@@ -73,6 +73,30 @@ const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(500);
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
 
 /// Monospace for anything that is data: names of servers, databases, tables.
+/// Which palette is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteKind {
+    /// ⌘P: tables, databases, queries and actions.
+    Anything,
+    /// ⌘K: this server's databases.
+    Databases,
+    /// ⌘⇧K: saved connections.
+    Connections,
+}
+
+/// ⌘⇧K's list: every saved connection, grouped by environment as on the
+/// Welcome window, the one this window shows marked.
+fn connection_items(profiles: &Profiles, current: &Target) -> Vec<Item> {
+    profiles
+        .grouped()
+        .into_iter()
+        .flat_map(|(_, group)| group)
+        .map(|profile| {
+            Item::profile(profile, Target::of_profile(profile).opens_as(current))
+        })
+        .collect()
+}
+
 /// ⌘P's list with the server's databases added, except the one this window
 /// shows: opening it would only bring this window forward.
 fn with_databases(mut items: Vec<Item>, names: &[String], current: &str) -> Vec<Item> {
@@ -345,8 +369,8 @@ pub struct Workspace {
     catalog_loaded: bool,
     /// The command palette while it is open, and where focus goes back to.
     palette: Option<(Entity<CommandPalette>, Subscription)>,
-    /// The open palette is ⌘K's database picker, and its listing or opening.
-    database_picker: bool,
+    /// Which palette is open: ⌘P's, ⌘K's databases or ⌘⇧K's connections.
+    palette_kind: PaletteKind,
     /// The footer's schema pop-up is open.
     schema_menu: bool,
     database_task: Option<Task<()>>,
@@ -537,7 +561,7 @@ impl Workspace {
             catalog_load: None,
             catalog_loaded: false,
             palette: None,
-            database_picker: false,
+            palette_kind: PaletteKind::Anything,
             schema_menu: false,
             database_task: None,
             palette_return: None,
@@ -1117,12 +1141,8 @@ impl Workspace {
     /// choosing one opens it in its own window, with the same user, password,
     /// TLS mode and environment, or brings forward the window it's open in.
     fn toggle_database_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_picker = self.database_picker;
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-            if was_picker {
-                return;
-            }
+        if self.close_palette_of(PaletteKind::Databases, window, cx) {
+            return;
         }
         let current = self.target.database.clone();
         let palette = cx.new(|cx| {
@@ -1147,7 +1167,7 @@ impl Workspace {
         self.palette_return = window.focused(cx);
         window.focus(&gpui::Focusable::focus_handle(&palette, cx));
         self.palette = Some((palette.clone(), subscription));
-        self.database_picker = true;
+        self.palette_kind = PaletteKind::Databases;
 
         let connection = self.connection.clone();
         let palette = palette.downgrade();
@@ -1229,6 +1249,114 @@ impl Workspace {
         }));
     }
 
+    /// ⌘⇧K: the saved connections, each with its environment's colour.
+    /// Choosing one opens it in a window of its own, or brings forward the
+    /// window it's already open in.
+    fn toggle_connection_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_palette_of(PaletteKind::Connections, window, cx) {
+            return;
+        }
+        let profiles = Profiles::open_default();
+        let items = connection_items(&profiles, &self.target);
+        let note = items
+            .is_empty()
+            .then(|| Note::new(Group::Connections, "No saved connections yet"));
+        let palette =
+            cx.new(|cx| CommandPalette::new(items, note, "Open a saved connection", cx));
+        let subscription = cx.subscribe_in(
+            &palette,
+            window,
+            |workspace, _, event: &PaletteEvent, window, cx| match event {
+                PaletteEvent::Dismissed => workspace.close_palette(window, cx),
+                PaletteEvent::Chosen(Command::OpenProfile(id)) => {
+                    workspace.open_profile(*id, window, cx)
+                }
+                PaletteEvent::Chosen(_) => {}
+            },
+        );
+        self.palette_return = window.focused(cx);
+        window.focus(&gpui::Focusable::focus_handle(&palette, cx));
+        self.palette = Some((palette, subscription));
+        self.palette_kind = PaletteKind::Connections;
+        cx.notify();
+    }
+
+    /// Opens saved connection `id`: this window if it's this one, the window
+    /// it's open in, or a new one once it connects with the saved password.
+    /// The palette stays up to say it's connecting, or why it couldn't.
+    fn open_profile(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = Profiles::open_default().get(id).cloned() else {
+            self.close_palette(window, cx);
+            return;
+        };
+        let target = Target::of_profile(&profile);
+        let note = |text: String, error: bool| {
+            Some(if error {
+                Note::error(Group::Connections, text)
+            } else {
+                Note::new(Group::Connections, text)
+            })
+        };
+        if target.same_database(&self.target) {
+            // One window per database: this one, unless the profile would
+            // open it under another environment or TLS mode.
+            if target.opens_as(&self.target) {
+                self.close_palette(window, cx);
+            } else {
+                self.set_picker_note(
+                    note(
+                        "Open here with other settings; disconnect first".to_string(),
+                        true,
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
+        match crate::app::focus_workspace_except(&target, Some(self.window), cx) {
+            Ok(true) => {
+                self.close_palette(window, cx);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_picker_note(note(error.to_string(), true), cx);
+                return;
+            }
+        }
+        let config = match profile_config(&profile, crate::secrets::default_store().as_ref()) {
+            Ok(config) => config,
+            Err(error) => {
+                self.set_picker_note(note(error, true), cx);
+                return;
+            }
+        };
+        self.set_picker_note(note(format!("Connecting to {}…", profile.name), false), cx);
+        let had_password = !config.password.is_empty();
+        let name = profile.name.clone();
+        self.database_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let connected =
+                db::run(async move { Connection::connect(config, CONNECT_TIMEOUT).await }).await;
+            let _ = this.update_in(cx, |workspace, window, cx| match connected {
+                Ok(connection) => {
+                    workspace.close_palette(window, cx);
+                    cx.defer(move |cx| {
+                        if let Err(error) = crate::app::open_workspace(target, connection, cx) {
+                            eprintln!("Failed to open the connection's window: {error:#}");
+                        }
+                    });
+                }
+                Err(error) => workspace.set_picker_note(
+                    note(
+                        format!("Couldn't connect to {name}: {}", describe(error, had_password)),
+                        true,
+                    ),
+                    cx,
+                ),
+            });
+        }));
+    }
+
     fn set_picker_note(&mut self, note: Option<Note>, cx: &mut Context<Self>) {
         if let Some((palette, _)) = &self.palette {
             palette.update(cx, |palette, cx| palette.set_note(note, cx));
@@ -1236,12 +1364,8 @@ impl Workspace {
     }
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_picker = self.database_picker;
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-            if !was_picker {
-                return;
-            }
+        if self.close_palette_of(PaletteKind::Anything, window, cx) {
+            return;
         }
         let mut items: Vec<Item> = self
             .catalog
@@ -1365,7 +1489,7 @@ impl Workspace {
                 Action::UnlockWrites
             });
         }
-        actions.push(Action::OpenDatabase);
+        actions.extend([Action::OpenDatabase, Action::OpenConnection]);
         actions.push(Action::Disconnect);
         actions
     }
@@ -1517,7 +1641,7 @@ impl Workspace {
         if self.palette.is_some() {
             self.palette = None;
             self.palette_return = None;
-            self.database_picker = false;
+            self.palette_kind = PaletteKind::Anything;
             self.database_task = None;
         }
         let modal = cx.new(|cx| Confirmation::new(request, cx));
@@ -1571,9 +1695,25 @@ impl Workspace {
         }
     }
 
+    /// Closes the open palette. True if it was a `kind` palette, so the key
+    /// that opens one closes it; another kind gives way to the new one.
+    fn close_palette_of(
+        &mut self,
+        kind: PaletteKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.palette.is_none() {
+            return false;
+        }
+        let same = self.palette_kind == kind;
+        self.close_palette(window, cx);
+        same
+    }
+
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        self.database_picker = false;
+        self.palette_kind = PaletteKind::Anything;
         self.database_task = None;
         if let Some(focus) = self.palette_return.take() {
             window.focus(&focus);
@@ -1587,6 +1727,7 @@ impl Workspace {
             Command::OpenSaved(id) => self.open_saved(id, window, cx),
             Command::Run(action) => self.run_action(action, window, cx),
             Command::OpenDatabase(name) => self.open_database(name, window, cx),
+            Command::OpenProfile(id) => self.open_profile(id, window, cx),
         }
     }
 
@@ -1645,6 +1786,7 @@ impl Workspace {
             Action::UnlockWrites => self.set_writes_unlocked(true, cx),
             Action::LockWrites => self.set_writes_unlocked(false, cx),
             Action::OpenDatabase => self.toggle_database_picker(window, cx),
+            Action::OpenConnection => self.toggle_connection_picker(window, cx),
             Action::Disconnect => self.disconnect(window, cx),
         }
     }
@@ -3140,7 +3282,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &OpenDatabase, window, cx| {
                 workspace.toggle_database_picker(window, cx)
             }))
-            .on_action(|_: &OpenConnection, _, cx| Self::open_connection(cx))
+            .on_action(cx.listener(|workspace, _: &OpenConnection, window, cx| {
+                workspace.toggle_connection_picker(window, cx)
+            }))
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)
             }))
@@ -3612,6 +3756,125 @@ mod window_tests {
 #[cfg(test)]
 mod panel_sizing_tests {
     use super::*;
+
+    #[test]
+    fn the_connection_picker_lists_profiles_by_environment_with_their_colour() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(dir.path());
+        let draft = |name: &str, environment: Environment, database: &str| {
+            crate::profiles::Draft {
+                name: name.into(),
+                environment,
+                host: "localhost".into(),
+                port: 5432,
+                database: database.into(),
+                user: "me".into(),
+                tls_mode: crate::db::TlsMode::Disable,
+                save_password: false,
+            }
+        };
+        let prod = profiles.add(draft("Billing prod", Environment::Production, "billing"));
+        let local = profiles.add(draft("Scratch", Environment::Local, "scratch"));
+        // The same database under another environment isn't this window.
+        let staging = profiles.add(draft("Billing staging", Environment::Staging, "billing"));
+        let here = Target {
+            user: "me".into(),
+            host: "localhost".into(),
+            port: 5432,
+            database: "billing".into(),
+            tls_mode: crate::db::TlsMode::Disable,
+            environment: Environment::Production,
+            name: None,
+        };
+
+        let items = connection_items(&profiles, &here);
+        let listed: Vec<(&str, &str, Option<Environment>, &Command)> = items
+            .iter()
+            .map(|item| {
+                (
+                    item.label.as_str(),
+                    item.context.as_str(),
+                    item.environment,
+                    &item.command,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                // Local first, production last, as on the Welcome window.
+                (
+                    "Scratch",
+                    "scratch on localhost",
+                    Some(Environment::Local),
+                    &Command::OpenProfile(local)
+                ),
+                (
+                    "Billing staging",
+                    "billing on localhost",
+                    Some(Environment::Staging),
+                    &Command::OpenProfile(staging)
+                ),
+                (
+                    "Billing prod",
+                    "This window",
+                    Some(Environment::Production),
+                    &Command::OpenProfile(prod)
+                ),
+            ]
+        );
+        assert!(items.iter().all(|item| item.group == Group::Connections));
+    }
+
+    #[test]
+    fn a_profile_points_at_its_database_and_reads_no_password_it_doesnt_keep() {
+        let profile = crate::profiles::Profile {
+            id: 3,
+            name: "Billing".into(),
+            environment: Environment::Staging,
+            host: "db.test".into(),
+            port: 5433,
+            database: "billing".into(),
+            user: "app".into(),
+            tls_mode: crate::db::TlsMode::Disable,
+            save_password: false,
+        };
+        let target = Target::of_profile(&profile);
+        assert_eq!(target.server(), "app@db.test:5433");
+        assert_eq!(target.name.as_deref(), Some("Billing"));
+        let other_database = Target {
+            database: "analytics".into(),
+            ..target.clone()
+        };
+        assert!(!target.same_database(&other_database));
+        assert!(target.same_database(&Target {
+            name: None,
+            ..target.clone()
+        }));
+
+        // A store that fails proves the password isn't asked for.
+        struct Broken;
+        impl crate::secrets::Secrets for Broken {
+            fn get(&self, _: &str) -> Result<Option<String>, String> {
+                Err("locked".into())
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Err("locked".into())
+            }
+        }
+        let config = profile_config(&profile, &Broken).unwrap();
+        assert_eq!((config.port, config.password.as_str()), (5433, ""));
+        let keeps = crate::profiles::Profile {
+            save_password: true,
+            ..profile
+        };
+        assert!(profile_config(&keeps, &Broken)
+            .unwrap_err()
+            .contains("Couldn't read the saved password"));
+    }
 
     #[test]
     fn open_anything_adds_the_other_databases() {

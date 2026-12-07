@@ -230,7 +230,7 @@ Screens: 26-open-anything.jpg, 01-welcome.jpg
 Acceptance:
 - [snap] The palette lists saved connections with their tag colour.
 - [manual] Picking one opens a workspace window, or focuses it if it is already open.
-Status: todo
+Status: done
 
 ### S-027 Jump to a column
 As the user, I press ⌘L, type a column name and the grid scrolls to it.

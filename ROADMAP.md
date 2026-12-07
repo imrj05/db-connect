@@ -283,6 +283,7 @@ checkbox above.
 - [x] Search each sidebar tab; history grouped by day (S-023, 2026-12-07).
 - [x] Follow a foreign key from a cell (S-024, 2026-12-07).
 - [x] Open Anything: tables, databases, saved queries and commands in ⌘P (S-025, 2026-12-07).
+- [x] Switch to a saved connection with ⌘⇧K (S-026, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -386,6 +387,22 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-07** — Switch connections with ⌘⇧K (S-026). ⌘⇧K, which used to
+  bring up the Welcome window, now opens a palette of saved connections,
+  grouped by environment like the Welcome list, each with its environment's
+  colour dot and `database on host` (or "This window"). Choosing one brings
+  forward the window it's open in, or connects with its saved password and
+  opens a new window, the palette saying "Connecting…" or why it couldn't. A
+  profile for this window's database under another environment or TLS mode
+  is refused there, since one window holds one database. ⌘P lists "Open
+  Connection…" with ⇧⌘K. The palettes now track which one is open
+  (`PaletteKind`), so each shortcut closes its own and replaces another. Tests:
+  the list's order, colours and "This window"; a profile's target and that a
+  password is only read when kept. On macOS, Scratch postgres opened a Local
+  window, choosing it again focused that window, and Billing prod said it
+  clashed with this window. Also fixed a race in the S-022 schema pop-up test:
+  the real schema read could land after the test's schemas.
 
 - **2026-12-07** — Open Anything (S-025). ⌘P's list now holds the server's
   other databases too, read fresh each time it opens and added when they

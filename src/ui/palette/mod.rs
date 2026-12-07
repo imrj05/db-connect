@@ -237,14 +237,30 @@ impl CommandPalette {
                 row.hover(move |style| style.bg(theme.hover))
             })
             .on_click(cx.listener(move |palette, _, _, cx| palette.choose(Some(index), cx)))
-            .child(
+            .child(match item.environment {
+                // A saved connection shows its environment's colour, as on
+                // the Welcome window.
+                Some(environment) => div()
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(super::connections::environment_color(theme, environment)),
+                    )
+                    .into_any_element(),
                 // GPUI paints an SVG only when it has a text colour.
-                svg()
+                None => svg()
                     .path(item.icon.path(tone))
                     .text_color(muted)
                     .size(px(16.0))
-                    .flex_shrink_0(),
-            )
+                    .flex_shrink_0()
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .flex_shrink_0()

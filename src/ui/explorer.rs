@@ -112,6 +112,8 @@ impl Explorer {
     /// Stands in for the schemas read from a server.
     #[cfg(test)]
     pub fn set_test_schemas(&mut self, schemas: Vec<String>, cx: &mut Context<Self>) {
+        // Dropping the real read cancels it, so it can't land afterwards.
+        self._schemas_load = Task::ready(());
         self.schemas = Load::Ready(schemas);
         cx.notify();
     }

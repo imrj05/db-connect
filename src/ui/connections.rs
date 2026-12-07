@@ -31,7 +31,7 @@ const DEV_USER: &str = "db_connect";
 const DEV_PASSWORD: &str = "db_connect";
 
 /// How long a connection attempt may take before it is reported as timed out.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const TLS_MODES: [TlsMode; 4] = [
     TlsMode::Disable,
@@ -135,6 +135,61 @@ impl Target {
     pub fn server(&self) -> String {
         format!("{}@{}:{}", self.user, self.host, self.port)
     }
+
+    /// Where saved connection `profile` points.
+    pub fn of_profile(profile: &Profile) -> Self {
+        Self {
+            user: profile.user.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            database: profile.database.clone(),
+            tls_mode: profile.tls_mode,
+            environment: profile.environment,
+            name: Some(profile.name.clone()),
+        }
+    }
+
+    /// Whether this is the same database as `other`, as one workspace window
+    /// holds it.
+    pub fn same_database(&self, other: &Target) -> bool {
+        self.server() == other.server() && self.database == other.database
+    }
+
+    /// Whether `other`'s window is this one: the same database, under the
+    /// same environment and TLS mode.
+    pub fn opens_as(&self, other: &Target) -> bool {
+        self.same_database(other)
+            && self.environment == other.environment
+            && self.tls_mode == other.tls_mode
+    }
+}
+
+/// `profile`'s settings with its saved password, if it keeps one; or why the
+/// password couldn't be read.
+pub(crate) fn profile_config(
+    profile: &Profile,
+    secrets: &dyn Secrets,
+) -> Result<ConnectionConfig, String> {
+    let password = if profile.save_password {
+        secrets
+            .get(&profile.secret_account())
+            .map_err(|error| {
+                format!("Couldn't read the saved password from {STORE_NAME}: {error}")
+            })?
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let config = ConnectionConfig {
+        host: profile.host.clone(),
+        port: profile.port,
+        database: profile.database.clone(),
+        user: profile.user.clone(),
+        tls_mode: profile.tls_mode,
+        password,
+    };
+    config.validate().map_err(|error| error.to_string())?;
+    Ok(config)
 }
 
 /// A pool not yet handed to the workspace must close on the DB runtime, even
@@ -778,7 +833,7 @@ impl ConnectionForm {
 /// The server's own message is used as written, with one addition: when the
 /// credentials were refused and no password was sent, say so, because the server
 /// message ("password authentication failed") otherwise reads as a typo.
-fn describe(error: DbError, had_password: bool) -> String {
+pub(crate) fn describe(error: DbError, had_password: bool) -> String {
     match error {
         DbError::Authentication(detail) if !had_password => {
             format!("PostgreSQL rejected these credentials: {detail} (no password was supplied)")

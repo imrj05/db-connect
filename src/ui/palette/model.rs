@@ -2,6 +2,7 @@
 //! and a fuzzy matcher, tested without a window.
 
 use crate::icons::IconKind;
+use crate::profiles::{Environment, Profile};
 use crate::ui::tabs::TableRef;
 
 /// Something the palette can do, carried out by the workspace.
@@ -35,6 +36,8 @@ pub enum Action {
     LockWrites,
     /// ⌘K: another database on this server.
     OpenDatabase,
+    /// ⌘⇧K: another saved connection.
+    OpenConnection,
     Disconnect,
 }
 
@@ -64,6 +67,7 @@ impl Action {
             Self::UnlockWrites => "Unlock Writes in This Window",
             Self::LockWrites => "Lock Writes (Read-Only)",
             Self::OpenDatabase => "Open Database…",
+            Self::OpenConnection => "Open Connection…",
             Self::Disconnect => "Disconnect",
         }
     }
@@ -89,6 +93,7 @@ impl Action {
             Self::CancelQuery => pick(mac, "⌘.", "Ctrl+."),
             Self::SaveQuery => pick(mac, "⌘S", "Ctrl+S"),
             Self::OpenDatabase => pick(mac, "⌘K", "Ctrl+K"),
+            Self::OpenConnection => pick(mac, "⇧⌘K", "Ctrl+Shift+K"),
             Self::ShowItems
             | Self::ShowQueries
             | Self::ShowHistory
@@ -115,12 +120,16 @@ pub enum Command {
     Run(Action),
     /// ⌘K's choice: a database on the same server, by name.
     OpenDatabase(String),
+    /// ⌘⇧K's choice: a saved connection, by profile id.
+    OpenProfile(u64),
 }
 
 /// design.md §9: results are grouped tables, then databases, then queries,
 /// then actions. ⌘K's picker lists only databases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
+    /// Only in ⌘⇧K's picker: saved connections.
+    Connections,
     Tables,
     /// The server's other databases, opened in a window of their own.
     Databases,
@@ -131,6 +140,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Connections => "Connections",
             Self::Databases => "Databases",
             Self::Tables => "Tables",
             Self::Queries => "Saved Queries",
@@ -141,6 +151,7 @@ impl Group {
     /// How many of the group's matches are listed.
     fn limit(self) -> usize {
         match self {
+            Self::Connections => 500,
             Self::Databases => 500,
             Self::Tables => 50,
             Self::Queries => 20,
@@ -157,6 +168,8 @@ pub struct Item {
     pub context: String,
     pub shortcut: &'static str,
     pub icon: IconKind,
+    /// A saved connection's environment: its row shows that colour.
+    pub environment: Option<Environment>,
     pub command: Command,
 }
 
@@ -168,6 +181,7 @@ impl Item {
             context: table.schema.clone(),
             shortcut: "",
             icon: IconKind::TableCells,
+            environment: None,
             command: Command::OpenTable(table),
         }
     }
@@ -184,6 +198,7 @@ impl Item {
             context: first_line.to_string(),
             shortcut: "",
             icon: IconKind::CodeBracket,
+            environment: None,
             command: Command::OpenSaved(id),
         }
     }
@@ -196,7 +211,26 @@ impl Item {
             context: if current { "This window" } else { "" }.to_string(),
             shortcut: "",
             icon: IconKind::CircleStack,
+            environment: None,
             command: Command::OpenDatabase(name.to_string()),
+        }
+    }
+
+    /// A saved connection, `database on host` after its name; `current` is
+    /// the one this window shows.
+    pub fn profile(profile: &Profile, current: bool) -> Self {
+        Self {
+            group: Group::Connections,
+            label: profile.name.clone(),
+            context: if current {
+                "This window".to_string()
+            } else {
+                format!("{} on {}", profile.database, profile.host)
+            },
+            shortcut: "",
+            icon: IconKind::CircleStack,
+            environment: Some(profile.environment),
+            command: Command::OpenProfile(profile.id),
         }
     }
 
@@ -207,6 +241,7 @@ impl Item {
             context: String::new(),
             shortcut: action.shortcut(),
             icon: IconKind::Bolt,
+            environment: None,
             command: Command::Run(action),
         }
     }
