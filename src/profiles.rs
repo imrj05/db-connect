@@ -147,6 +147,9 @@ impl Swatch {
 /// `profiles.json`, so files written before it existed still load.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileOptions {
+    /// PostgreSQL unless it says otherwise, so older profiles still read.
+    #[serde(default, skip_serializing_if = "is_postgres")]
+    pub engine: crate::db::Engine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Swatch>,
     /// A heading of the person's own on Welcome; none lists the profile
@@ -169,9 +172,14 @@ pub struct ProfileOptions {
     pub key_file: Option<String>,
 }
 
+fn is_postgres(engine: &crate::db::Engine) -> bool {
+    *engine == crate::db::Engine::Postgres
+}
+
 impl ProfileOptions {
-    /// Puts the TLS files and bootstrap into `extras`, `~/` expanded.
+    /// Puts the engine, TLS files and bootstrap into `extras`, `~/` expanded.
     pub fn apply(&self, extras: &mut crate::db::ConnectExtras) {
+        extras.engine = self.engine;
         let path = |file: &Option<String>| {
             file.as_deref()
                 .map(str::trim)
@@ -291,8 +299,15 @@ pub fn ssh_secret_account(id: u64) -> String {
     format!("profile-{id}-ssh")
 }
 
-/// A name for a profile saved without one: `database on host`.
+/// A name for a profile saved without one: `database on host`, or a file's
+/// name when there is no host.
 pub fn default_name(database: &str, host: &str) -> String {
+    if host.is_empty() {
+        return std::path::Path::new(database)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| database.to_string());
+    }
     format!("{database} on {host}")
 }
 
@@ -478,6 +493,25 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_named_after_itself() {
+        assert_eq!(default_name("/tmp/shop.db", ""), "shop.db");
+        assert_eq!(default_name("app", "db.local"), "app on db.local");
+    }
+
+    #[test]
+    fn an_old_profile_is_postgres_and_postgres_is_not_written() {
+        let old: ProfileOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.engine, crate::db::Engine::Postgres);
+        assert!(!serde_json::to_string(&old).unwrap().contains("engine"));
+        let sqlite = ProfileOptions { engine: crate::db::Engine::Sqlite, ..Default::default() };
+        let text = serde_json::to_string(&sqlite).unwrap();
+        assert!(text.contains("\"engine\":\"sqlite\""), "{text}");
+        let mut extras = crate::db::ConnectExtras::default();
+        sqlite.apply(&mut extras);
+        assert_eq!(extras.engine, crate::db::Engine::Sqlite);
+    }
 
     #[test]
     fn production_starts_locked_and_staging_asks() {

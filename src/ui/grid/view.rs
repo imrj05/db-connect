@@ -412,7 +412,7 @@ impl TableView {
 
     /// ⌘I or + Row: an empty row after the others, to fill in and commit.
     pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving.is_some() {
+        if self.saving.is_some() || !self.connection.capabilities().edit_rows {
             return;
         }
         self.results.update(cx, |grid, cx| grid.add_row(window, cx));
@@ -831,7 +831,8 @@ impl TableView {
                 } else {
                     "No rows match these filters."
                 };
-                let editable = page.pageable.then(|| self.table.clone());
+                let editable = (page.pageable && self.connection.capabilities().edit_rows)
+                    .then(|| self.table.clone());
                 let first = page.request.offset + 1;
                 let unfiltered = page.request.conditions.is_empty();
                 self.results.update(cx, |grid, cx| {
@@ -981,14 +982,14 @@ impl TableView {
                     let _ = view.update(cx, |table, cx| table.turn_page(turn, cx));
                 })
         };
-        let add = {
+        let add = table.connection.capabilities().edit_rows.then(|| {
             let view = view.downgrade();
             Button::new("add-row", "+ Row")
                 .disabled(table.saving.is_some())
                 .on_click(move |_, window, cx| {
                     let _ = view.update(cx, |table, cx| table.add_row(window, cx));
                 })
-        };
+        });
         let cancel = busy.then(|| {
             let view = view.downgrade();
             Button::new(
@@ -1005,7 +1006,7 @@ impl TableView {
                 .flex_shrink_0()
                 .gap_1()
                 .children(cancel)
-                .child(add)
+                .children(add)
                 .child(button("page-prev", "Prev", Turn::Prev))
                 .child(button("page-next", "Next", Turn::Next)),
         )

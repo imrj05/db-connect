@@ -172,6 +172,10 @@ impl Connection {
         table: &str,
         estimate_above: u64,
     ) -> Result<RowCount, DbError> {
+        if let Some(pool) = self.sqlite() {
+            let _ = (schema, estimate_above);
+            return super::sqlite::row_count(pool, table).await;
+        }
         let target = format!("{}.{}", quote_ident(schema), quote_ident(table));
         let estimate: Option<f32> = sqlx::query_scalar(
             "select c.reltuples from pg_catalog.pg_class c
@@ -180,7 +184,7 @@ impl Connection {
         )
         .bind(schema)
         .bind(table)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)?;
         // -1 (PostgreSQL 14+) or 0 with pages: never analyzed.
@@ -236,6 +240,10 @@ impl Connection {
         request: PageRequest<'_>,
         mut cancellation: ReadCancellation,
     ) -> Result<TablePage, DbError> {
+        if let Some(pool) = self.sqlite() {
+            let _ = (schema, &cancellation);
+            return super::sqlite::table_page(pool, table, request).await;
+        }
         let PageRequest {
             conditions,
             sort,
@@ -335,6 +343,10 @@ impl Connection {
         limit: usize,
         mut cancellation: Option<ReadCancellation>,
     ) -> Result<RowSet, DbError> {
+        if let Some(pool) = self.sqlite() {
+            let _ = (schema, &cancellation);
+            return super::sqlite::rows(pool, table, conditions, limit).await;
+        }
         let (columns, fetched) = self
             .read_transaction(Access::ReadOnly, cancellation.as_mut(), async |tx| {
                 let columns = Self::read_columns(&mut **tx, schema, table).await?;

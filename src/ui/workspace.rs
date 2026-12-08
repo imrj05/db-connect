@@ -1245,6 +1245,10 @@ impl Workspace {
         if self.close_palette_of(PaletteKind::Databases, window, cx) {
             return;
         }
+        // A file is one database; there is nothing to switch to.
+        if !self.connection.capabilities().databases {
+            return;
+        }
         let current = self.target.database.clone();
         let palette = cx.new(|cx| {
             CommandPalette::new(
@@ -1374,6 +1378,7 @@ impl Workspace {
             return;
         }
         let target = Target {
+            engine: crate::db::Engine::Postgres,
             database: name.clone(),
             ..self.target.clone()
         };
@@ -1723,8 +1728,14 @@ impl Workspace {
                 Action::UnlockWrites
             });
         }
-        actions.extend([Action::OpenDatabase, Action::OpenConnection]);
-        actions.push(Action::ProcessList);
+        let has = self.connection.capabilities();
+        if has.databases {
+            actions.push(Action::OpenDatabase);
+        }
+        actions.push(Action::OpenConnection);
+        if has.sessions {
+            actions.push(Action::ProcessList);
+        }
         if matches!(self.tabs.active(), Some(Tab::Table(_))) {
             actions.push(Action::Reload);
         }
@@ -1900,7 +1911,7 @@ impl Workspace {
     }
 
     fn open_process_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.processes.is_some() {
+        if self.processes.is_some() || !self.connection.capabilities().sessions {
             return;
         }
         if self.palette.is_some() {
@@ -2406,11 +2417,18 @@ impl Workspace {
         let environment = target.environment;
         let production = environment == Environment::Production;
         let mut parts = vec![
-            "PostgreSQL".to_string(),
-            // A saved connection goes by its name.
-            target.name.clone().unwrap_or_else(|| target.server()),
-            target.database.clone(),
+            self.connection.engine().label().to_string(),
         ];
+        if target.engine.capabilities().server {
+            // A saved connection goes by its name.
+            parts.push(target.name.clone().unwrap_or_else(|| target.server()));
+            parts.push(target.database.clone());
+        } else {
+            // A file: its name, and the connection's when it has one.
+            let file = target.database_label();
+            parts.extend(target.name.clone().filter(|name| *name != file));
+            parts.push(file);
+        }
         match self.tabs.active() {
             Some(Tab::Table(table)) => parts.push(table.qualified()),
             Some(tab @ Tab::Query(_)) => parts.push(self.tab_label(tab, cx)),
@@ -2502,10 +2520,10 @@ impl Workspace {
                 (table.name.clone().into(), true),
             ],
             Some(tab @ Tab::Query(_)) => vec![
-                (self.target.database.clone().into(), false),
+                (self.target.database_label().into(), false),
                 (self.tab_label(tab, cx).into(), true),
             ],
-            None => vec![(self.target.database.clone().into(), true)],
+            None => vec![(self.target.database_label().into(), true)],
         };
 
         let mut breadcrumb = div()
@@ -3343,7 +3361,7 @@ impl Workspace {
         };
 
         let dot = environment_color(theme, self.target.environment);
-        let label = self.target.database.clone();
+        let label = self.target.database_label();
         // design.md §11: ⌘K's visible control. Click the database to open
         // another one on this server.
         let database =
@@ -3850,6 +3868,7 @@ mod window_tests {
                 log: cx.new(|_| QueryLog::open(dir.path())),
             };
             let target = Target {
+                engine: crate::db::Engine::Postgres,
                 host: "localhost".into(),
                 port: 5432,
                 database: "test".into(),
@@ -3920,6 +3939,7 @@ mod window_tests {
                 log: cx.new(|_| QueryLog::open(dir.path())),
             };
             let target = Target {
+                engine: crate::db::Engine::Postgres,
                 host: "localhost".into(),
                 port: 5432,
                 database: "test".into(),
@@ -4003,6 +4023,7 @@ mod window_tests {
                 log: cx.new(|_| QueryLog::open(dir.path())),
             };
             let target = Target {
+                engine: crate::db::Engine::Postgres,
                 host: "localhost".into(),
                 port: 5432,
                 database: "test".into(),
@@ -4140,6 +4161,7 @@ mod window_tests {
                 extras: Default::default(),
             };
             let target = Target {
+                engine: crate::db::Engine::Postgres,
                 host: config.host.clone(),
                 port: config.port,
                 database: config.database.clone(),
@@ -4227,6 +4249,7 @@ mod window_tests {
                 log: cx.new(|_| QueryLog::open(dir.path())),
             };
             let target = Target {
+                engine: crate::db::Engine::Postgres,
                 host: "localhost".into(),
                 port: 5432,
                 database: "test".into(),
@@ -4326,6 +4349,7 @@ mod panel_sizing_tests {
         // The same database under another environment isn't this window.
         let staging = profiles.add(draft("Billing staging", Environment::Staging, "billing"));
         let here = Target {
+            engine: crate::db::Engine::Postgres,
             user: "me".into(),
             host: "localhost".into(),
             port: 5432,
@@ -4393,6 +4417,7 @@ mod panel_sizing_tests {
         assert_eq!(target.server(), "app@db.test:5433");
         assert_eq!(target.name.as_deref(), Some("Billing"));
         let other_database = Target {
+            engine: crate::db::Engine::Postgres,
             database: "analytics".into(),
             ..target.clone()
         };

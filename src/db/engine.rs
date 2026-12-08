@@ -52,6 +52,11 @@ impl Engine {
         Self::Redis,
     ];
 
+    /// Engines a connection can be made to in this version.
+    pub fn connects(self) -> bool {
+        matches!(self, Self::Postgres | Self::Sqlite)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
@@ -114,6 +119,8 @@ impl Engine {
                 sessions: false,
                 triggers: true,
                 functions: false,
+                // Until SQLite edits are written (S-074).
+                edit_rows: false,
                 server: false,
                 tls: false,
                 ssh: false,
@@ -148,7 +155,7 @@ mod tests {
         let postgres = Engine::Postgres.capabilities();
         assert!(postgres.schemas && postgres.sql && postgres.alter_structure);
         let sqlite = Engine::Sqlite.capabilities();
-        assert!(sqlite.sql && sqlite.edit_rows);
+        assert!(sqlite.sql);
         assert!(!sqlite.server && !sqlite.databases && !sqlite.sessions && !sqlite.ssh);
         let mysql = Engine::MySql.capabilities();
         assert!(mysql.databases && !mysql.schemas);

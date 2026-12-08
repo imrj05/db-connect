@@ -132,7 +132,7 @@ impl StructureView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving.is_some() {
+        if self.saving.is_some() || !self.connection.capabilities().alter_structure {
             return;
         }
         let original = match name {
@@ -464,13 +464,15 @@ impl StructureView {
                             .flex_shrink_0()
                             .items_center()
                             .gap_2()
-                            .child(
-                                Button::new("add-column", "+ Column")
-                                    .disabled(self.saving.is_some())
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.edit_column(None, window, cx)
-                                    })),
-                            )
+                            .when(self.connection.capabilities().alter_structure, |row| {
+                                row.child(
+                                    Button::new("add-column", "+ Column")
+                                        .disabled(self.saving.is_some())
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.edit_column(None, window, cx)
+                                        })),
+                                )
+                            })
                             .child(div().w(px(192.0)).child(self.search.clone())),
                     ),
             )

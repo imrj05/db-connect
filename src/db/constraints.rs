@@ -33,6 +33,9 @@ pub struct Trigger {
 impl Connection {
     /// Lists `table`'s check constraints by name.
     pub async fn table_checks(&self, schema: &str, table: &str) -> Result<Vec<Check>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(Vec::new());
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select con.conname as name,
@@ -67,6 +70,9 @@ impl Connection {
     /// Lists `table`'s triggers by name, leaving out the internal ones that
     /// keep constraints in force.
     pub async fn table_triggers(&self, schema: &str, table: &str) -> Result<Vec<Trigger>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(Vec::new());
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select t.tgname as name,

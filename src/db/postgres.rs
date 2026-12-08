@@ -11,6 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 
+use sqlx::sqlite::SqlitePool;
+
 use super::engine::{Capabilities, Engine};
 
 use super::ssh::{self, SshConfig, SshError, Tunnel};
@@ -49,6 +51,8 @@ pub struct ConnectionConfig {
 /// How the connection gets there, beyond host and port.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConnectExtras {
+    /// Which engine to speak; a SQLite file's path is `database`.
+    pub engine: Engine,
     /// Reach the database through this SSH server; `host` and `port` are
     /// then as the SSH server sees them.
     pub ssh: Option<SshConfig>,
@@ -65,6 +69,13 @@ pub struct ConnectExtras {
 
 impl ConnectionConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.extras.engine == Engine::Sqlite {
+            // A file: no host, user, TLS or tunnel.
+            if self.database.trim().is_empty() {
+                return Err(ConfigError::MissingFile);
+            }
+            return Ok(());
+        }
         if self.host.trim().is_empty() {
             return Err(ConfigError::MissingHost);
         }
@@ -227,6 +238,7 @@ impl From<ConfigError> for DbError {
 /// Why the configured settings are incomplete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
+    MissingFile,
     MissingHost,
     InvalidPort,
     MissingDatabase,
@@ -241,6 +253,7 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
+            Self::MissingFile => "Choose a database file.",
             Self::MissingHost => "Enter a host.",
             Self::InvalidPort => "Enter a port between 1 and 65535.",
             Self::MissingDatabase => "Enter a database name.",
@@ -263,6 +276,7 @@ impl std::error::Error for ConfigError {}
 #[derive(Clone)]
 pub(super) enum Backend {
     Postgres(PgPool),
+    Sqlite(SqlitePool),
 }
 
 /// An open database connection.
@@ -289,6 +303,25 @@ impl Connection {
     pub async fn connect(config: ConnectionConfig, timeout: Duration) -> Result<Self, DbError> {
         config.validate()?;
         let bootstrap: Arc<str> = config.extras.bootstrap.trim().into();
+        match config.extras.engine {
+            Engine::Postgres => {}
+            Engine::Sqlite => {
+                let path = crate::profiles::expand_home(config.database.trim());
+                let pool = super::sqlite::connect(std::path::Path::new(&path), &bootstrap, timeout).await?;
+                return Ok(Self {
+                    backend: Backend::Sqlite(pool),
+                    tunnel: None,
+                    bootstrap,
+                    timeout: None,
+                });
+            }
+            other => {
+                return Err(DbError::Failed(format!(
+                    "{} connections aren't supported yet.",
+                    other.label()
+                )))
+            }
+        }
         let Some(ssh) = &config.extras.ssh else {
             return Self::connect_with(config.connect_options(), None, bootstrap, timeout).await;
         };
@@ -308,7 +341,7 @@ impl Connection {
         if database.trim().is_empty() {
             return Err(ConfigError::MissingDatabase.into());
         }
-        let options = (*self.pool().connect_options()).clone().database(database);
+        let options = (*self.pool()?.connect_options()).clone().database(database);
         // Through the same tunnel, which the new pool keeps open too.
         Self::connect_with(options, self.tunnel.clone(), self.bootstrap.clone(), timeout).await
     }
@@ -376,8 +409,11 @@ impl Connection {
     /// There is no client-side SQL inspection here: whether a statement may
     /// change data is enforced by the database role the connection uses.
     pub async fn execute(&self, statement: &str) -> Result<u64, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::execute(pool, statement).await;
+        }
         let result = sqlx::query(statement)
-            .execute(self.pool())
+            .execute(self.pool()?)
             .await
             .map_err(DbError::from_sqlx)?;
 
@@ -388,8 +424,11 @@ impl Connection {
     /// pool tests each idle connection before handing it out, so dead ones
     /// are replaced and the next read works without closing anything.
     pub async fn reconnect(&self) -> Result<(), DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::execute(pool, "select 1").await.map(|_| ());
+        }
         sqlx::query("select 1")
-            .execute(self.pool())
+            .execute(self.pool()?)
             .await
             .map_err(DbError::from_sqlx)?;
         Ok(())
@@ -405,16 +444,29 @@ impl Connection {
         self.timeout
     }
 
-    /// The PostgreSQL pool, for the code that speaks PostgreSQL.
-    pub(super) fn pool(&self) -> &PgPool {
+    /// The PostgreSQL pool, for the code that speaks PostgreSQL; another
+    /// engine is told this isn't something it does yet.
+    pub(super) fn pool(&self) -> Result<&PgPool, DbError> {
         match &self.backend {
-            Backend::Postgres(pool) => pool,
+            Backend::Postgres(pool) => Ok(pool),
+            Backend::Sqlite(_) => Err(DbError::Failed(format!(
+                "{} doesn't support this yet.",
+                self.engine().label()
+            ))),
+        }
+    }
+
+    pub(super) fn sqlite(&self) -> Option<&SqlitePool> {
+        match &self.backend {
+            Backend::Sqlite(pool) => Some(pool),
+            _ => None,
         }
     }
 
     pub fn engine(&self) -> Engine {
         match &self.backend {
             Backend::Postgres(_) => Engine::Postgres,
+            Backend::Sqlite(_) => Engine::Sqlite,
         }
     }
 
@@ -426,12 +478,14 @@ impl Connection {
     pub async fn close(&self) {
         match &self.backend {
             Backend::Postgres(pool) => pool.close().await,
+            Backend::Sqlite(pool) => pool.close().await,
         }
     }
 
     pub fn is_closed(&self) -> bool {
         match &self.backend {
             Backend::Postgres(pool) => pool.is_closed(),
+            Backend::Sqlite(pool) => pool.is_closed(),
         }
     }
 }

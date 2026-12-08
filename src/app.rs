@@ -302,6 +302,7 @@ mod tests {
     #[test]
     fn reusing_a_workspace_never_changes_tls_or_environment() {
         let open = Target {
+            engine: crate::db::Engine::Postgres,
             user: "reader".into(),
             host: "localhost".into(),
             port: 5432,

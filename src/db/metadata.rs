@@ -51,6 +51,9 @@ impl Connection {
     /// The databases on this server the user may connect to, by name:
     /// templates and databases that refuse connections are left out.
     pub async fn databases(&self) -> Result<Vec<String>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(Vec::new());
+        }
         query_scalar::<_, String>(
             "select datname
              from pg_database
@@ -59,7 +62,7 @@ impl Connection {
                and has_database_privilege(datname, 'CONNECT')
              order by datname",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)
     }
@@ -68,6 +71,9 @@ impl Connection {
     /// `pg_` prefix) and `information_schema` are hidden: they are not part of
     /// the user's data.
     pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(vec![super::sqlite::MAIN.to_string()]);
+        }
         query_scalar::<_, String>(
             "select nspname
              from pg_namespace
@@ -75,7 +81,7 @@ impl Connection {
                and nspname not like 'pg\\_%'
              order by nspname",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)
     }
@@ -86,6 +92,9 @@ impl Connection {
     /// Read from `pg_class`, not `information_schema.tables`, which leaves
     /// materialized views out.
     pub async fn tables(&self, schema: &str) -> Result<Vec<Table>, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::tables(pool).await;
+        }
         let rows = sqlx::query(
             "select c.relname as name, c.relkind::text as kind
              from pg_catalog.pg_class c
@@ -98,7 +107,7 @@ impl Connection {
              order by c.relname",
         )
         .bind(schema)
-        .fetch_all(self.pool())
+        .fetch_all(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)?;
 
@@ -123,6 +132,9 @@ impl Connection {
     /// arguments. Aggregates, window functions, and the members of an
     /// extension (`pgcrypto`'s dozens) are left out.
     pub async fn functions(&self, schema: &str) -> Result<Vec<Function>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(Vec::new());
+        }
         let rows = sqlx::query(
             "select p.proname as name,
                     pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
@@ -138,7 +150,7 @@ impl Connection {
              order by p.proname, 2",
         )
         .bind(schema)
-        .fetch_all(self.pool())
+        .fetch_all(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)?;
 
@@ -206,6 +218,9 @@ impl Connection {
     /// `table`'s one-column foreign keys, by column position. A column in
     /// several such keys gets the first by constraint name.
     pub async fn foreign_keys(&self, schema: &str, table: &str) -> Result<Vec<ForeignKey>, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::foreign_keys(pool, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select distinct on (a.attnum)
@@ -249,6 +264,9 @@ impl Connection {
         schema: &str,
         table: &str,
     ) -> Result<Vec<StructureColumn>, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::table_structure(pool, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select a.attname as name,
@@ -321,6 +339,9 @@ impl Connection {
         schema: &str,
         table: &str,
     ) -> Result<Vec<TableIndex>, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::table_indexes(pool, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select i.relname as name,
@@ -372,7 +393,10 @@ impl Connection {
 
     /// Lists `table`'s columns in declaration order.
     pub async fn columns(&self, schema: &str, table: &str) -> Result<Vec<Column>, DbError> {
-        Self::read_columns(self.pool(), schema, table).await
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::columns(pool, table).await;
+        }
+        Self::read_columns(self.pool()?, schema, table).await
     }
 
     pub(super) async fn read_columns<'e>(
@@ -475,8 +499,11 @@ impl Connection {
     /// (`current_schemas(false)`: the search path's schemas that exist,
     /// without the implicit `pg_catalog`).
     pub async fn search_path(&self) -> Result<Vec<String>, DbError> {
+        if self.sqlite().is_some() {
+            return Ok(vec![super::sqlite::MAIN.to_string()]);
+        }
         sqlx::query_scalar("select unnest(current_schemas(false))::text")
-            .fetch_all(self.pool())
+            .fetch_all(self.pool()?)
             .await
             .map_err(DbError::from_sqlx)
     }
@@ -485,6 +512,9 @@ impl Connection {
     /// schema, table, and column position. System schemas are left out, as in
     /// [`Self::schemas`].
     pub async fn catalog(&self) -> Result<Vec<TableColumns>, DbError> {
+        if let Some(pool) = self.sqlite() {
+            return super::sqlite::catalog(pool).await;
+        }
         let rows = sqlx::query(
             "select n.nspname as schema,
                     c.relname as table_name,
@@ -511,7 +541,7 @@ impl Connection {
              limit $1",
         )
         .bind(CATALOG_COLUMN_LIMIT)
-        .fetch_all(self.pool())
+        .fetch_all(self.pool()?)
         .await
         .map_err(DbError::from_sqlx)?;
 

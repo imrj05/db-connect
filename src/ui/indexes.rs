@@ -428,6 +428,7 @@ impl Render for IndexView {
                     let _ = view.update(cx, |view, cx| view.select(name, cx));
                 });
                 let busy = self.saving.is_some();
+                let alter = self.connection.capabilities().alter_structure;
                 let empty = if indexes.is_empty() {
                     "This table has no indexes"
                 } else {
@@ -461,20 +462,22 @@ impl Render for IndexView {
                                     .flex_shrink_0()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        Button::new("drop-index", "Drop Index…")
-                                            .disabled(busy || self.selected.is_none())
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| view.review_drop(cx)),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("add-index", "+ Index")
-                                            .disabled(busy)
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.add_index(window, cx)
-                                            })),
-                                    )
+                                    .when(alter, |row| {
+                                        row.child(
+                                            Button::new("drop-index", "Drop Index…")
+                                                .disabled(busy || self.selected.is_none())
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.review_drop(cx)
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("add-index", "+ Index")
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|view, _, window, cx| {
+                                                    view.add_index(window, cx)
+                                                })),
+                                        )
+                                    })
                                     .child(div().w(px(192.0)).child(self.search.clone())),
                             ),
                     )

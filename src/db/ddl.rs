@@ -46,6 +46,10 @@ struct DdlSequence {
 impl Connection {
     /// Builds the SQL that recreates `table`.
     pub async fn table_ddl(&self, schema: &str, table: &str) -> Result<TableDdl, DbError> {
+        if let Some(pool) = self.sqlite() {
+            let _ = schema;
+            return super::sqlite::table_ddl(pool, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             let relation = sqlx::query(
                 "select c.relkind::text as kind,

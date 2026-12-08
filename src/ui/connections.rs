@@ -15,7 +15,7 @@ use gpui::{
 use super::components::{Button, Cancelled, FocusNext, FocusPrevious, Submitted, TextField};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
-use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, TlsMode};
+use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, Engine, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
 use crate::db::ssh::SshError;
 use crate::profiles::{
@@ -116,6 +116,7 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub database: String,
+    pub engine: Engine,
     pub tls_mode: TlsMode,
     pub environment: Environment,
     /// The saved profile's name, when connected through one.
@@ -131,6 +132,7 @@ impl Target {
             host: config.host.clone(),
             port: config.port,
             database: config.database.clone(),
+            engine: config.extras.engine,
             tls_mode: config.tls_mode,
             environment,
             name,
@@ -143,6 +145,17 @@ impl Target {
         format!("{}@{}:{}", self.user, self.host, self.port)
     }
 
+    /// The database as a person reads it: a file goes by its file name.
+    pub fn database_label(&self) -> String {
+        if self.engine.capabilities().server {
+            return self.database.clone();
+        }
+        std::path::Path::new(&self.database)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.database.clone())
+    }
+
     /// Where saved connection `profile` points.
     pub fn of_profile(profile: &Profile) -> Self {
         Self {
@@ -150,6 +163,7 @@ impl Target {
             host: profile.host.clone(),
             port: profile.port,
             database: profile.database.clone(),
+            engine: profile.options.engine,
             tls_mode: profile.tls_mode,
             environment: profile.environment,
             name: Some(profile.name.clone()),
@@ -269,6 +283,8 @@ pub struct ConnectionForm {
     database: Entity<TextField>,
     user: Entity<TextField>,
     password: Entity<TextField>,
+    /// The engine the sheet is filling in for.
+    engine: Engine,
     environment: Environment,
     color: Option<Swatch>,
     tls_mode: TlsMode,
@@ -398,6 +414,7 @@ impl ConnectionForm {
             user,
             password,
             environment: Environment::Local,
+            engine: Engine::Postgres,
             color: None,
             tls_mode: TlsMode::default(),
             tls_picker: None,
@@ -517,6 +534,8 @@ impl ConnectionForm {
         self.url_length = 0;
         self.url.update(cx, |field, cx| field.set_text("", cx));
         let options = profile.map(|profile| profile.options.clone()).unwrap_or_default();
+        self.engine = options.engine;
+        show_placeholders(self.engine, &self.name, &self.database, cx);
         for (field, value) in [
             (&self.ca_file, options.ca_file),
             (&self.cert_file, options.cert_file),
@@ -621,6 +640,7 @@ impl ConnectionForm {
             Ok(config) => Some(config),
             Err(error) => {
                 let (field, row) = match error {
+                    ConfigError::MissingFile => (&self.database, 0),
                     ConfigError::MissingHost => (&self.host, 2),
                     ConfigError::InvalidPort => (&self.port, 2),
                     ConfigError::MissingDatabase => (&self.database, 0),
@@ -641,16 +661,33 @@ impl ConnectionForm {
 
     /// Reads the fields into settings, validating before any network work.
     fn config(&self, cx: &App) -> Result<ConnectionConfig, ConfigError> {
-        let mut config = config_from_fields(
-            self.host.read(cx).text(),
-            self.port.read(cx).text(),
-            self.database.read(cx).text(),
-            self.user.read(cx).text(),
-            self.password.read(cx).text(),
-            self.tls_mode,
-        )?;
+        let server = self.engine.capabilities().server;
+        let mut config = if server {
+            config_from_fields(
+                self.host.read(cx).text(),
+                self.port.read(cx).text(),
+                self.database.read(cx).text(),
+                self.user.read(cx).text(),
+                self.password.read(cx).text(),
+                self.tls_mode,
+            )?
+        } else {
+            // A file: only its path matters.
+            ConnectionConfig {
+                host: String::new(),
+                port: 0,
+                database: self.database.read(cx).text().trim().to_string(),
+                user: String::new(),
+                password: String::new(),
+                tls_mode: TlsMode::Disable,
+                extras: Default::default(),
+            }
+        };
         self.profile_options(cx).apply(&mut config.extras);
         config.validate()?;
+        if !self.engine.capabilities().ssh {
+            return Ok(config);
+        }
         if let Some(ssh) = self.ssh_settings(cx)? {
             let secret = self.ssh_password.read(cx).text().to_string();
             config.extras.ssh = Some(ssh.config(secret, self.ssh_trust.clone()));
@@ -706,6 +743,7 @@ impl ConnectionForm {
         };
         let tls = self.tls_mode != TlsMode::Disable;
         ProfileOptions {
+            engine: self.engine,
             bootstrap: self.bootstrap.read(cx).text().trim().to_string(),
             ca_file: text(&self.ca_file).filter(|_| tls),
             cert_file: text(&self.cert_file).filter(|_| tls),
@@ -753,7 +791,7 @@ impl ConnectionForm {
             database: config.database.clone(),
             user: config.user.clone(),
             tls_mode: config.tls_mode,
-            save_password: self.save_password,
+            save_password: self.save_password && self.engine.capabilities().server,
             options: ProfileOptions {
                 color: self.color,
                 group: Some(self.group.read(cx).text().trim().to_string())
@@ -795,6 +833,9 @@ impl ConnectionForm {
                 match stored {
                     Ok(()) if keep => {
                         Notice::Info(format!("Saved, with the password in {STORE_NAME}."))
+                    }
+                    Ok(()) if !self.engine.capabilities().server => {
+                        Notice::Info("Saved.".to_string())
                     }
                     Ok(()) => Notice::Info("Saved. The password isn't kept.".to_string()),
                     Err(error) => Notice::Error(format!(
@@ -1054,6 +1095,8 @@ impl ConnectionForm {
             password: String::new(),
             extras: Default::default(),
         };
+        // What to check depends on the engine: a file has no host.
+        config.extras.engine = profile.options.engine;
         if let Err(error) = config.validate() {
             self.report(Notice::Error(error.to_string()), cx);
             return;
@@ -1241,8 +1284,8 @@ fn matches_search(profile: &Profile, query: &str) -> bool {
         profile.environment.label(),
         profile.environment.word(),
         profile.group().unwrap_or_default(),
-        "PostgreSQL",
-        "PG",
+        profile.options.engine.label(),
+        profile.options.engine.badge(),
     ]
     .into_iter()
     .any(|part| part.to_lowercase().contains(query))
@@ -1455,10 +1498,12 @@ impl ConnectionForm {
                                         } else {
                                             theme.sidebar_text_muted
                                         })
-                                        .child(format!(
-                                            "{} : {}",
-                                            profile.host, profile.database
-                                        )),
+                                        .child(if profile.host.is_empty() {
+                                            // A file: where it is.
+                                            profile.database.clone()
+                                        } else {
+                                            format!("{} : {}", profile.host, profile.database)
+                                        }),
                                 ),
                         )
                         .children(word.map(|word| {
@@ -1487,7 +1532,7 @@ impl ConnectionForm {
                                 } else {
                                     theme.sidebar_text_muted
                                 })
-                                .child("PG"),
+                                .child(profile.options.engine.badge()),
                         ),
                 );
             }
@@ -1547,6 +1592,103 @@ impl ConnectionForm {
     }
 
     /// Local / Development / Staging / Production, each with its colour.
+    /// Switches the sheet to `engine`. A port still at the old engine's
+    /// default moves to the new one's.
+    fn select_engine(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        let port = self.port.read(cx).text().trim().to_string();
+        let old_default = self.engine.default_port().map(|port| port.to_string());
+        if old_default.as_deref() == Some(port.as_str()) || port.is_empty() {
+            if let Some(default) = engine.default_port() {
+                self.port
+                    .update(cx, |field, cx| field.set_text(default.to_string(), cx));
+            }
+        }
+        if engine.capabilities().server != self.engine.capabilities().server {
+            // A server's database name isn't a path, and a path isn't a
+            // database name: start the field over.
+            self.database.update(cx, |field, cx| field.set_text(String::new(), cx));
+        }
+        self.engine = engine;
+        show_placeholders(self.engine, &self.name, &self.database, cx);
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Asks for a SQLite file and puts its path in the Database field.
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn(async move |form, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = form.update(cx, |form, cx| {
+                let text = path.display().to_string();
+                form.database.update(cx, |field, cx| field.set_text(text, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn engine_picker(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().text_color(theme.text_muted).child("Engine"))
+            .child(
+                div()
+                    .flex()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(theme.surface_muted)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(Engine::ALL.into_iter().filter(|engine| engine.connects()).map(
+                        |engine| {
+                            let chosen = engine == self.engine;
+                            div()
+                                .id(ElementId::Name(format!("engine-{}", engine.badge()).into()))
+                                .flex_1()
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.0))
+                                .border_2()
+                                .border_color(rgba(0x00000000))
+                                .tab_index(0)
+                                .focus(move |style| style.border_color(theme.focus_ring))
+                                .text_size(px(12.0))
+                                .when(chosen, |segment| {
+                                    segment
+                                        .bg(theme.surface)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                })
+                                .when(!chosen, |segment| {
+                                    segment
+                                        .text_color(theme.text_muted)
+                                        .hover(move |style| style.text_color(theme.text))
+                                })
+                                .on_click(cx.listener(move |form, _, _, cx| {
+                                    form.select_engine(engine, cx)
+                                }))
+                                .child(engine.label())
+                        },
+                    )),
+            )
+    }
+
     fn environment_picker(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -1989,6 +2131,7 @@ impl ConnectionForm {
         }
         .unwrap_or_else(|| "New connection".to_string());
 
+        let server = self.engine.capabilities().server;
         let row = |index: usize| {
             div()
                 .track_focus(&self.row_focus[index])
@@ -2010,14 +2153,31 @@ impl ConnectionForm {
                 row(0)
                     .flex_col()
                     .gap_1()
-                    .child(field("From URL", &self.url))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(field("Name", &self.name))
-                            .child(field("Database", &self.database)),
-                    ),
+                    .child(self.engine_picker(theme, cx))
+                    .when(server, |row| row.child(field("From URL", &self.url)))
+                    .when(server, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(field("Name", &self.name))
+                                .child(field("Database", &self.database)),
+                        )
+                    })
+                    .when(!server, |row| {
+                        row.child(field("Name", &self.name)).child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap_2()
+                                .child(div().flex_1().child(field("Database file", &self.database)))
+                                .child(
+                                    Button::new("choose-file", "Choose…").on_click(cx.listener(
+                                        |form, _, _, cx| form.choose_file(cx),
+                                    )),
+                                ),
+                        )
+                    }),
             )
             .child(
                 row(1)
@@ -2025,19 +2185,19 @@ impl ConnectionForm {
                     .child(self.environment_picker(theme, cx))
                     .child(div().pt_1().child(field("Group", &self.group))),
             )
-            .child(
+            .when(server, |fields| fields.child(
                 row(2)
                     .gap_3()
                     .child(field("Host", &self.host))
                     .child(div().w(px(96.0)).child(field("Port", &self.port))),
-            )
-            .child(
+            ))
+            .when(server, |fields| fields.child(
                 row(3)
                     .gap_3()
                     .child(field("User", &self.user))
                     .child(field("Password", &self.password)),
-            )
-            .child(
+            ))
+            .when(server, |fields| fields.child(
                 row(4)
                     .flex_col()
                     .gap_1()
@@ -2053,15 +2213,15 @@ impl ConnectionForm {
                                     .child(field("Client key", &self.key_file)),
                             )
                     }),
-            )
-            .child(row(5).child(self.save_password_checkbox(theme, cx)))
-            .child(row(6).child(self.ssh_checkbox(theme, cx)))
+            ))
+            .when(server, |fields| fields.child(row(5).child(self.save_password_checkbox(theme, cx))))
+            .when(server, |fields| fields.child(row(6).child(self.ssh_checkbox(theme, cx))))
             .child(
                 row(7)
                     .flex_col()
                     .gap_1()
-                    .when(!self.ssh_on, |row| row.h(px(0.0)).overflow_hidden())
-                    .when(self.ssh_on, |row| {
+                    .when(!self.ssh_on || !server, |row| row.h(px(0.0)).overflow_hidden())
+                    .when(self.ssh_on && server, |row| {
                         row.debug_selector(|| "ssh-section".to_string())
                             .child(
                                 div()
@@ -2329,6 +2489,22 @@ fn delete_request(profile: &Profile) -> Request {
         verb: "Delete connection".to_string(),
         ..Default::default()
     }
+}
+
+/// Hints that fit `engine`: a file is named after itself.
+fn show_placeholders(
+    engine: Engine,
+    name: &Entity<TextField>,
+    database: &Entity<TextField>,
+    cx: &mut App,
+) {
+    let file = !engine.capabilities().server;
+    name.update(cx, |field, cx| {
+        field.set_placeholder(if file { "file name" } else { "database on host" }, cx)
+    });
+    database.update(cx, |field, cx| {
+        field.set_placeholder(if file { "~/path/to/file.db" } else { "database" }, cx)
+    });
 }
 
 #[cfg(test)]

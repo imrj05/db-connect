@@ -312,6 +312,8 @@ checkbox above.
 - [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
 - [x] Engines behind one `Connection`, with capabilities per engine (S-070, 2026-12-08).
+- [x] Pick an engine on the connection sheet; open and browse a SQLite file
+  (S-071, S-072, 2026-12-08).
 - [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
 - [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
@@ -418,6 +420,26 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-08** — SQLite browsing (S-071, S-072). The connection sheet
+  starts with an **Engine** picker (PostgreSQL, SQLite). A SQLite profile has
+  a **Database file** with **Choose…** in place of host, port, user, password,
+  TLS and SSH; a port at one engine's default moves to the other's, and the
+  database field starts over between a server and a file. Profiles store
+  `engine` only when it isn't PostgreSQL, so older files read unchanged.
+  `db::sqlite` connects to an existing file (never creates one), with
+  foreign keys on and a 5-second busy timeout, and reads tables and views
+  from `main`, columns, foreign keys, indexes, the `CREATE` statements and
+  exact counts; pages are keyed by the primary key or `rowid`, filters bind
+  `?` values, and blobs show as `x'…'`. Welcome rows carry the engine's
+  badge (SL), and a file goes by its name in the bar, breadcrumb and footer.
+  Until S-073 and S-074, a SQLite window hides row edits, column and index
+  changes, ⌘K's databases, the Process List and the row estimate. Fixed in
+  passing: a saved profile was validated before its options were applied.
+  Tests: 6 SQLite tests on temporary files (run without a server), profile
+  compatibility and file names; the PostgreSQL live suite is unchanged (38
+  pass; the wrong-password test needs a password-checking server). Checked
+  in the dev app on a scratch `shop.db`: new SQLite connection, Test, Save,
+  Welcome row, open, page, Structure, DDL.
 - **2026-12-08** — Engine backends (S-070), the first of milestone M8 (more
   engines: MySQL/MariaDB, SQLite, MongoDB and Redis; stories S-070 to
   S-083). `db::Engine` names the six engines with their label, badge and

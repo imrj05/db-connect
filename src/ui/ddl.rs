@@ -111,7 +111,8 @@ impl DdlView {
                         cx.write_to_clipboard(ClipboardItem::new_string(script.clone()));
                     }
                 }))
-                .child(
+                // Only PostgreSQL keeps a planner estimate.
+                .when(self.connection.engine() == crate::db::Engine::Postgres, |bar| bar.child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
@@ -119,7 +120,7 @@ impl DdlView {
                             Some(rows) => format!("Estimated rows {rows}"),
                             None => "Estimated rows — (not analyzed)".to_string(),
                         }),
-                ),
+                )),
         )
     }
 }

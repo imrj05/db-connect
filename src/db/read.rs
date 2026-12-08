@@ -75,7 +75,7 @@ impl Connection {
         cancellation: Option<&mut ReadCancellation>,
         read: impl AsyncFnOnce(&mut Transaction<'_, Postgres>) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let pool = self.pool();
+        let pool = self.pool()?;
         let mut cancelled = pin!(async {
             let manual = async {
                 match cancellation {

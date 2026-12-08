@@ -8,7 +8,7 @@ description = "A native GPUI shell for DB Connect"
 futures-util = "0.3"
 gpui = "0.2.2"
 heroicons = { version = "0.4.0", default-features = false }
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-native-roots"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "tls-rustls-ring-native-roots"] }
 unicode-segmentation = "1.13"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "io-util"] }
 serde = { version = "1.0.229", features = ["derive"] }

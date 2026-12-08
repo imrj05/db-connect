@@ -498,7 +498,9 @@ Depends: S-070
 Acceptance:
 - [unit] A profile saved before engines existed loads as PostgreSQL.
 - [snap] The picker, and the SQLite sheet with its file field.
-Status: todo
+Note: the picker lists only the engines that connect so far (PostgreSQL and
+SQLite); each later engine joins it with its own connect story.
+Status: done
 
 ### S-072 Open a SQLite file and browse it
 As the user, I open a `.sqlite` or `.db` file and see its tables and views,
@@ -506,7 +508,7 @@ open one in the grid, sort, filter and page it.
 Depends: S-071
 Acceptance:
 - [live] A scratch file's tables list, page and count, with NULLs and blobs shown.
-Status: todo
+Status: done
 
 ### S-073 Run SQL on SQLite
 As the user, I run statements on a SQLite file in the editor, with results,
