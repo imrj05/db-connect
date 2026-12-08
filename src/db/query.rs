@@ -126,11 +126,25 @@ impl Connection {
 
         for (index, statement) in statements.iter().enumerate() {
             let step_started = Instant::now();
-            let read = self
-                .read_transaction(access, cancellation.as_mut(), async |tx| {
+            let read = if let Some(pool) = self.sqlite() {
+                let timeout = self
+                    .timeout_override()
+                    .unwrap_or_else(super::read::statement_timeout);
+                super::sqlite_query::run(
+                    pool,
+                    statement,
+                    limit,
+                    access,
+                    Some(timeout),
+                    cancellation.as_mut(),
+                )
+                .await
+            } else {
+                self.read_transaction(access, cancellation.as_mut(), async |tx| {
                     read(tx, statement, limit).await
                 })
-                .await;
+                .await
+            };
             let (result, rows_affected) = match read {
                 Ok(read) => read,
                 Err(error) => {

@@ -53,6 +53,13 @@ impl ReadHandle {
     }
 }
 
+impl ReadCancellation {
+    /// Waits until the read is cancelled, or its handle dropped.
+    pub(super) async fn wait(&mut self) {
+        let _ = (&mut self.0).await;
+    }
+}
+
 impl Connection {
     /// A transaction whose statements stop after the statement timeout.
     pub(super) async fn read_transaction<T>(

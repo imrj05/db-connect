@@ -314,6 +314,10 @@ checkbox above.
 - [x] Engines behind one `Connection`, with capabilities per engine (S-070, 2026-12-08).
 - [x] Pick an engine on the connection sheet; open and browse a SQLite file
   (S-071, S-072, 2026-12-08).
+- [x] SQL and row edits on a SQLite file, under the same write guard (S-073,
+  S-074, 2026-12-08).
+- [ ] Column and index changes on SQLite (its `ALTER TABLE` is narrow: most
+  changes rebuild the table).
 - [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
 - [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
@@ -420,6 +424,27 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-08** — SQL and row edits on SQLite (S-073, S-074). The editor
+  runs each statement alone in a transaction, as on PostgreSQL; a read-only
+  run also sets `PRAGMA query_only`, so SQLite itself refuses a write, and
+  that refusal is the editor's usual question on staging (Run on shop.db) or
+  refusal on locked production. SQLite has no statement timeout: a progress
+  handler checks a flag every 2,000 steps, which the timeout and Cancel set,
+  so a runaway query really stops and rolls back. Results read numbers,
+  text, reals (`99.0`) and blobs (`x'…'`) as SQLite prints them. Grid edits
+  write `update … where "id" = ?1`-style statements with numbered
+  parameters and no casts, previewed with their values; a table without a
+  primary key is read with `rowid` first and edited by it. Every statement
+  must change the rows it names or the transaction rolls back, as before,
+  and foreign keys are enforced. Setting a column to its default is refused
+  for SQLite. Messages name a file by its file name, not its path. Tests: 8
+  more live SQLite tests (write guard, results, timeout, cancel, edits by
+  key and rowid, a vanished row, bound values), the SQLite statements, and a
+  GPUI test that edits a cell and reviews SQLite's statement; the PostgreSQL
+  live suite is unchanged. Checked in the dev app on a staging `shop.db`:
+  an insert asked first and committed, and a select read every type. A grid
+  cell edit couldn't be typed through background control, so the GPUI test
+  covers it.
 - **2026-12-08** — SQLite browsing (S-071, S-072). The connection sheet
   starts with an **Engine** picker (PostgreSQL, SQLite). A SQLite profile has
   a **Database file** with **Choose…** in place of host, port, user, password,

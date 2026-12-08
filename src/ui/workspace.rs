@@ -736,7 +736,8 @@ impl Workspace {
                     self.connection.clone(),
                     self.target.environment,
                     self.writes_unlocked,
-                    self.target.database.clone(),
+                    // For messages: a file goes by its name.
+                    self.target.database_label(),
                     cx,
                 )
             });
@@ -890,7 +891,7 @@ impl Workspace {
                 self.catalog.clone(),
                 self.target.environment,
                 self.writes_unlocked,
-                self.target.database.clone(),
+                self.target.database_label(),
                 cx,
             );
             if let Some(sql) = sql {

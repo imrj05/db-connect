@@ -516,7 +516,7 @@ messages, history and the same write guard by environment.
 Depends: S-072
 Acceptance:
 - [live] A write on a staging file waits for confirmation; on a local one it commits.
-Status: todo
+Status: done
 
 ### S-074 Edit rows and see the structure of a SQLite table
 As the user, I edit, add and delete rows, and see the columns, indexes and
@@ -525,7 +525,9 @@ Depends: S-072
 Acceptance:
 - [live] An edit commits; a table without a primary key is edited by `rowid`.
 - [unit] Names are quoted with `"` and values bound, never pasted.
-Status: todo
+Note: setting a column back to its default is refused (SQLite's `UPDATE`
+has no `default`), and column and index changes stay PostgreSQL-only.
+Status: done
 
 ### S-075 Connect to MySQL or MariaDB
 As the user, I connect to MySQL or MariaDB with a password, TLS, an SSH

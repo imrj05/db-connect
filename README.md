@@ -1,6 +1,6 @@
 # DB Connect GPUI
 
-A native PostgreSQL and SQLite client built with GPUI. Browse schemas and tables, filter rows, and run SQL with completion, history, and saved queries. Table browsing is read-only; SQL that writes is guarded by the connection's environment. Connection profiles support TLS and store saved passwords in the operating system's credential store.
+A native PostgreSQL and SQLite client built with GPUI. Browse schemas and tables, filter rows, and run SQL with completion, history, and saved queries. Edits and SQL that writes are guarded by the connection's environment. Connection profiles support TLS and store saved passwords in the operating system's credential store.
 
 [ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions
 behind it. [design.md](design.md) is the interface contract: layout, tokens, components,
@@ -337,8 +337,11 @@ are kept in `settings.json`.
 Choose **SQLite** at the top of the connection sheet and pick the file with
 **Choose…**, or type its path (`~/` works). The file must exist: DB Connect
 never creates one. Its tables and views are listed under `main`, and they
-page, sort, filter and count as PostgreSQL tables do. Row edits, structure
-changes and SQL in the editor for SQLite are still to come.
+page, sort, filter and count as PostgreSQL tables do. Rows are edited in
+the grid as on PostgreSQL; a table without a primary key is edited by its
+`rowid`, shown as the first column. SQL runs in the editor under the same
+write guard: a read-only run uses `PRAGMA query_only`, so SQLite refuses
+writes itself. Column and index changes are PostgreSQL-only for now.
 
 ## PostgreSQL connections and queries
 

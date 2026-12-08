@@ -13,7 +13,38 @@
 //! value, a row that changed or vanished since it was read) rolls back every
 //! one, and the changes stay pending.
 
-use super::{quote_ident, Access, Connection, DbError};
+//!
+//! SQLite has no casts of that kind and no `default` in an `UPDATE`: there a
+//! value is a numbered parameter (`?1`) that SQLite converts by the column's
+//! affinity, and setting a column back to its default is refused.
+
+use super::{quote_ident, Access, Connection, DbError, Engine};
+
+/// How a statement writes its parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialect {
+    /// `$1::text::integer`.
+    Postgres,
+    /// `?1`.
+    Sqlite,
+}
+
+impl Dialect {
+    fn of(engine: Engine) -> Self {
+        match engine {
+            Engine::Sqlite => Self::Sqlite,
+            _ => Self::Postgres,
+        }
+    }
+
+    /// The `index`th parameter (1-based), for a column of `sql_type`.
+    fn parameter(self, index: usize, sql_type: &str) -> String {
+        match self {
+            Self::Postgres => format!("${index}::text::{sql_type}"),
+            Self::Sqlite => format!("?{index}"),
+        }
+    }
+}
 
 /// One column's value, with the type to cast it to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,16 +95,22 @@ impl TableChanges {
     /// The statements a commit runs, in order: the updates, the delete, then
     /// the inserts.
     pub fn statements(&self, schema: &str, table: &str) -> Vec<WriteStatement> {
+        self.statements_for(Engine::Postgres, schema, table)
+    }
+
+    /// [`Self::statements`] as `engine` writes them.
+    pub fn statements_for(&self, engine: Engine, schema: &str, table: &str) -> Vec<WriteStatement> {
+        let dialect = Dialect::of(engine);
         let updates = self
             .updates
             .iter()
-            .map(|update| update_statement(schema, table, update));
+            .map(|update| update_in(dialect, schema, table, update));
         let inserts = self
             .inserts
             .iter()
-            .map(|insert| insert_statement(schema, table, insert));
-        let deletes =
-            (!self.deletes.is_empty()).then(|| delete_statement(schema, table, &self.deletes));
+            .map(|insert| insert_in(dialect, schema, table, insert));
+        let deletes = (!self.deletes.is_empty())
+            .then(|| delete_in(dialect, schema, table, &self.deletes));
         updates.chain(deletes).chain(inserts).collect()
     }
 }
@@ -91,6 +128,10 @@ pub struct WriteStatement {
 
 /// The parameterised statement that writes `update` to `schema.table`.
 pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteStatement {
+    update_in(Dialect::Postgres, schema, table, update)
+}
+
+fn update_in(dialect: Dialect, schema: &str, table: &str, update: &RowUpdate) -> WriteStatement {
     let mut values = Vec::new();
     let set = update
         .set
@@ -99,7 +140,7 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteS
             format!(
                 "{} = {}",
                 quote_ident(&cell.column),
-                value(&mut values, cell)
+                value(dialect, &mut values, cell)
             )
         })
         .chain(
@@ -112,7 +153,7 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteS
         .join(", ");
     let mut placeholder = |cell: &CellValue| {
         values.push(cell.value.clone());
-        format!("${}::text::{}", values.len(), cell.sql_type)
+        dialect.parameter(values.len(), &cell.sql_type)
     };
     let key = update
         .key
@@ -136,6 +177,15 @@ pub fn update_statement(schema: &str, table: &str, update: &RowUpdate) -> WriteS
 /// `schema.table`: `where "id" in (…)`, or a row comparison for a key of
 /// several columns.
 pub fn delete_statement(schema: &str, table: &str, keys: &[Vec<CellValue>]) -> WriteStatement {
+    delete_in(Dialect::Postgres, schema, table, keys)
+}
+
+fn delete_in(
+    dialect: Dialect,
+    schema: &str,
+    table: &str,
+    keys: &[Vec<CellValue>],
+) -> WriteStatement {
     let mut values = Vec::new();
     let columns: Vec<String> = keys
         .first()
@@ -148,7 +198,7 @@ pub fn delete_statement(schema: &str, table: &str, keys: &[Vec<CellValue>]) -> W
                 .iter()
                 .map(|cell| {
                     values.push(cell.value.clone());
-                    format!("${}::text::{}", values.len(), cell.sql_type)
+                    dialect.parameter(values.len(), &cell.sql_type)
                 })
                 .collect();
             if row.len() == 1 {
@@ -179,6 +229,10 @@ pub fn delete_statement(schema: &str, table: &str, keys: &[Vec<CellValue>]) -> W
 /// The parameterised statement that adds `insert` to `schema.table`; with no
 /// column filled in, a row of defaults.
 pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteStatement {
+    insert_in(Dialect::Postgres, schema, table, insert)
+}
+
+fn insert_in(dialect: Dialect, schema: &str, table: &str, insert: &RowInsert) -> WriteStatement {
     let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
     if insert.values.is_empty() {
         return WriteStatement {
@@ -197,7 +251,7 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
     let placeholders: Vec<String> = insert
         .values
         .iter()
-        .map(|cell| value(&mut values, cell))
+        .map(|cell| value(dialect, &mut values, cell))
         .collect();
     WriteStatement {
         sql: format!(
@@ -213,11 +267,11 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
 
 /// A value to write: a parameter cast to the column's type, or the keyword
 /// `null`, which needs no cast.
-fn value(values: &mut Vec<Option<String>>, cell: &CellValue) -> String {
+fn value(dialect: Dialect, values: &mut Vec<Option<String>>, cell: &CellValue) -> String {
     match &cell.value {
         Some(text) => {
             values.push(Some(text.clone()));
-            format!("${}::text::{}", values.len(), cell.sql_type)
+            dialect.parameter(values.len(), &cell.sql_type)
         }
         None => "null".into(),
     }
@@ -232,7 +286,25 @@ pub fn preview(statement: &WriteStatement) -> String {
     // text like `$2::text` inside a value stays as typed.
     let mut preview = String::with_capacity(statement.sql.len());
     let mut rest = statement.sql.as_str();
-    while let Some(at) = rest.find('$') {
+    while let Some(at) = rest.find(['$', '?']) {
+        if rest.as_bytes()[at] == b'?' {
+            // SQLite's `?n`.
+            preview.push_str(&rest[..at]);
+            let digits = rest[at + 1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len() - at - 1);
+            match rest[at + 1..at + 1 + digits].parse::<usize>() {
+                Ok(number) if (1..=statement.values.len()).contains(&number) => {
+                    preview.push_str(&literal(statement.values[number - 1].as_deref()));
+                    rest = &rest[at + 1 + digits..];
+                }
+                _ => {
+                    preview.push('?');
+                    rest = &rest[at + 1..];
+                }
+            }
+            continue;
+        }
         preview.push_str(&rest[..at]);
         let digits = rest[at + 1..]
             .find(|c: char| !c.is_ascii_digit())
@@ -304,7 +376,34 @@ impl Connection {
         table: &str,
         changes: &TableChanges,
     ) -> Result<u64, DbError> {
-        let statements = changes.statements(schema, table);
+        let statements = changes.statements_for(self.engine(), schema, table);
+        if let Some(pool) = self.sqlite() {
+            if changes.updates.iter().any(|update| !update.defaults.is_empty()) {
+                return Err(DbError::Refused(
+                    "SQLite can't set a column back to its default in an edit; type the value \
+                     instead. Nothing was saved."
+                        .to_string(),
+                ));
+            }
+            let mut tx = pool.begin().await.map_err(DbError::from_sqlx)?;
+            for statement in &statements {
+                let mut query = sqlx::query(&statement.sql);
+                for value in &statement.values {
+                    query = query.bind(value.clone());
+                }
+                let changed = query
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(DbError::from_sqlx)?
+                    .rows_affected();
+                if changed != statement.rows {
+                    // Dropping the transaction rolls it back.
+                    return Err(DbError::Refused(refusal(statement, changed)));
+                }
+            }
+            tx.commit().await.map_err(DbError::from_sqlx)?;
+            return Ok(statements.len() as u64);
+        }
         self.read_transaction(Access::ReadWrite, None, async |tx| {
             for statement in &statements {
                 let mut query = sqlx::query(&statement.sql);
@@ -336,6 +435,35 @@ mod tests {
             sql_type: sql_type.into(),
             value: value.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn sqlite_binds_numbered_parameters_without_casts() {
+        let changes = TableChanges {
+            updates: vec![RowUpdate {
+                key: vec![cell("rowid", "", Some("7"))],
+                set: vec![cell("name", "text", Some("It's"))],
+                defaults: Vec::new(),
+            }],
+            deletes: vec![vec![cell("rowid", "", Some("8"))]],
+            inserts: vec![RowInsert {
+                values: vec![cell("name", "text", Some("New")), cell("note", "blob", None)],
+            }],
+        };
+        let statements = changes.statements_for(Engine::Sqlite, "main", "people");
+        assert_eq!(
+            statements[0].sql,
+            "update \"main\".\"people\" set \"name\" = ?1 where \"rowid\" = ?2"
+        );
+        assert_eq!(statements[1].sql, "delete from \"main\".\"people\" where \"rowid\" in (?1)");
+        assert_eq!(
+            statements[2].sql,
+            "insert into \"main\".\"people\" (\"name\", \"note\") values (?1, null)"
+        );
+        assert_eq!(
+            preview(&statements[0]),
+            "update \"main\".\"people\" set \"name\" = 'It''s' where \"rowid\" = '7';"
+        );
     }
 
     fn update() -> RowUpdate {

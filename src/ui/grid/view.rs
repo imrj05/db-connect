@@ -352,7 +352,7 @@ impl TableView {
             other => format!("{database} is a {} database.", other.label().to_lowercase()),
         };
         let statements: Vec<String> = changes
-            .statements(&table.schema, &table.name)
+            .statements_for(self.connection.engine(), &table.schema, &table.name)
             .iter()
             .map(db::preview)
             .collect();
@@ -1430,6 +1430,88 @@ mod tests {
 
     fn notice(view: &Entity<TableView>, cx: &mut gpui::VisualTestContext) -> String {
         cx.update(|_, cx| view.read(cx).summary(cx).to_string())
+    }
+
+    #[gpui::test]
+    fn a_sqlite_edit_is_reviewed_with_sqlites_own_statement(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        std::fs::File::create(&path).unwrap();
+        let mut config = db::ConnectionConfig {
+            host: String::new(),
+            port: 0,
+            database: path.display().to_string(),
+            user: String::new(),
+            password: String::new(),
+            tls_mode: db::TlsMode::Disable,
+            extras: Default::default(),
+        };
+        config.extras.engine = db::Engine::Sqlite;
+        // The review reads nothing: a runtime of the test's own is enough.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let connection = runtime
+            .block_on(Connection::connect(config, std::time::Duration::from_secs(5)))
+            .unwrap();
+        assert!(connection.capabilities().edit_rows);
+
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::ui::components::bind_text_field_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            TableView::new(
+                TableRef::new("main", "notes"),
+                connection,
+                Environment::Staging,
+                false,
+                "notes.db".into(),
+                cx,
+            )
+        });
+        let column = |name: &str, primary_key| db::Column {
+            name: name.into(),
+            type_name: String::new(),
+            sql_type: String::new(),
+            primary_key,
+        };
+        // As SQLite's page reads a table without a key: `rowid` first.
+        let rows = RowSet {
+            columns: vec![column("rowid", true), column("body", false)],
+            rows: (1..=2)
+                .map(|id| vec![Some(id.to_string()), Some(format!("note {id}"))])
+                .collect(),
+            truncated: false,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.state = State::Ready;
+                view.page = Some(VisiblePage {
+                    request: PageRequest::default(),
+                    pageable: true,
+                    has_more: false,
+                });
+                let table = view.table.clone();
+                view.results.update(cx, |grid, cx| {
+                    grid.set_table_rows(rows, None, cx);
+                    grid.set_editable(Some(table), cx);
+                });
+            });
+            window.focus(view.read(cx).results.read(cx).focus_handle());
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_input("It's mine");
+        cx.simulate_keystrokes("enter");
+        let request = cx.update(|_, cx| view.read(cx).commit_request(cx).unwrap());
+        assert_eq!(request.title, "Save 1 row of main.notes to notes.db?");
+        assert_eq!(
+            request.statements,
+            ["update \"main\".\"notes\" set \"body\" = 'It''s mine' where \"rowid\" = '1';"]
+        );
     }
 
     #[gpui::test]

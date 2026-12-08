@@ -23,6 +23,9 @@ use super::rows::{
 };
 use super::{DbError, TableDdl};
 
+/// The key of a table without a primary key.
+const ROWID: &str = "rowid";
+
 /// The one schema of a SQLite file.
 pub const MAIN: &str = "main";
 
@@ -287,10 +290,23 @@ pub async fn table_page(
     let columns = columns(pool, table).await?;
     let key = page_key(pool, table).await?;
     let pageable = !key.is_empty();
-    let shown = super::rows::shown_columns(&columns, request.hidden);
+    let mut shown = super::rows::shown_columns(&columns, request.hidden);
     let (filter, values) = where_clause(request.conditions, &columns).map_err(DbError::Failed)?;
     let order = order_by(request.sort, &key, &columns)?;
-    let select: Vec<String> = shown.iter().map(|column| text_of(&column.name)).collect();
+    let mut select: Vec<String> = shown.iter().map(|column| text_of(&column.name)).collect();
+    if key == [ROWID] {
+        // No primary key: `rowid` is the key a row is edited by, read first.
+        select.insert(0, format!("cast({ROWID} as text)"));
+        shown.insert(
+            0,
+            Column {
+                name: ROWID.to_string(),
+                type_name: "integer".to_string(),
+                sql_type: "integer".to_string(),
+                primary_key: true,
+            },
+        );
+    }
     let statement = format!(
         "select {} from {}{filter}{order} limit ? offset ?",
         if select.is_empty() { "null".to_string() } else { select.join(", ") },
