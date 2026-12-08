@@ -14,11 +14,13 @@ mod read;
 mod rows;
 mod runtime;
 mod server;
+pub mod mysql;
+mod mysql_query;
 pub mod sqlite;
 mod sqlite_query;
 pub mod ssh;
 pub mod url;
-pub use server::create_database_statement;
+pub use server::{create_database_statement, create_database_statement_for};
 mod write;
 
 pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};

@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 
+use sqlx::mysql::MySqlPool;
 use sqlx::sqlite::SqlitePool;
 
 use super::engine::{Capabilities, Engine};
@@ -212,7 +213,7 @@ impl fmt::Display for DbError {
                 write!(f, "The connection timed out after {timeout:?}.")
             }
             Self::Authentication(detail) => {
-                write!(f, "PostgreSQL rejected these credentials: {detail}")
+                write!(f, "The server rejected these credentials: {detail}")
             }
             Self::Unreachable(detail) => write!(f, "Could not reach the server: {detail}"),
             Self::Cancelled => f.write_str("Query cancelled."),
@@ -277,6 +278,8 @@ impl std::error::Error for ConfigError {}
 pub(super) enum Backend {
     Postgres(PgPool),
     Sqlite(SqlitePool),
+    /// MySQL or MariaDB: one driver, two names.
+    MySql(MySqlPool, Engine),
 }
 
 /// An open database connection.
@@ -315,6 +318,26 @@ impl Connection {
                     timeout: None,
                 });
             }
+            engine @ (Engine::MySql | Engine::MariaDb) => {
+                let mut options = super::mysql::options(&config);
+                let tunnel = match &config.extras.ssh {
+                    None => None,
+                    Some(ssh) => {
+                        let tunnel = ssh::open(ssh, &config.host, config.port, timeout)
+                            .await
+                            .map_err(DbError::Ssh)?;
+                        options = options.host("127.0.0.1").port(tunnel.local_port());
+                        Some(Arc::new(tunnel))
+                    }
+                };
+                let pool = super::mysql::connect(options, &bootstrap, timeout).await?;
+                return Ok(Self {
+                    backend: Backend::MySql(pool, engine),
+                    tunnel,
+                    bootstrap,
+                    timeout: None,
+                });
+            }
             other => {
                 return Err(DbError::Failed(format!(
                     "{} connections aren't supported yet.",
@@ -340,6 +363,16 @@ impl Connection {
     pub async fn connect_to(&self, database: &str, timeout: Duration) -> Result<Self, DbError> {
         if database.trim().is_empty() {
             return Err(ConfigError::MissingDatabase.into());
+        }
+        if let Backend::MySql(pool, engine) = &self.backend {
+            let options = (*pool.connect_options()).clone().database(database);
+            let pool = super::mysql::connect(options, &self.bootstrap, timeout).await?;
+            return Ok(Self {
+                backend: Backend::MySql(pool, *engine),
+                tunnel: self.tunnel.clone(),
+                bootstrap: self.bootstrap.clone(),
+                timeout: None,
+            });
         }
         let options = (*self.pool()?.connect_options()).clone().database(database);
         // Through the same tunnel, which the new pool keeps open too.
@@ -412,6 +445,9 @@ impl Connection {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::execute(pool, statement).await;
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::execute(pool, statement).await;
+        }
         let result = sqlx::query(statement)
             .execute(self.pool()?)
             .await
@@ -426,6 +462,9 @@ impl Connection {
     pub async fn reconnect(&self) -> Result<(), DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::execute(pool, "select 1").await.map(|_| ());
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::execute(pool, "select 1").await.map(|_| ());
         }
         sqlx::query("select 1")
             .execute(self.pool()?)
@@ -449,7 +488,7 @@ impl Connection {
     pub(super) fn pool(&self) -> Result<&PgPool, DbError> {
         match &self.backend {
             Backend::Postgres(pool) => Ok(pool),
-            Backend::Sqlite(_) => Err(DbError::Failed(format!(
+            Backend::Sqlite(_) | Backend::MySql(..) => Err(DbError::Failed(format!(
                 "{} doesn't support this yet.",
                 self.engine().label()
             ))),
@@ -463,10 +502,18 @@ impl Connection {
         }
     }
 
+    pub(super) fn mysql(&self) -> Option<&MySqlPool> {
+        match &self.backend {
+            Backend::MySql(pool, _) => Some(pool),
+            _ => None,
+        }
+    }
+
     pub fn engine(&self) -> Engine {
         match &self.backend {
             Backend::Postgres(_) => Engine::Postgres,
             Backend::Sqlite(_) => Engine::Sqlite,
+            Backend::MySql(_, engine) => *engine,
         }
     }
 
@@ -479,6 +526,7 @@ impl Connection {
         match &self.backend {
             Backend::Postgres(pool) => pool.close().await,
             Backend::Sqlite(pool) => pool.close().await,
+            Backend::MySql(pool, _) => pool.close().await,
         }
     }
 
@@ -486,6 +534,7 @@ impl Connection {
         match &self.backend {
             Backend::Postgres(pool) => pool.is_closed(),
             Backend::Sqlite(pool) => pool.is_closed(),
+            Backend::MySql(pool, _) => pool.is_closed(),
         }
     }
 }

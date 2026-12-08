@@ -536,7 +536,10 @@ Depends: S-071
 Acceptance:
 - [live] Connect to the scratch MySQL server; a wrong port says so.
 - [unit] `mysql://` URLs fill the sheet.
-Status: todo
+Note: tested against MySQL; MariaDB uses the same driver and SQL, and its
+one known difference (no `statistics.expression`) is avoided, but no
+MariaDB server has been run yet.
+Status: done
 
 ### S-076 Browse MySQL databases and tables
 As the user, I see the server's databases and their tables and views, open
@@ -545,7 +548,7 @@ Depends: S-075
 Acceptance:
 - [live] Tables list with their columns and keys; a page reads with NULLs, dates and decimals as text.
 - [unit] Names are quoted with backticks.
-Status: todo
+Status: done
 
 ### S-077 Run SQL on MySQL
 As the user, I run statements on MySQL with the statement timeout, cancel
@@ -553,7 +556,7 @@ and the write guard.
 Depends: S-076
 Acceptance:
 - [live] A long `SELECT SLEEP(5)` stops at a 1-second timeout and can be cancelled.
-Status: todo
+Status: done
 
 ### S-078 Edit MySQL rows and see a table's structure
 As the user, I edit, add and delete rows, and see the columns, indexes and
@@ -561,7 +564,7 @@ As the user, I edit, add and delete rows, and see the columns, indexes and
 Depends: S-076
 Acceptance:
 - [live] An edit commits; the DDL tab shows `SHOW CREATE TABLE`; a query is killed from the process list.
-Status: todo
+Status: done
 
 ### S-079 Design the MongoDB and Redis browsers
 As the user of a document or key-value store, I get screens that fit it: a

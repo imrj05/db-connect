@@ -345,3 +345,51 @@ async fn values_are_bound_never_pasted() {
     assert_eq!(rows.last().unwrap()[1].as_deref(), Some(sneaky));
     assert!(connection.tables("main").await.unwrap().iter().any(|t| t.name == "orders"));
 }
+
+/// Collects what an export writes.
+#[derive(Default)]
+struct Collected {
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+impl db_connect_gpui::db::RowSink for Collected {
+    fn columns(&mut self, columns: &[db_connect_gpui::db::Column]) -> Result<(), String> {
+        self.columns = columns.iter().map(|column| column.name.clone()).collect();
+        Ok(())
+    }
+
+    fn row(&mut self, values: &[Option<String>]) -> Result<(), String> {
+        self.rows.push(values.to_vec());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn exports_every_row_without_the_rowid() {
+    let (_dir, connection) = shop().await;
+    connection.execute("create table lines (body text)").await.unwrap();
+    connection
+        .execute("with recursive n(i) as (select 1 union all select i + 1 from n where i < 12000) insert into lines select 'line ' || i from n")
+        .await
+        .unwrap();
+    let (_handle, cancellation) = cancellable_read();
+    let mut sink = Collected::default();
+    let count = connection
+        .export_rows("main", "lines", &[], None, cancellation, &mut sink)
+        .await
+        .unwrap();
+    assert_eq!(count, 12_000);
+    assert_eq!(sink.columns, ["body"]);
+    assert_eq!(sink.rows[11_999], vec![Some("line 12000".to_string())]);
+
+    let (handle, cancellation) = cancellable_read();
+    handle.cancel();
+    let mut sink = Collected::default();
+    let error = connection
+        .export_rows("main", "lines", &[], None, cancellation, &mut sink)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, db_connect_gpui::db::DbError::Cancelled));
+}

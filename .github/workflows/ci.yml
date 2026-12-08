@@ -98,3 +98,40 @@ jobs:
 
           run_postgres_tests scram-sha-256
           run_postgres_tests trust
+
+      - name: Install MySQL
+        run: brew install mysql
+
+      - name: Run live MySQL tests
+        shell: bash
+        env:
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: '53306'
+          MYSQL_DB: db_connect_test
+          MYSQL_USER: db_connect
+          MYSQL_PASSWORD: db_connect
+        run: |
+          mysql_bin="$(brew --prefix mysql)/bin"
+          fixture=$(mktemp -d "$RUNNER_TEMP/db-connect-mysql.XXXXXX")
+          cleanup() {
+            "$mysql_bin/mysqladmin" --no-defaults -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u root shutdown || true
+            rm -rf "$fixture"
+          }
+          trap cleanup EXIT
+
+          # A server of its own: its own data folder and port, no service.
+          "$mysql_bin/mysqld" --no-defaults --initialize-insecure \
+            --datadir="$fixture/data" --user="$(whoami)"
+          "$mysql_bin/mysqld" --no-defaults --datadir="$fixture/data" \
+            --port="$MYSQL_PORT" --bind-address="$MYSQL_HOST" \
+            --socket="$fixture/mysql.sock" --mysqlx=OFF \
+            --log-error="$fixture/error.log" --pid-file="$fixture/mysqld.pid" &
+          for _ in $(seq 1 60); do
+            "$mysql_bin/mysqladmin" --no-defaults -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u root ping \
+              && break
+            sleep 1
+          done
+          "$mysql_bin/mysql" --no-defaults -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u root \
+            < tests/mysql_seed.sql \
+            || { tail -n 50 "$fixture/error.log"; exit 1; }
+          cargo test --locked --test mysql -- --ignored

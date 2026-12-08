@@ -58,6 +58,11 @@ impl ReadCancellation {
     pub(super) async fn wait(&mut self) {
         let _ = (&mut self.0).await;
     }
+
+    /// Whether the read was cancelled, without waiting.
+    pub(super) fn is_cancelled(&mut self) -> bool {
+        !matches!(self.0.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+    }
 }
 
 impl Connection {

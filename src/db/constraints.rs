@@ -36,6 +36,9 @@ impl Connection {
         if self.sqlite().is_some() {
             return Ok(Vec::new());
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::checks(pool, schema, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select con.conname as name,
@@ -72,6 +75,9 @@ impl Connection {
     pub async fn table_triggers(&self, schema: &str, table: &str) -> Result<Vec<Trigger>, DbError> {
         if self.sqlite().is_some() {
             return Ok(Vec::new());
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::triggers(pool, schema, table).await;
         }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(

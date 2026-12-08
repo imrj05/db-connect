@@ -27,12 +27,15 @@ enum Dialect {
     Postgres,
     /// `?1`.
     Sqlite,
+    /// `?`, in order, and names in backticks.
+    MySql,
 }
 
 impl Dialect {
     fn of(engine: Engine) -> Self {
         match engine {
             Engine::Sqlite => Self::Sqlite,
+            Engine::MySql | Engine::MariaDb => Self::MySql,
             _ => Self::Postgres,
         }
     }
@@ -42,6 +45,14 @@ impl Dialect {
         match self {
             Self::Postgres => format!("${index}::text::{sql_type}"),
             Self::Sqlite => format!("?{index}"),
+            Self::MySql => "?".to_string(),
+        }
+    }
+
+    fn quote(self, name: &str) -> String {
+        match self {
+            Self::MySql => super::mysql::quote(name),
+            _ => quote_ident(name),
         }
     }
 }
@@ -139,7 +150,7 @@ fn update_in(dialect: Dialect, schema: &str, table: &str, update: &RowUpdate) ->
         .map(|cell| {
             format!(
                 "{} = {}",
-                quote_ident(&cell.column),
+                dialect.quote(&cell.column),
                 value(dialect, &mut values, cell)
             )
         })
@@ -147,7 +158,7 @@ fn update_in(dialect: Dialect, schema: &str, table: &str, update: &RowUpdate) ->
             update
                 .defaults
                 .iter()
-                .map(|column| format!("{} = default", quote_ident(column))),
+                .map(|column| format!("{} = default", dialect.quote(column))),
         )
         .collect::<Vec<_>>()
         .join(", ");
@@ -158,14 +169,14 @@ fn update_in(dialect: Dialect, schema: &str, table: &str, update: &RowUpdate) ->
     let key = update
         .key
         .iter()
-        .map(|cell| format!("{} = {}", quote_ident(&cell.column), placeholder(cell)))
+        .map(|cell| format!("{} = {}", dialect.quote(&cell.column), placeholder(cell)))
         .collect::<Vec<_>>()
         .join(" and ");
     WriteStatement {
         sql: format!(
             "update {}.{} set {set} where {key}",
-            quote_ident(schema),
-            quote_ident(table)
+            dialect.quote(schema),
+            dialect.quote(table)
         ),
         values,
         key: Some(key_text(&update.key)),
@@ -189,7 +200,7 @@ fn delete_in(
     let mut values = Vec::new();
     let columns: Vec<String> = keys
         .first()
-        .map(|key| key.iter().map(|cell| quote_ident(&cell.column)).collect())
+        .map(|key| key.iter().map(|cell| dialect.quote(&cell.column)).collect())
         .unwrap_or_default();
     let rows: Vec<String> = keys
         .iter()
@@ -216,8 +227,8 @@ fn delete_in(
     WriteStatement {
         sql: format!(
             "delete from {}.{} where {target} in ({})",
-            quote_ident(schema),
-            quote_ident(table),
+            dialect.quote(schema),
+            dialect.quote(table),
             rows.join(", ")
         ),
         values,
@@ -233,7 +244,7 @@ pub fn insert_statement(schema: &str, table: &str, insert: &RowInsert) -> WriteS
 }
 
 fn insert_in(dialect: Dialect, schema: &str, table: &str, insert: &RowInsert) -> WriteStatement {
-    let relation = format!("{}.{}", quote_ident(schema), quote_ident(table));
+    let relation = format!("{}.{}", dialect.quote(schema), dialect.quote(table));
     if insert.values.is_empty() {
         return WriteStatement {
             sql: format!("insert into {relation} default values"),
@@ -245,7 +256,7 @@ fn insert_in(dialect: Dialect, schema: &str, table: &str, insert: &RowInsert) ->
     let columns: Vec<String> = insert
         .values
         .iter()
-        .map(|cell| quote_ident(&cell.column))
+        .map(|cell| dialect.quote(&cell.column))
         .collect();
     let mut values = Vec::new();
     let placeholders: Vec<String> = insert
@@ -286,13 +297,23 @@ pub fn preview(statement: &WriteStatement) -> String {
     // text like `$2::text` inside a value stays as typed.
     let mut preview = String::with_capacity(statement.sql.len());
     let mut rest = statement.sql.as_str();
+    let mut next = 0;
     while let Some(at) = rest.find(['$', '?']) {
         if rest.as_bytes()[at] == b'?' {
-            // SQLite's `?n`.
+            // SQLite's `?n`, or MySQL's `?`, which takes the next value.
             preview.push_str(&rest[..at]);
             let digits = rest[at + 1..]
                 .find(|c: char| !c.is_ascii_digit())
                 .unwrap_or(rest.len() - at - 1);
+            if digits == 0 {
+                match statement.values.get(next) {
+                    Some(value) => preview.push_str(&literal(value.as_deref())),
+                    None => preview.push('?'),
+                }
+                next += 1;
+                rest = &rest[at + 1..];
+                continue;
+            }
             match rest[at + 1..at + 1 + digits].parse::<usize>() {
                 Ok(number) if (1..=statement.values.len()).contains(&number) => {
                     preview.push_str(&literal(statement.values[number - 1].as_deref()));
@@ -377,6 +398,27 @@ impl Connection {
         changes: &TableChanges,
     ) -> Result<u64, DbError> {
         let statements = changes.statements_for(self.engine(), schema, table);
+        if let Some(pool) = self.mysql() {
+            let mut tx = pool.begin().await.map_err(DbError::from_sqlx)?;
+            for statement in &statements {
+                let mut query = sqlx::query(&statement.sql);
+                for value in &statement.values {
+                    query = query.bind(value.clone());
+                }
+                // The driver asks for rows found, not only changed, so an
+                // update to the same value still counts its row.
+                let changed = query
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(DbError::from_sqlx)?
+                    .rows_affected();
+                if changed != statement.rows {
+                    return Err(DbError::Refused(refusal(statement, changed)));
+                }
+            }
+            tx.commit().await.map_err(DbError::from_sqlx)?;
+            return Ok(statements.len() as u64);
+        }
         if let Some(pool) = self.sqlite() {
             if changes.updates.iter().any(|update| !update.defaults.is_empty()) {
                 return Err(DbError::Refused(
@@ -463,6 +505,33 @@ mod tests {
         assert_eq!(
             preview(&statements[0]),
             "update \"main\".\"people\" set \"name\" = 'It''s' where \"rowid\" = '7';"
+        );
+    }
+
+    #[test]
+    fn mysql_quotes_with_backticks_and_binds_in_order() {
+        let changes = TableChanges {
+            updates: vec![RowUpdate {
+                key: vec![cell("id", "int", Some("2"))],
+                set: vec![cell("name", "varchar(100)", Some("It's")), cell("email", "", None)],
+                defaults: vec!["credit".into()],
+            }],
+            deletes: vec![vec![cell("id", "int", Some("3"))], vec![cell("id", "int", Some("4"))]],
+            inserts: Vec::new(),
+        };
+        let statements = changes.statements_for(Engine::MySql, "shop", "customers");
+        assert_eq!(
+            statements[0].sql,
+            "update `shop`.`customers` set `name` = ?, `email` = null, `credit` = default where `id` = ?"
+        );
+        assert_eq!(
+            preview(&statements[0]),
+            "update `shop`.`customers` set `name` = 'It''s', `email` = null, `credit` = default where `id` = '2';"
+        );
+        assert_eq!(statements[1].sql, "delete from `shop`.`customers` where `id` in (?, ?)");
+        assert_eq!(
+            preview(&statements[1]),
+            "delete from `shop`.`customers` where `id` in ('3', '4');"
         );
     }
 

@@ -176,6 +176,9 @@ impl Connection {
             let _ = (schema, estimate_above);
             return super::sqlite::row_count(pool, table).await;
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::row_count(pool, schema, table, estimate_above).await;
+        }
         let target = format!("{}.{}", quote_ident(schema), quote_ident(table));
         let estimate: Option<f32> = sqlx::query_scalar(
             "select c.reltuples from pg_catalog.pg_class c
@@ -244,6 +247,10 @@ impl Connection {
             let _ = (schema, &cancellation);
             return super::sqlite::table_page(pool, table, request).await;
         }
+        if let Some(pool) = self.mysql() {
+            let _ = &cancellation;
+            return super::mysql::table_page(pool, schema, table, request).await;
+        }
         let PageRequest {
             conditions,
             sort,
@@ -300,6 +307,11 @@ impl Connection {
         mut cancellation: ReadCancellation,
         sink: &mut dyn RowSink,
     ) -> Result<u64, DbError> {
+        if self.sqlite().is_some() || self.mysql().is_some() {
+            return self
+                .export_in_pages(schema, table, conditions, sort, cancellation, sink)
+                .await;
+        }
         self.read_transaction_with(
             Access::ReadOnly,
             None,
@@ -335,6 +347,66 @@ impl Connection {
         .await
     }
 
+    /// SQLite and MySQL: page after page through the table's own reads,
+    /// as the grid shows them, until the last; one read for a view or a
+    /// table without a key, which can't be paged.
+    async fn export_in_pages(
+        &self,
+        schema: &str,
+        table: &str,
+        conditions: &[Condition],
+        sort: Option<&Sort>,
+        mut cancellation: ReadCancellation,
+        sink: &mut dyn RowSink,
+    ) -> Result<u64, DbError> {
+        const PAGE: usize = 5_000;
+        let mut offset = 0;
+        let mut count = 0;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(DbError::Cancelled);
+            }
+            let (_handle, page_cancellation) = super::cancellable_read();
+            let page = self
+                .table_page_showing(
+                    schema,
+                    table,
+                    PageRequest {
+                        conditions,
+                        sort,
+                        offset,
+                        limit: PAGE,
+                        hidden: &[],
+                    },
+                    page_cancellation,
+                )
+                .await?;
+            if offset == 0 {
+                sink.columns(&page.columns).map_err(DbError::Failed)?;
+            }
+            if !page.pageable {
+                let rows = self
+                    .read_rows(schema, table, conditions, usize::MAX / 2, None)
+                    .await?;
+                for row in &rows.rows {
+                    sink.row(row).map_err(DbError::Failed)?;
+                }
+                return Ok(rows.rows.len() as u64);
+            }
+            // A table without a primary key pages by SQLite's rowid, read
+            // first and not one of the table's columns.
+            let skip = page.rows.columns.len().saturating_sub(page.columns.len());
+            for row in &page.rows.rows {
+                sink.row(&row[skip..]).map_err(DbError::Failed)?;
+                count += 1;
+            }
+            if !page.rows.truncated {
+                return Ok(count);
+            }
+            offset += PAGE;
+        }
+    }
+
     async fn read_rows(
         &self,
         schema: &str,
@@ -346,6 +418,10 @@ impl Connection {
         if let Some(pool) = self.sqlite() {
             let _ = (schema, &cancellation);
             return super::sqlite::rows(pool, table, conditions, limit).await;
+        }
+        if let Some(pool) = self.mysql() {
+            let _ = &cancellation;
+            return super::mysql::rows(pool, schema, table, conditions, limit).await;
         }
         let (columns, fetched) = self
             .read_transaction(Access::ReadOnly, cancellation.as_mut(), async |tx| {

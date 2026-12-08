@@ -264,7 +264,7 @@ pub struct ConnectionForm {
     ssh_user: Entity<TextField>,
     ssh_key: Entity<TextField>,
     ssh_password: Entity<TextField>,
-    /// A `postgresql://` URL that fills the fields; its length before the
+    /// A `postgresql://` or `mysql://` URL that fills the fields; its length before the
     /// last change, to tell a paste from typing.
     url: Entity<TextField>,
     url_length: usize,
@@ -713,6 +713,10 @@ impl ConnectionForm {
                 return;
             }
         };
+        if let Some(engine) = parts.engine.filter(|engine| *engine != self.engine) {
+            // The scheme picks the engine; a port the URL gives wins below.
+            self.select_engine(engine, cx);
+        }
         let fields = [
             (&self.host, parts.host),
             (&self.port, parts.port.map(|port| port.to_string())),
@@ -1225,7 +1229,7 @@ impl ConnectionForm {
 pub(crate) fn describe(error: DbError, had_password: bool) -> String {
     match error {
         DbError::Authentication(detail) if !had_password => {
-            format!("PostgreSQL rejected these credentials: {detail} (no password was supplied)")
+            format!("The server rejected these credentials: {detail} (no password was supplied)")
         }
         other => other.to_string(),
     }

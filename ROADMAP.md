@@ -316,6 +316,11 @@ checkbox above.
   (S-071, S-072, 2026-12-08).
 - [x] SQL and row edits on a SQLite file, under the same write guard (S-073,
   S-074, 2026-12-08).
+- [x] MySQL and MariaDB: connect (password, TLS, SSH, `mysql://`), browse,
+  run SQL under the write guard, edit rows, structure, DDL and the Process
+  List (S-075 to S-078, 2026-12-08).
+- [ ] Run the MySQL suite against a MariaDB server too.
+- [ ] Column and index changes on MySQL.
 - [ ] Column and index changes on SQLite (its `ALTER TABLE` is narrow: most
   changes rebuild the table).
 - [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
@@ -424,6 +429,35 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 
 ## Progress log
 
+- **2026-12-08** — MySQL and MariaDB (S-075 to S-078). The Engine picker
+  adds MySQL and MariaDB (port 3306), and `mysql://` and `mariadb://` URLs
+  fill the sheet, `ssl-mode`, `ssl-ca`, `ssl-cert` and `ssl-key` included.
+  `db::mysql` connects with a password, TLS or an SSH tunnel; a plain
+  connection is tried first, so a wrong port or password says so instead of
+  "pool timed out", and an empty password is sent as none. The current
+  database is the one schema in the explorer, and ⌘K opens another on the
+  server (system databases left out). Pages read every value as text
+  (`12.50`, dates, `x'…'` for binary, bits as numbers), filters bind `?`,
+  names are quoted with backticks, NULLs sort last, and a large table's
+  count is InnoDB's estimate. Structure, indexes, checks, triggers,
+  functions and procedures come from `information_schema`; the DDL tab
+  shows `SHOW CREATE TABLE` (or `VIEW`) and the triggers. The editor runs
+  each statement alone in a read-only session and transaction, so MySQL
+  refuses writes and DDL with SQLSTATE 25006, as PostgreSQL does; `SET
+  GLOBAL` and `SET PERSIST`, which MySQL allows there, count as writes.
+  Each statement is prepared first, so only one runs. The timeout and
+  Cancel send `KILL QUERY` from a second connection, and a run they stop is
+  reported as stopped even when `SLEEP()` returns normally. Grid edits use
+  backticks and `?` in order, with `DEFAULT`, and every statement must find
+  its rows. The Process List reads `information_schema.processlist`, and
+  Kill sends `KILL`. Also: Export now pages through SQLite and MySQL tables
+  (it was PostgreSQL-only), and "The server rejected these credentials"
+  no longer names PostgreSQL. Tests: 12 live MySQL tests on a scratch
+  MySQL server (`tests/mysql_seed.sql`), now also in CI, URL and statement
+  unit tests, and a SQLite export test; the PostgreSQL live suite is
+  unchanged. Checked in the dev app on a staging profile: open, browse
+  every type, DDL, ⌘K to another database, and the missing-WHERE warning
+  in the editor (cancelled; nothing written).
 - **2026-12-08** — SQL and row edits on SQLite (S-073, S-074). The editor
   runs each statement alone in a transaction, as on PostgreSQL; a read-only
   run also sets `PRAGMA query_only`, so SQLite itself refuses a write, and

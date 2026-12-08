@@ -54,6 +54,9 @@ impl Connection {
         if self.sqlite().is_some() {
             return Ok(Vec::new());
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::databases(pool).await;
+        }
         query_scalar::<_, String>(
             "select datname
              from pg_database
@@ -73,6 +76,10 @@ impl Connection {
     pub async fn schemas(&self) -> Result<Vec<String>, DbError> {
         if self.sqlite().is_some() {
             return Ok(vec![super::sqlite::MAIN.to_string()]);
+        }
+        if let Some(pool) = self.mysql() {
+            // A connection has one database; ⌘K opens another.
+            return Ok(vec![super::mysql::current_database(pool).await?]);
         }
         query_scalar::<_, String>(
             "select nspname
@@ -94,6 +101,9 @@ impl Connection {
     pub async fn tables(&self, schema: &str) -> Result<Vec<Table>, DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::tables(pool).await;
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::tables(pool, schema).await;
         }
         let rows = sqlx::query(
             "select c.relname as name, c.relkind::text as kind
@@ -134,6 +144,9 @@ impl Connection {
     pub async fn functions(&self, schema: &str) -> Result<Vec<Function>, DbError> {
         if self.sqlite().is_some() {
             return Ok(Vec::new());
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::functions(pool, schema).await;
         }
         let rows = sqlx::query(
             "select p.proname as name,
@@ -221,6 +234,9 @@ impl Connection {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::foreign_keys(pool, table).await;
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::foreign_keys(pool, schema, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select distinct on (a.attnum)
@@ -266,6 +282,9 @@ impl Connection {
     ) -> Result<Vec<StructureColumn>, DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::table_structure(pool, table).await;
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::table_structure(pool, schema, table).await;
         }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
@@ -342,6 +361,9 @@ impl Connection {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::table_indexes(pool, table).await;
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::table_indexes(pool, schema, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             sqlx::query(
                 "select i.relname as name,
@@ -395,6 +417,9 @@ impl Connection {
     pub async fn columns(&self, schema: &str, table: &str) -> Result<Vec<Column>, DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::columns(pool, table).await;
+        }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::columns(pool, schema, table).await;
         }
         Self::read_columns(self.pool()?, schema, table).await
     }
@@ -502,6 +527,9 @@ impl Connection {
         if self.sqlite().is_some() {
             return Ok(vec![super::sqlite::MAIN.to_string()]);
         }
+        if let Some(pool) = self.mysql() {
+            return Ok(vec![super::mysql::current_database(pool).await?]);
+        }
         sqlx::query_scalar("select unnest(current_schemas(false))::text")
             .fetch_all(self.pool()?)
             .await
@@ -514,6 +542,10 @@ impl Connection {
     pub async fn catalog(&self) -> Result<Vec<TableColumns>, DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::catalog(pool).await;
+        }
+        if let Some(pool) = self.mysql() {
+            let database = super::mysql::current_database(pool).await?;
+            return super::mysql::catalog(pool, &database).await;
         }
         let rows = sqlx::query(
             "select n.nspname as schema,

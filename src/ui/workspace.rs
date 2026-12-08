@@ -1311,7 +1311,7 @@ impl Workspace {
     /// ahead, staging and unlocked production ask first, and locked
     /// production refuses.
     fn create_database(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let statement = db::create_database_statement(&name) + ";";
+        let statement = db::create_database_statement_for(self.connection.engine(), &name) + ";";
         match self.target.environment.write_guard(self.writes_unlocked) {
             WriteGuard::Allowed => self.run_create_database(name, cx),
             WriteGuard::Locked => self.set_picker_note(

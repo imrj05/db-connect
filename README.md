@@ -1,6 +1,6 @@
 # DB Connect GPUI
 
-A native PostgreSQL and SQLite client built with GPUI. Browse schemas and tables, filter rows, and run SQL with completion, history, and saved queries. Edits and SQL that writes are guarded by the connection's environment. Connection profiles support TLS and store saved passwords in the operating system's credential store.
+A native PostgreSQL, MySQL, MariaDB and SQLite client built with GPUI. Browse schemas and tables, filter rows, and run SQL with completion, history, and saved queries. Edits and SQL that writes are guarded by the connection's environment. Connection profiles support TLS and store saved passwords in the operating system's credential store.
 
 [ROADMAP.md](ROADMAP.md) tracks what works today, phase by phase, and the decisions
 behind it. [design.md](design.md) is the interface contract: layout, tokens, components,
@@ -331,6 +331,25 @@ included. The dialog names the table, and nothing runs until you confirm.
 A shortcut another command or the app already uses is refused, and the
 pane says which. **Reset** puts the default back. Changes apply at once and
 are kept in `settings.json`.
+
+## MySQL and MariaDB
+
+Choose **MySQL** or **MariaDB** at the top of the connection sheet, or paste
+a `mysql://user:password@host:3306/database` URL into **From URL**. TLS
+(`ssl-mode` in a URL), client certificates and SSH tunnels work as for
+PostgreSQL. The connection's database is the one listed under Items; ⌘K
+opens another database on the same server. Browsing, the SQL editor, row
+edits, the DDL tab (`SHOW CREATE TABLE`) and the Process List work as for
+PostgreSQL. A read-only run makes the session read-only, so MySQL refuses
+writes itself; `SET GLOBAL` and `SET PERSIST` count as writes too. Column
+and index changes are PostgreSQL-only for now.
+
+The live MySQL tests need a disposable server seeded with
+[tests/mysql_seed.sql](tests/mysql_seed.sql):
+
+```sh
+MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 cargo test --test mysql -- --ignored
+```
 
 ## SQLite files
 

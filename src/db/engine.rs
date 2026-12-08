@@ -54,7 +54,7 @@ impl Engine {
 
     /// Engines a connection can be made to in this version.
     pub fn connects(self) -> bool {
-        matches!(self, Self::Postgres | Self::Sqlite)
+        matches!(self, Self::Postgres | Self::MySql | Self::MariaDb | Self::Sqlite)
     }
 
     pub fn label(self) -> &'static str {

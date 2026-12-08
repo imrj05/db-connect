@@ -19,6 +19,16 @@ pub fn create_database_statement(name: &str) -> String {
     format!("create database {}", super::quote_ident(name))
 }
 
+/// [`create_database_statement`] as `engine` quotes the name.
+pub fn create_database_statement_for(engine: super::Engine, name: &str) -> String {
+    match engine {
+        super::Engine::MySql | super::Engine::MariaDb => {
+            format!("create database {}", super::mysql::quote(name))
+        }
+        _ => create_database_statement(name),
+    }
+}
+
 impl Connection {
     /// Creates database `name` on this server, owned by this user. It runs on
     /// its own, outside a transaction, as PostgreSQL requires.
@@ -26,14 +36,20 @@ impl Connection {
         if name.trim().is_empty() {
             return Err(DbError::Failed("Name the database first.".into()));
         }
-        self.execute(&create_database_statement(name)).await?;
+        let statement = create_database_statement_for(self.engine(), name);
+        self.execute(&statement).await?;
         Ok(())
     }
 
     /// The server's client sessions, other than the one asking.
     pub async fn sessions(&self) -> Result<RowSet, DbError> {
+        let sessions = if self.mysql().is_some() {
+            super::mysql::SESSIONS
+        } else {
+            SESSIONS
+        };
         let outcome = self
-            .run_statements(&[SESSIONS.to_string()], 10_000)
+            .run_statements(&[sessions.to_string()], 10_000)
             .await
             .map_err(|error| DbError::Failed(error.message))?;
         outcome
@@ -44,6 +60,15 @@ impl Connection {
     /// Ends session `pid`: its transaction rolls back and its client is
     /// disconnected. False when there was no such session to end.
     pub async fn terminate(&self, pid: i32) -> Result<bool, DbError> {
+        if let Some(pool) = self.mysql() {
+            // KILL ends the session and rolls back its transaction; an
+            // unknown id is an error, "Unknown thread id".
+            return match super::mysql::execute(pool, &format!("kill {pid}")).await {
+                Ok(_) => Ok(true),
+                Err(DbError::Failed(message)) if message.contains("Unknown thread") => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
         let outcome = self
             .run_statements(&[format!("select pg_terminate_backend({pid})")], 1)
             .await

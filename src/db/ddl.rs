@@ -50,6 +50,9 @@ impl Connection {
             let _ = schema;
             return super::sqlite::table_ddl(pool, table).await;
         }
+        if let Some(pool) = self.mysql() {
+            return super::mysql::table_ddl(pool, schema, table).await;
+        }
         self.read_transaction(Access::ReadOnly, None, async |tx| {
             let relation = sqlx::query(
                 "select c.relkind::text as kind,

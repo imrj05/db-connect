@@ -1,15 +1,20 @@
-//! `postgresql://` connection URLs, read into the connection sheet's fields.
+//! `postgresql://`, `mysql://` and `mariadb://` connection URLs, read into
+//! the connection sheet's fields.
 //!
 //! `postgres[ql]://[user[:password]@][host][:port][/database][?param=value&…]`
 //! with percent-encoding anywhere, `[…]` around an IPv6 host, and the
 //! parameters `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `host`, `port`,
-//! `user`, `password` and `dbname`. Others are ignored.
+//! `user`, `password` and `dbname`. Others are ignored. A MySQL URL has the
+//! same shape, and its TLS parameters are `ssl-mode`, `ssl-ca`, `ssl-cert`
+//! and `ssl-key`, as the MySQL client spells them.
 
-use super::TlsMode;
+use super::{Engine, TlsMode};
 
 /// What a URL says; a part it leaves out is `None`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UrlParts {
+    /// The engine the scheme names.
+    pub engine: Option<Engine>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub user: Option<String>,
@@ -24,18 +29,27 @@ pub struct UrlParts {
 /// Reads `text` as a connection URL; the error says what is wrong with it.
 pub fn parse(text: &str) -> Result<UrlParts, String> {
     let text = text.trim();
-    let rest = ["postgresql://", "postgres://"]
+    let schemes = [
+        ("postgresql://", Engine::Postgres),
+        ("postgres://", Engine::Postgres),
+        ("mysql://", Engine::MySql),
+        ("mariadb://", Engine::MariaDb),
+    ];
+    let (engine, rest) = schemes
         .iter()
-        .find_map(|scheme| {
+        .find_map(|(scheme, engine)| {
             text.get(..scheme.len())
                 .filter(|start| start.eq_ignore_ascii_case(scheme))
-                .map(|_| &text[scheme.len()..])
+                .map(|_| (*engine, &text[scheme.len()..]))
         })
-        .ok_or("A connection URL starts with postgresql:// or postgres://.")?;
+        .ok_or("A connection URL starts with postgresql://, mysql:// or mariadb://.")?;
 
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let mut parts = UrlParts::default();
+    let mut parts = UrlParts {
+        engine: Some(engine),
+        ..UrlParts::default()
+    };
 
     // The last `@` ends the user info, as passwords may hold an encoded one.
     let (userinfo, hostport) = match authority.rfind('@') {
@@ -73,9 +87,10 @@ pub fn parse(text: &str) -> Result<UrlParts, String> {
         let value = decode(value)?;
         match decode(key)?.as_str() {
             "sslmode" => parts.tls_mode = Some(tls_mode(&value)?),
-            "sslrootcert" => parts.ca_file = non_empty(value),
-            "sslcert" => parts.cert_file = non_empty(value),
-            "sslkey" => parts.key_file = non_empty(value),
+            "ssl-mode" => parts.tls_mode = Some(mysql_ssl_mode(&value)?),
+            "sslrootcert" | "ssl-ca" => parts.ca_file = non_empty(value),
+            "sslcert" | "ssl-cert" => parts.cert_file = non_empty(value),
+            "sslkey" | "ssl-key" => parts.key_file = non_empty(value),
             "host" => parts.host = non_empty(value),
             "port" => parts.port = Some(read_port(&value)?),
             "user" => parts.user = non_empty(value),
@@ -111,6 +126,18 @@ fn tls_mode(value: &str) -> Result<TlsMode, String> {
     })
 }
 
+/// The MySQL client's `--ssl-mode`s, as the sheet's TLS modes; Verify CA
+/// reads as Verify full, which checks the host name too.
+fn mysql_ssl_mode(value: &str) -> Result<TlsMode, String> {
+    Ok(match value.to_ascii_uppercase().as_str() {
+        "DISABLED" => TlsMode::Disable,
+        "PREFERRED" => TlsMode::Prefer,
+        "REQUIRED" => TlsMode::Require,
+        "VERIFY_CA" | "VERIFY_IDENTITY" => TlsMode::VerifyFull,
+        _ => return Err(format!("“{value}” isn't an ssl-mode.")),
+    })
+}
+
 /// Undoes `%XX` escapes. `+` stays a plus, as in libpq.
 fn decode(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
@@ -137,6 +164,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mysql_urls_name_their_engine_and_tls() {
+        let parts = parse("mysql://ada:s3cr%40t@db.example.com:3307/shop?ssl-mode=VERIFY_IDENTITY&ssl-ca=%2Fca.pem").unwrap();
+        assert_eq!(parts.engine, Some(Engine::MySql));
+        assert_eq!(parts.host.as_deref(), Some("db.example.com"));
+        assert_eq!(parts.port, Some(3307));
+        assert_eq!(parts.password.as_deref(), Some("s3cr@t"));
+        assert_eq!(parts.database.as_deref(), Some("shop"));
+        assert_eq!(parts.tls_mode, Some(TlsMode::VerifyFull));
+        assert_eq!(parts.ca_file.as_deref(), Some("/ca.pem"));
+        assert_eq!(parse("MariaDB://me@h").unwrap().engine, Some(Engine::MariaDb));
+        assert_eq!(parse("postgres://h").unwrap().engine, Some(Engine::Postgres));
+        assert!(parse("mysql://h?ssl-mode=sometimes").is_err());
+    }
+
+    #[test]
     fn a_full_url_fills_every_part() {
         let parts = parse(
             "postgresql://ada:p%40ss%3Aword@db.example.com:6543/billing%20prod\
@@ -146,6 +188,7 @@ mod tests {
         assert_eq!(
             parts,
             UrlParts {
+                engine: Some(Engine::Postgres),
                 host: Some("db.example.com".into()),
                 port: Some(6543),
                 user: Some("ada".into()),
@@ -184,7 +227,7 @@ mod tests {
 
     #[test]
     fn mistakes_say_what_is_wrong() {
-        assert!(parse("mysql://h/db").unwrap_err().contains("postgresql://"));
+        assert!(parse("mongodb://h/db").unwrap_err().contains("postgresql://"));
         assert!(parse("postgres://h:99999/db").unwrap_err().contains("port"));
         assert!(parse("postgres://h/db?sslmode=maybe").unwrap_err().contains("sslmode"));
         assert!(parse("postgres://h1,h2/db").unwrap_err().contains("one host"));

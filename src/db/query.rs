@@ -139,6 +139,19 @@ impl Connection {
                     cancellation.as_mut(),
                 )
                 .await
+            } else if let Some(pool) = self.mysql() {
+                let timeout = self
+                    .timeout_override()
+                    .unwrap_or_else(super::read::statement_timeout);
+                super::mysql_query::run(
+                    pool,
+                    statement,
+                    limit,
+                    access,
+                    Some(timeout),
+                    cancellation.as_mut(),
+                )
+                .await
             } else {
                 self.read_transaction(access, cancellation.as_mut(), async |tx| {
                     read(tx, statement, limit).await
