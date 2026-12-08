@@ -9,6 +9,7 @@ mod list_row;
 mod panel;
 mod text_edit;
 mod text_field;
+mod typing;
 
 pub use button::{Button, Join};
 pub use checkbox::{CheckState, Checkbox};

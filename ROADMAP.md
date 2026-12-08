@@ -306,6 +306,7 @@ checkbox above.
 - [x] A Settings window (⌘,) with panes and search, saved to `settings.json` (S-060, 2026-12-07).
 - [x] Settings: query timeout and keep-alive (S-061, 2026-12-07).
 - [x] Settings: striped rows, row numbers and estimated counts (S-062, 2026-12-07).
+- [x] Settings: uppercase keywords, closed brackets, tabs or spaces (S-063, 2026-12-08).
 - [x] Row numbers count from the page's first row, not from 1 on every page
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
@@ -411,6 +412,24 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Editor behaviour (S-063). Settings > Editor has
+  **Uppercase keywords** (off), **Close brackets and quotes** (on), **Indent
+  with tabs** (off) and **Tab width** (2). The rules live in
+  `ui/components/typing.rs` and work on `EditState`, so they are unit tested
+  without a window: `(` and `[` bring their closer and wrap a selection, a
+  quote pairs only where a string can start (not in `don't` or inside a
+  string or comment), and typing the closer steps over it. A keyword is
+  uppercased when the next character ends the word, in the same change as
+  that character, so one Undo takes back both; names after `.`, strings and
+  comments are left alone. GPUI draws a tab character with no width of its
+  own, so each line is shaped with its tabs widened to the next stop, and a
+  byte-offset map keeps the caret, the selection and clicks on the text's
+  own offsets. Tests: typing rules, undo, indent units and the tab map.
+  Checked in the dev app: `select count(*) from orders where status =
+  'paid` came out as `SELECT count(*) FROM orders WHERE status = 'paid'`, and
+  Tab drew four columns wide. The scratch folder had been emptied, so the
+  scratch server, profiles and dev bundle were rebuilt from the same seed.
 
 - **2026-12-07** — Grid display options (S-062). Settings > Table has
   **Striped rows** (off), **Row numbers** (on) and **Estimate counts above**

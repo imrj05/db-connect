@@ -310,6 +310,13 @@ many rows the table has: an exact count, or the planner's estimate ("of about
 2,000,000") for tables over **Estimate counts above** (100,000 rows by
 default), where counting every row would be slow.
 
+**Editor**: **Uppercase keywords** turns `select`, `from` and the other SQL
+keywords uppercase as each word ends; names, strings and comments stay as
+typed. **Close brackets and quotes** (on by default) adds the closer for
+`(`, `[`, `'` and `"`, wraps a selection in them, and steps over a closer you
+type. **Indent with tabs** makes Tab insert a tab instead of spaces, and
+**Tab width** (2) is both the number of spaces and how wide a tab is drawn.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

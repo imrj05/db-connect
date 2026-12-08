@@ -433,7 +433,7 @@ Screens: 32-settings-editor.jpg
 Depends: S-060
 Acceptance:
 - [unit] Typing `(` inserts `()` when closing is on; Tab inserts the chosen indent.
-Status: todo
+Status: done
 
 ### S-064 Switch between light and dark
 As the user, I pick Auto, Light or Dark, and the whole app follows.

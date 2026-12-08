@@ -166,6 +166,50 @@ pub fn items() -> Vec<Item> {
                 unit: "rows",
             },
         },
+        Item {
+            pane: Pane::Editor,
+            id: "uppercase-keywords",
+            label: "Uppercase keywords",
+            help: "Turn SQL keywords such as select and from uppercase as you type.",
+            control: Control::Toggle {
+                get: |settings| settings.uppercase_keywords,
+                set: |settings, value| settings.uppercase_keywords = value,
+            },
+        },
+        Item {
+            pane: Pane::Editor,
+            id: "close-brackets",
+            label: "Close brackets and quotes",
+            help: "Typing ( [ ' or \" adds its closer; typing the closer steps over it.",
+            control: Control::Toggle {
+                get: |settings| settings.close_brackets,
+                set: |settings, value| settings.close_brackets = value,
+            },
+        },
+        Item {
+            pane: Pane::Editor,
+            id: "indent-with-tabs",
+            label: "Indent with tabs",
+            help: "Tab inserts a tab character instead of spaces.",
+            control: Control::Toggle {
+                get: |settings| settings.indent_with_tabs,
+                set: |settings, value| settings.indent_with_tabs = value,
+            },
+        },
+        Item {
+            pane: Pane::Editor,
+            id: "tab-width",
+            label: "Tab width",
+            help: "Spaces Tab inserts, and how wide a tab character is drawn.",
+            control: Control::Number {
+                get: |settings| settings.tab_width,
+                set: |settings, value| settings.tab_width = value,
+                min: 1,
+                max: 8,
+                step: 1,
+                unit: "spaces",
+            },
+        },
     ]
 }
 

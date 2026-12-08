@@ -96,6 +96,43 @@ pub fn position(text: &str, offset: usize) -> (usize, usize) {
     )
 }
 
+/// A line as it is drawn: each tab widened with spaces to the next multiple
+/// of `width` columns. The map gives, for each byte offset `0..=line.len()`,
+/// the drawn offset; it is `None` when the line has no tab, so nothing moves.
+pub fn expand_tabs(line: &str, width: usize) -> (String, Option<Vec<usize>>) {
+    if !line.contains('\t') {
+        return (line.to_string(), None);
+    }
+    let width = width.max(1);
+    let mut drawn = String::with_capacity(line.len() + width * 2);
+    let mut map = Vec::with_capacity(line.len() + 1);
+    let mut column = 0;
+    for c in line.chars() {
+        let at = drawn.len();
+        for byte in 0..c.len_utf8() {
+            map.push(at + byte);
+        }
+        if c == '\t' {
+            let spaces = width - column % width;
+            drawn.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            drawn.push(c);
+            column += 1;
+        }
+    }
+    map.push(drawn.len());
+    (drawn, Some(map))
+}
+
+/// The line's width in columns, with tabs drawn `width` wide.
+pub fn drawn_columns(line: &str, width: usize) -> usize {
+    match expand_tabs(line, width) {
+        (drawn, Some(_)) => drawn.chars().count(),
+        (_, None) => line.chars().count(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +205,14 @@ mod tests {
         assert_eq!(position(TEXT, 0), (1, 1));
         assert_eq!(position(TEXT, 12), (2, 3));
         assert_eq!(position(TEXT, TEXT.len()), (3, 7));
+    }
+
+    #[test]
+    fn tabs_widen_to_the_next_stop() {
+        assert_eq!(expand_tabs("select", 4), ("select".to_string(), None));
+        let (drawn, map) = expand_tabs("\tx\ty", 4);
+        assert_eq!(drawn, "    x   y");
+        assert_eq!(map.unwrap(), vec![0, 4, 5, 8, 9]);
+        assert_eq!(drawn_columns("ab\t", 4), 4);
     }
 }

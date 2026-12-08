@@ -29,6 +29,14 @@ pub struct Settings {
     /// Tables whose planner estimate is above this many rows show that
     /// estimate instead of an exact `count(*)`.
     pub count_estimate_above: u64,
+    /// SQL keywords turn uppercase as each word ends.
+    pub uppercase_keywords: bool,
+    /// An opening bracket or quote brings its closer.
+    pub close_brackets: bool,
+    /// Tab inserts a tab rather than spaces.
+    pub indent_with_tabs: bool,
+    /// Spaces per indent, and the width a tab is drawn at.
+    pub tab_width: u64,
 }
 
 impl Default for Settings {
@@ -39,6 +47,10 @@ impl Default for Settings {
             striped_rows: false,
             row_numbers: true,
             count_estimate_above: 100_000,
+            uppercase_keywords: false,
+            close_brackets: true,
+            indent_with_tabs: false,
+            tab_width: 2,
         }
     }
 }

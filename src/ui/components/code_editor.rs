@@ -21,10 +21,11 @@ use gpui::{
 };
 
 use super::code_lines::{
-    indentation, line_end, line_of, line_range, line_start, line_starts, move_vertically,
+    drawn_columns, expand_tabs, indentation, line_end, line_of, line_range, line_start, line_starts, move_vertically,
     offset_at_column, position,
 };
 use super::text_edit::EditState;
+use super::typing::{indent_unit, keyword_before, type_text, Typing};
 use crate::icons::{IconKind, IconTone};
 use crate::sql::{insert_text, lex, word_start, Suggestion, SuggestionKind, Token, TokenKind};
 use crate::theme::Theme;
@@ -76,8 +77,17 @@ const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 20.0;
 /// Space between the gutter and the text.
 const TEXT_INSET: f32 = 8.0;
-/// Tab inserts this; SQL is conventionally indented with spaces.
-const INDENT: &str = "  ";
+
+/// Settings > Editor, as typing uses them.
+fn typing(cx: &App) -> (Typing, String, usize) {
+    let settings = crate::settings::current(cx);
+    let typing = Typing {
+        close_brackets: settings.close_brackets,
+        uppercase_keywords: settings.uppercase_keywords,
+    };
+    let width = settings.tab_width.clamp(1, 8) as usize;
+    (typing, indent_unit(settings.indent_with_tabs, settings.tab_width), width)
+}
 
 /// Registers the editor's keys. `secondary` is ⌘ on macOS and Ctrl elsewhere.
 pub fn bind_keys(cx: &mut App) {
@@ -202,7 +212,48 @@ struct Layout {
     text_left: Pixels,
     char_width: Pixels,
     /// The shaped lines in view, with their line numbers.
-    lines: Vec<(usize, ShapedLine)>,
+    lines: Vec<(usize, DrawnLine)>,
+}
+
+/// A shaped line whose tabs were drawn as spaces, with the map from the
+/// text's byte offsets to the drawn ones.
+#[derive(Clone)]
+struct DrawnLine {
+    shaped: ShapedLine,
+    map: Option<Rc<[usize]>>,
+}
+
+impl DrawnLine {
+    fn drawn(&self, offset: usize) -> usize {
+        match &self.map {
+            Some(map) => map[offset.min(map.len() - 1)],
+            None => offset,
+        }
+    }
+
+    fn x_for_index(&self, offset: usize) -> Pixels {
+        self.shaped.x_for_index(self.drawn(offset))
+    }
+
+    /// The text offset nearest `x`; inside a tab, its nearer edge.
+    fn closest_index_for_x(&self, x: Pixels) -> usize {
+        let drawn = self.shaped.closest_index_for_x(x);
+        let Some(map) = &self.map else {
+            return drawn;
+        };
+        let after = map.partition_point(|&at| at < drawn);
+        if after >= map.len() {
+            return map.len() - 1;
+        }
+        if after == 0 || map[after] == drawn {
+            return after;
+        }
+        if drawn - map[after - 1] < map[after] - drawn {
+            after - 1
+        } else {
+            after
+        }
+    }
 }
 
 pub struct CodeEditor {
@@ -440,7 +491,17 @@ impl CodeEditor {
         }
         // The new line starts at the current line's indentation.
         let indent = indentation(self.edit.text(), self.edit.cursor()).to_string();
-        self.edit(cx, |edit| edit.replace(None, &format!("\n{indent}")));
+        let (typing, _, _) = typing(cx);
+        let cursor = self.edit.cursor();
+        let keyword = (typing.uppercase_keywords && self.edit.selected_range().is_empty())
+            .then(|| keyword_before(self.edit.text(), cursor, "\n"))
+            .flatten();
+        self.edit(cx, |edit| match keyword {
+            Some((word, upper)) => {
+                edit.replace(Some(word.start..cursor), &format!("{upper}\n{indent}"))
+            }
+            None => edit.replace(None, &format!("\n{indent}")),
+        });
     }
 
     fn delete_to_line_start(
@@ -716,7 +777,8 @@ impl EntityInputHandler for CodeEditor {
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16.map(|range| self.edit.range_from_utf16(&range));
-        self.edit(cx, |edit| edit.replace(range, new_text));
+        let (typing, _, _) = typing(cx);
+        self.edit(cx, |edit| type_text(edit, range, new_text, typing));
         // design.md §15: typing an identifier character or `.` opens the popup.
         let completes = !new_text.is_empty()
             && new_text
@@ -896,7 +958,8 @@ impl Render for CodeEditor {
                 let index = completion.highlighted;
                 this.accept_completion(index, cx);
             } else {
-                this.edit(cx, |edit| edit.replace(None, INDENT));
+                let (typing, indent, _) = typing(cx);
+                this.edit(cx, |edit| type_text(edit, None, &indent, typing));
             }
         });
 
@@ -919,7 +982,7 @@ struct Prepaint {
     char_width: Pixels,
     scroll: Point<Pixels>,
     /// (line number, shaped text, shaped number, top y)
-    lines: Vec<(usize, ShapedLine, ShapedLine, Pixels)>,
+    lines: Vec<(usize, DrawnLine, ShapedLine, Pixels)>,
     selections: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     marked: Option<PaintQuad>,
@@ -1001,7 +1064,8 @@ impl Element for EditorElement {
         // Keep the caret in view after an edit or a move.
         let cursor = editor.edit.cursor();
         let caret_line = line_of(&starts, cursor);
-        let caret_column = text[starts[caret_line]..cursor].chars().count();
+        let (_, _, tab_width) = typing(cx);
+        let caret_column = drawn_columns(&text[starts[caret_line]..cursor], tab_width);
         let mut scroll = editor.scroll;
         if editor.autoscroll {
             let top = line_height * caret_line as f32;
@@ -1018,7 +1082,7 @@ impl Element for EditorElement {
             }
         }
         let widest = (0..starts.len())
-            .map(|line| text[line_range(text, &starts, line)].chars().count())
+            .map(|line| drawn_columns(&text[line_range(text, &starts, line)], tab_width))
             .max()
             .unwrap_or(0);
         let max_x = (char_width * widest as f32 + char_width * 2.0 - view_width).max(px(0.0));
@@ -1045,6 +1109,12 @@ impl Element for EditorElement {
 
             // Runs: token colours where tokens overlap the line, plain text
             // between them.
+            let (drawn, map) = expand_tabs(&text[range.clone()], tab_width);
+            // A run's length in drawn bytes, from text offsets.
+            let len = |from: usize, to: usize| match &map {
+                Some(map) => map[to - range.start] - map[from - range.start],
+                None => to - from,
+            };
             let mut runs = Vec::new();
             let mut at = range.start;
             let from = tokens.partition_point(|token| token.range.end <= range.start);
@@ -1058,15 +1128,18 @@ impl Element for EditorElement {
                 let start = token.range.start.max(range.start);
                 let end = token.range.end.min(range.end);
                 if start > at {
-                    runs.push(run(start - at, text_color));
+                    runs.push(run(len(at, start), text_color));
                 }
-                runs.push(run(end - start, color));
+                runs.push(run(len(start, end), color));
                 at = end;
             }
             if range.end > at {
-                runs.push(run(range.end - at, text_color));
+                runs.push(run(len(at, range.end), text_color));
             }
-            let shaped = shape(window, text[range.clone()].to_string().into(), &runs);
+            let shaped = DrawnLine {
+                shaped: shape(window, drawn.into(), &runs),
+                map: map.map(Rc::from),
+            };
 
             let x = |offset: usize| text_left - scroll.x + shaped.x_for_index(offset - range.start);
 
@@ -1205,7 +1278,7 @@ impl Element for EditorElement {
                 }
                 for (_, shaped, _, top) in &prepaint.lines {
                     let origin = point(prepaint.text_left - prepaint.scroll.x, *top);
-                    let _ = shaped.paint(origin, line_height, window, cx);
+                    let _ = shaped.shaped.paint(origin, line_height, window, cx);
                 }
                 if let Some(marked) = prepaint.marked.take() {
                     window.paint_quad(marked);
