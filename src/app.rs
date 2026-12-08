@@ -35,6 +35,7 @@ fn set_menus(cx: &mut App) {
 fn apply_settings(cx: &mut App) {
     let settings = cx.global::<crate::settings::Settings>();
     db::set_statement_timeout(std::time::Duration::from_secs(settings.query_timeout_secs));
+    crate::ui::set_grid_font_size(settings.grid_font_size as u32);
     crate::theme::apply_appearance(cx);
 }
 

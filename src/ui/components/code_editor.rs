@@ -72,9 +72,15 @@ actions!(
 );
 
 const CONTEXT: &str = "CodeEditor";
-const MONO: &str = "Menlo";
-const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 20.0;
+
+/// Settings > Fonts & Themes: the editor's font, size and line height.
+fn metrics(cx: &App) -> (SharedString, Pixels, Pixels) {
+    let settings = crate::settings::current(cx);
+    let size = settings.editor_font_size.clamp(8, 32) as f32;
+    // A line is never shorter than its text.
+    let line_height = (settings.editor_line_height as f32).clamp(size + 2.0, 64.0);
+    (settings.editor_font.into(), px(size), px(line_height))
+}
 /// Space between the gutter and the text.
 const TEXT_INSET: f32 = 8.0;
 
@@ -273,6 +279,8 @@ pub struct CodeEditor {
     /// but not after the wheel scrolled the view away from it).
     autoscroll: bool,
     layout: Option<Layout>,
+    /// The line height the last render used, for mapping the pointer.
+    line_height: Pixels,
     completion_source: Option<CompletionSource>,
     completion: Option<Completion>,
 }
@@ -290,6 +298,7 @@ impl CodeEditor {
             scroll: Point::default(),
             autoscroll: true,
             layout: None,
+            line_height: px(20.0),
             completion_source: None,
             completion: None,
         }
@@ -560,7 +569,7 @@ impl CodeEditor {
     }
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+        let delta = event.delta.pixel_delta(self.line_height);
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
         // The frame clamps the offsets; the caret may now be out of view.
@@ -576,7 +585,7 @@ impl CodeEditor {
             return text.len();
         };
         let starts = line_starts(text);
-        let line_height = px(LINE_HEIGHT);
+        let line_height = self.line_height;
         let y = position.y - layout.bounds.top() + self.scroll.y;
         let line = ((y / line_height).floor().max(0.0) as usize).min(starts.len() - 1);
         let x = (position.x - layout.text_left + self.scroll.x).max(px(0.0));
@@ -602,9 +611,9 @@ impl CodeEditor {
         Some(Bounds::new(
             point(
                 layout.text_left + x - self.scroll.x,
-                layout.bounds.top() + px(LINE_HEIGHT) * line as f32 - self.scroll.y,
+                layout.bounds.top() + self.line_height * line as f32 - self.scroll.y,
             ),
-            size(px(1.0), px(LINE_HEIGHT)),
+            size(px(1.0), self.line_height),
         ))
     }
 }
@@ -835,6 +844,8 @@ impl EntityInputHandler for CodeEditor {
 
 impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (family, font_size, line_height) = metrics(cx);
+        self.line_height = line_height;
         // The popup belongs to typing here: once focus moves on (to a name
         // field, the grid, another tab), it goes, rather than float over text
         // that isn't being edited.
@@ -856,9 +867,9 @@ impl Render for CodeEditor {
             .size_full()
             .cursor(CursorStyle::IBeam)
             .bg(theme.surface)
-            .font_family(MONO)
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .font_family(family)
+            .text_size(font_size)
+            .line_height(line_height)
             .text_color(theme.text)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1036,8 +1047,8 @@ impl Element for EditorElement {
         let text = editor.edit.text();
         let style = window.text_style();
         let font = style.font();
-        let font_size = px(FONT_SIZE);
-        let line_height = px(LINE_HEIGHT);
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let line_height = editor.line_height;
         let text_color = style.color;
         let shape = |window: &mut Window, content: SharedString, runs: &[TextRun]| {
             window
@@ -1233,7 +1244,7 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        let line_height = px(LINE_HEIGHT);
+        let line_height = self.editor.read(cx).line_height;
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // Gutter: a muted strip with right-aligned line numbers.

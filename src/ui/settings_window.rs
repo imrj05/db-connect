@@ -8,11 +8,12 @@
 use gpui::{
     actions, div, prelude::*, px, rgba, size, App, Bounds, Context, ElementId, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, SharedString, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions,
+    StyledText, Window, WindowBounds, WindowOptions,
 };
 
 use super::components::{Checkbox, ListRow, TextField};
-use crate::settings::{update_settings, Appearance, Settings};
+use super::components::sql_highlights;
+use crate::settings::{update_settings, Appearance, Settings, MONO_FONTS};
 use crate::theme::Theme;
 
 const CONTEXT: &str = "Settings";
@@ -90,6 +91,17 @@ pub enum Control {
         get: fn(&Settings) -> usize,
         set: fn(&mut Settings, usize),
     },
+    /// `sample` drawn in the font, size and line height `font` reads, so a
+    /// change shows before it is used. `sql` colours it as the editor does.
+    Preview {
+        sample: &'static str,
+        font: fn(&Settings) -> (String, u64, u64),
+        sql: bool,
+    },
+}
+
+fn font_index(name: &str) -> usize {
+    MONO_FONTS.iter().position(|font| *font == name).unwrap_or(0)
 }
 
 pub struct Item {
@@ -131,6 +143,101 @@ pub fn items() -> Vec<Item> {
                         _ => Appearance::Auto,
                     }
                 },
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "editor-font",
+            label: "Editor font",
+            help: "The SQL editor's monospaced font.",
+            control: Control::Choice {
+                options: MONO_FONTS,
+                get: |settings| font_index(&settings.editor_font),
+                set: |settings, index| settings.editor_font = MONO_FONTS[index].to_string(),
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "editor-font-size",
+            label: "Editor size",
+            help: "Text size in the SQL editor.",
+            control: Control::Number {
+                get: |settings| settings.editor_font_size,
+                set: |settings, value| settings.editor_font_size = value,
+                min: 9,
+                max: 24,
+                step: 1,
+                unit: "pt",
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "editor-line-height",
+            label: "Editor line height",
+            help: "Distance from one line of SQL to the next.",
+            control: Control::Number {
+                get: |settings| settings.editor_line_height,
+                set: |settings, value| settings.editor_line_height = value,
+                min: 12,
+                max: 40,
+                step: 1,
+                unit: "pt",
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "editor-preview",
+            label: "Editor preview",
+            help: "",
+            control: Control::Preview {
+                sample: "SELECT id, name, 'paid' AS status\nFROM orders -- latest first\nORDER BY placed_at DESC;",
+                font: |settings| {
+                    (
+                        settings.editor_font.clone(),
+                        settings.editor_font_size,
+                        settings.editor_line_height,
+                    )
+                },
+                sql: true,
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "grid-font",
+            label: "Grid font",
+            help: "The font of values in table and query results.",
+            control: Control::Choice {
+                options: MONO_FONTS,
+                get: |settings| font_index(&settings.grid_font),
+                set: |settings, index| settings.grid_font = MONO_FONTS[index].to_string(),
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "grid-font-size",
+            label: "Grid size",
+            help: "Text size of values in the grid; new columns are fitted to it.",
+            control: Control::Number {
+                get: |settings| settings.grid_font_size,
+                set: |settings, value| settings.grid_font_size = value,
+                min: 10,
+                max: 16,
+                step: 1,
+                unit: "pt",
+            },
+        },
+        Item {
+            pane: Pane::Appearance,
+            id: "grid-preview",
+            label: "Grid preview",
+            help: "",
+            control: Control::Preview {
+                sample: "42    Customer 42    paid      7.25\n43    Customer 43    shipped  14.50",
+                font: |settings| {
+                    let size = settings.grid_font_size;
+                    (settings.grid_font.clone(), size, 28)
+                },
+                sql: false,
             },
         },
         Item {
@@ -387,7 +494,7 @@ impl SettingsWindow {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(180.0))
+                            .w(px(160.0))
                             .text_sm()
                             .text_color(theme.text)
                             .child(item.label),
@@ -429,7 +536,7 @@ impl SettingsWindow {
                         .id(ElementId::Name(
                             format!("setting-{}-{}", item.id, option.to_lowercase()).into(),
                         ))
-                        .px_3()
+                        .px_2()
                         .py(px(3.0))
                         .rounded(px(5.0))
                         .text_sm()
@@ -454,7 +561,7 @@ impl SettingsWindow {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(180.0))
+                            .w(px(160.0))
                             .text_sm()
                             .text_color(theme.text)
                             .child(item.label),
@@ -470,6 +577,29 @@ impl SettingsWindow {
                             .bg(theme.surface)
                             .children(segments),
                     )
+                    .into_any_element()
+            }
+            Control::Preview { sample, font, sql } => {
+                let (family, size, line_height) = font(settings);
+                let text: SharedString = (*sample).into();
+                let styled = if *sql {
+                    StyledText::new(text).with_highlights(sql_highlights(sample))
+                } else {
+                    StyledText::new(text)
+                };
+                div()
+                    .max_w(px(480.0))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface)
+                    .text_color(theme.text)
+                    .font_family(SharedString::from(family))
+                    .text_size(px(size as f32))
+                    .line_height(px(line_height as f32))
+                    .child(styled)
                     .into_any_element()
             }
         }
@@ -543,12 +673,14 @@ impl Render for SettingsWindow {
                             .flex_col()
                             .gap_1()
                             .child(Self::control(&item, &settings, theme))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(item.help)),
-                            )
+                            .when(!item.help.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(item.help)),
+                                )
+                            })
                     }))
                     .when(empty, |content| {
                         content.child(
@@ -636,5 +768,30 @@ mod tests {
         let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
         assert_eq!(saved.query_timeout_secs, 12);
         assert_eq!(cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs), 12);
+    }
+
+    #[gpui::test]
+    fn the_font_preview_follows_the_size(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window(cx);
+        view.update(cx, |view, cx| view.select(Pane::Appearance, cx));
+        cx.run_until_parked();
+        let height = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("setting-editor-preview")
+                .expect("the editor preview shows")
+                .size
+                .height
+        };
+        let before = height(cx);
+        cx.update(|_, cx| {
+            update_settings(cx, |settings| {
+                settings.editor_font_size = 20;
+                settings.editor_line_height = 30;
+            })
+        });
+        cx.run_until_parked();
+        let after = height(cx);
+        // Three lines, each 10 points taller.
+        assert!(after - before >= px(29.0), "{before:?} → {after:?}");
+        assert!(cx.debug_bounds("setting-grid-preview").is_some());
     }
 }

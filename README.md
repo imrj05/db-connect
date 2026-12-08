@@ -319,6 +319,9 @@ type. **Indent with tabs** makes Tab insert a tab instead of spaces, and
 
 **Fonts & Themes**: **Appearance** is Auto (follow the system as it
 changes), Light or Dark, and applies to every window at once.
+The editor's font, size and line height, and the grid's font and size, can
+be changed too; a preview shows each choice before you use it. Columns
+already fitted keep their width when the grid's size changes.
 
 ## PostgreSQL connections and queries
 

@@ -1573,8 +1573,8 @@ impl ResultGrid {
                     .flex()
                     .border_b_1()
                     .border_color(theme.border_subtle)
-                    .font_family(MONO)
-                    .text_size(px(13.0))
+                    .font_family(SharedString::from(display.grid_font.clone()))
+                    .text_size(px(display.grid_font_size.clamp(10, 16) as f32))
                     .when(display.striped_rows && row_index % 2 == 1, |row| {
                         row.bg(theme.row_stripe)
                     })

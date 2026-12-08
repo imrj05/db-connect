@@ -7,7 +7,7 @@ mod model;
 mod result;
 mod view;
 
-pub use model::thousands;
+pub use model::{set_font_size as set_grid_font_size, thousands};
 
 /// Cells containing `query`, ignoring case, as (row, column) in reading order.
 pub fn find_cells(rows: &[Vec<Option<String>>], query: &str) -> Vec<(usize, usize)> {

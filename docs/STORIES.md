@@ -451,7 +451,7 @@ Screens: 33-settings-fonts-themes.jpg
 Depends: S-064
 Acceptance:
 - [snap] The preview updates as the size changes.
-Status: todo
+Status: done
 
 ### S-066 Warn before UPDATE or DELETE without WHERE
 As the user, I get a confirmation when a statement would change every row,

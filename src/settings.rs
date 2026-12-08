@@ -49,7 +49,17 @@ pub struct Settings {
     pub indent_with_tabs: bool,
     /// Spaces per indent, and the width a tab is drawn at.
     pub tab_width: u64,
+    /// The SQL editor's font, size and line height (points).
+    pub editor_font: String,
+    pub editor_font_size: u64,
+    pub editor_line_height: u64,
+    /// The data grid's font and size (points).
+    pub grid_font: String,
+    pub grid_font_size: u64,
 }
+
+/// The monospaced fonts every Mac has, offered for the editor and the grid.
+pub const MONO_FONTS: &[&str] = &["Menlo", "Monaco", "Courier New", "Andale Mono"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -64,6 +74,11 @@ impl Default for Settings {
             close_brackets: true,
             indent_with_tabs: false,
             tab_width: 2,
+            editor_font: "Menlo".to_string(),
+            editor_font_size: 13,
+            editor_line_height: 20,
+            grid_font: "Menlo".to_string(),
+            grid_font_size: 13,
         }
     }
 }

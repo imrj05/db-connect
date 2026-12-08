@@ -37,6 +37,7 @@ pub use process_list::bind_keys as bind_process_list_keys;
 pub use settings_window::{bind_keys as bind_settings_keys, open_settings};
 pub use gallery::Gallery;
 pub use grid::bind_keys as bind_grid_keys;
+pub use grid::set_grid_font_size;
 pub use query::bind_keys as bind_query_keys;
 pub use query_history::bind_keys as bind_query_history_keys;
 pub use saved_list::bind_keys as bind_saved_list_keys;

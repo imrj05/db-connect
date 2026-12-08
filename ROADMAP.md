@@ -311,6 +311,7 @@ checkbox above.
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
+- [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
 - [ ] Named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
 
@@ -413,6 +414,22 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Editor and grid fonts (S-065). Settings > Fonts & Themes
+  picks the editor's font (Menlo, Monaco, Courier New or Andale Mono, which
+  every Mac has), size (9–24 pt) and line height (12–40 pt), and the grid's
+  font and size (10–16 pt, so values still fit the 28-point rows). A
+  preview under each draws sample text in the choice, the editor's with its
+  SQL colours, through a new `Preview` control. The editor reads its metrics
+  each render and keeps the line height for mapping clicks; the grid fits
+  new columns with its character-width estimate scaled to the size, while
+  widths already fitted or saved stay as they are. Tests: a GPUI test that
+  the preview grows by three lines' worth as the size and line height rise.
+  Checked in the dev app: 18 pt Monaco on 24 pt lines in the preview and in
+  the editor, with the caret landing where clicked; the font row was cut
+  off in the 760-point Settings window, so the label column and segment
+  padding were tightened until it fit. The scratch settings are back to the
+  defaults.
 
 - **2026-12-08** — Light and dark (S-064). Settings > Fonts & Themes has
   **Appearance**: Auto (default), Light or Dark, as a new segmented `Choice`

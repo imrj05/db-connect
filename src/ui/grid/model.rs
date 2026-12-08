@@ -6,6 +6,18 @@ use crate::export::{csv_field, Delimiter};
 
 /// design.md §8: values are mono 13px. Menlo's advance at 13px is about 7.8px.
 pub const CHAR_WIDTH: f32 = 7.8;
+
+/// The grid's font size in points, set from Settings; widths are fitted for it.
+static FONT_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(13);
+
+pub fn set_font_size(points: u32) {
+    FONT_SIZE.store(points.clamp(8, 24), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A character's advance at the grid's current font size.
+fn char_width() -> f32 {
+    CHAR_WIDTH * FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 13.0
+}
 /// Horizontal padding inside a cell, both sides together.
 pub const CELL_PADDING: f32 = 24.0;
 pub const MIN_COLUMN_WIDTH: f32 = 72.0;
@@ -104,7 +116,8 @@ fn content_width<'a>(
     max: f32,
 ) -> f32 {
     // Counting stops where the width would pass `max` anyway.
-    let cap = ((max - CELL_PADDING) / CHAR_WIDTH).ceil() as usize;
+    let char_width = char_width();
+    let cap = ((max - CELL_PADDING) / char_width).ceil() as usize;
     // Name, a gap of two, and the type in the header's smaller size (~0.85).
     let header = name.chars().count() as f32 + 2.0 + type_name.chars().count() as f32 * 0.85;
     let widest = values
@@ -115,7 +128,7 @@ fn content_width<'a>(
         })
         .fold(0.0, f32::max);
 
-    (header.max(widest) * CHAR_WIDTH + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, max)
+    (header.max(widest) * char_width + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, max)
 }
 
 /// A dragged or stepped width, kept where it can still be grabbed and read.
@@ -127,7 +140,7 @@ pub fn resized_width(width: f32) -> f32 {
 /// than three digits.
 pub fn gutter_width(rows: usize) -> f32 {
     let digits = rows.max(1).to_string().len().max(3);
-    digits as f32 * CHAR_WIDTH + 16.0
+    digits as f32 * char_width() + 16.0
 }
 
 /// The gutter without numbers: room for the selection bar and edit dots.
