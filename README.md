@@ -327,6 +327,11 @@ already fitted keep their width when the grid's size changes.
 an `UPDATE` or `DELETE` without a `WHERE` runs, on any database, local ones
 included. The dialog names the table, and nothing runs until you confirm.
 
+**Keymap**: click a command's shortcut and press a new one, with ⌘, ⌃ or ⌥.
+A shortcut another command or the app already uses is refused, and the
+pane says which. **Reset** puts the default back. Changes apply at once and
+are kept in `settings.json`.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

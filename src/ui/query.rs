@@ -41,13 +41,15 @@ actions!(query, [RunCurrent, RunAll, CancelRun, Save, FormatSql]);
 const CONTEXT: &str = "QueryView";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-enter", RunCurrent, Some(CONTEXT)),
-        KeyBinding::new("secondary-shift-enter", RunAll, Some(CONTEXT)),
-        KeyBinding::new("secondary-i", FormatSql, Some(CONTEXT)),
-        KeyBinding::new("secondary-.", CancelRun, Some(CONTEXT)),
-        KeyBinding::new("secondary-s", Save, Some(CONTEXT)),
-    ]);
+    let key = |id: &str| crate::keymap::keystroke_for(cx, id);
+    let bindings = [
+        KeyBinding::new(&key("run-current"), RunCurrent, Some(CONTEXT)),
+        KeyBinding::new(&key("run-all"), RunAll, Some(CONTEXT)),
+        KeyBinding::new(&key("format-sql"), FormatSql, Some(CONTEXT)),
+        KeyBinding::new(&key("cancel-run"), CancelRun, Some(CONTEXT)),
+        KeyBinding::new(&key("save-query"), Save, Some(CONTEXT)),
+    ];
+    cx.bind_keys(bindings);
 }
 
 pub(crate) fn shortcut(mac: &'static str, other: &'static str) -> &'static str {

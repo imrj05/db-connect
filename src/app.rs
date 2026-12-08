@@ -15,10 +15,6 @@ actions!(app, [OpenSettings, Quit]);
 
 /// The menu bar: the app menu with Settings and Quit.
 fn set_menus(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-q", Quit, None),
-    ]);
     cx.on_action(|_: &OpenSettings, cx| crate::ui::open_settings(cx));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![Menu {
@@ -31,8 +27,49 @@ fn set_menus(cx: &mut App) {
     }]);
 }
 
+/// The custom shortcuts the keymap was last built with.
+struct BoundKeymap(std::collections::BTreeMap<String, String>);
+
+impl gpui::Global for BoundKeymap {}
+
+/// Every key binding in the app: the defaults, with Settings > Keymap's
+/// custom shortcuts in place of theirs.
+fn bind_all_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-q", Quit, None),
+    ]);
+    crate::ui::bind_settings_keys(cx);
+    crate::ui::bind_text_field_keys(cx);
+    crate::ui::bind_workspace_keys(cx);
+    crate::ui::bind_grid_keys(cx);
+    crate::ui::bind_code_editor_keys(cx);
+    crate::ui::bind_query_keys(cx);
+    crate::ui::bind_query_history_keys(cx);
+    crate::ui::bind_saved_list_keys(cx);
+    crate::ui::bind_welcome_keys(cx);
+    crate::ui::bind_export_sheet_keys(cx);
+    crate::ui::bind_process_list_keys(cx);
+    crate::ui::bind_confirm_keys(cx);
+    let keymap = crate::settings::current(cx).keymap;
+    cx.set_global(BoundKeymap(keymap));
+}
+
+/// Builds the keymap again when the custom shortcuts changed. GPUI picks
+/// the latest binding of a keystroke, so the old one must go, not just be
+/// outranked.
+pub(crate) fn rebind_if_changed(cx: &mut App) {
+    let keymap = crate::settings::current(cx).keymap;
+    let bound = cx.try_global::<BoundKeymap>().map(|bound| &bound.0);
+    if bound.is_some_and(|bound| *bound != keymap) {
+        cx.clear_key_bindings();
+        bind_all_keys(cx);
+    }
+}
+
 /// Hands the settings that live outside views to where they act.
 fn apply_settings(cx: &mut App) {
+    rebind_if_changed(cx);
     let settings = cx.global::<crate::settings::Settings>();
     db::set_statement_timeout(std::time::Duration::from_secs(settings.query_timeout_secs));
     crate::ui::set_grid_font_size(settings.grid_font_size as u32);
@@ -225,18 +262,7 @@ pub fn run() {
             cx.observe_global::<crate::settings::Settings>(apply_settings)
                 .detach();
             set_menus(cx);
-            crate::ui::bind_settings_keys(cx);
-            crate::ui::bind_text_field_keys(cx);
-            crate::ui::bind_workspace_keys(cx);
-            crate::ui::bind_grid_keys(cx);
-            crate::ui::bind_code_editor_keys(cx);
-            crate::ui::bind_query_keys(cx);
-            crate::ui::bind_query_history_keys(cx);
-            crate::ui::bind_saved_list_keys(cx);
-            crate::ui::bind_welcome_keys(cx);
-            crate::ui::bind_export_sheet_keys(cx);
-            crate::ui::bind_process_list_keys(cx);
-            crate::ui::bind_confirm_keys(cx);
+            bind_all_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

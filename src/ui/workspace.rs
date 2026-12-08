@@ -227,23 +227,27 @@ impl PanelResize {
     }
 }
 
+/// Registers the workspace's keys; the rebindable ones come from Settings >
+/// Keymap.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("alt-secondary-s", ToggleSidebar, Some(CONTEXT)),
-        KeyBinding::new("alt-secondary-i", ToggleInspector, Some(CONTEXT)),
-        KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
-        KeyBinding::new("secondary-t", NewQuery, Some(CONTEXT)),
-        KeyBinding::new("secondary-p", OpenPalette, Some(CONTEXT)),
-        KeyBinding::new("secondary-shift-e", OpenExport, Some(CONTEXT)),
-        KeyBinding::new("secondary-k", OpenDatabase, Some(CONTEXT)),
-        KeyBinding::new("secondary-shift-k", OpenConnection, Some(CONTEXT)),
-        KeyBinding::new("secondary-l", JumpToColumn, Some(CONTEXT)),
-        KeyBinding::new("secondary-r", Reload, Some(CONTEXT)),
-        KeyBinding::new("secondary-f", ShowFilters, Some(CONTEXT)),
+    let key = |id: &str| crate::keymap::keystroke_for(cx, id);
+    let bindings = [
+        KeyBinding::new(&key("toggle-sidebar"), ToggleSidebar, Some(CONTEXT)),
+        KeyBinding::new(&key("toggle-inspector"), ToggleInspector, Some(CONTEXT)),
+        KeyBinding::new(&key("close-tab"), CloseTab, Some(CONTEXT)),
+        KeyBinding::new(&key("new-query"), NewQuery, Some(CONTEXT)),
+        KeyBinding::new(&key("palette"), OpenPalette, Some(CONTEXT)),
+        KeyBinding::new(&key("export"), OpenExport, Some(CONTEXT)),
+        KeyBinding::new(&key("open-database"), OpenDatabase, Some(CONTEXT)),
+        KeyBinding::new(&key("open-connection"), OpenConnection, Some(CONTEXT)),
+        KeyBinding::new(&key("jump-to-column"), JumpToColumn, Some(CONTEXT)),
+        KeyBinding::new(&key("reload"), Reload, Some(CONTEXT)),
+        KeyBinding::new(&key("filters"), ShowFilters, Some(CONTEXT)),
         // ⌘[ / ⌘] as in Finder and Xcode; Alt+arrows as in browsers elsewhere.
         KeyBinding::new(shortcut("cmd-[", "alt-left"), GoBack, Some(CONTEXT)),
         KeyBinding::new(shortcut("cmd-]", "alt-right"), GoForward, Some(CONTEXT)),
-    ]);
+    ];
+    cx.bind_keys(bindings);
 }
 
 /// The window's bounds as saved. Full screen is saved as windowed: opening

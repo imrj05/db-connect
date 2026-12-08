@@ -8,11 +8,12 @@
 use gpui::{
     actions, div, prelude::*, px, rgba, size, App, Bounds, Context, ElementId, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, SharedString, Subscription, TitlebarOptions,
-    StyledText, Window, WindowBounds, WindowOptions,
+    Keystroke, StyledText, WeakEntity, Window, WindowBounds, WindowOptions,
 };
 
 use super::components::{Checkbox, ListRow, TextField};
 use super::components::sql_highlights;
+use crate::keymap::{self, Command, COMMANDS};
 use crate::settings::{update_settings, Appearance, Settings, MONO_FONTS};
 use crate::theme::Theme;
 
@@ -98,6 +99,15 @@ pub enum Control {
         font: fn(&Settings) -> (String, u64, u64),
         sql: bool,
     },
+    /// A command's shortcut: click to record a new one.
+    Shortcut(&'static Command),
+}
+
+/// What the Keymap pane needs from the window to draw a shortcut row.
+struct Keys {
+    recording: Option<&'static str>,
+    notice: Option<(&'static str, String)>,
+    view: WeakEntity<SettingsWindow>,
 }
 
 fn font_index(name: &str) -> usize {
@@ -123,7 +133,7 @@ impl Item {
 
 /// Every setting, in the order the panes show them.
 pub fn items() -> Vec<Item> {
-    vec![
+    let mut items = vec![
         Item {
             pane: Pane::Appearance,
             id: "appearance",
@@ -354,14 +364,27 @@ pub fn items() -> Vec<Item> {
                 unit: "spaces",
             },
         },
-    ]
+    ];
+    items.extend(COMMANDS.iter().map(|command| Item {
+        pane: Pane::Keymap,
+        id: command.id,
+        label: command.label,
+        help: "",
+        control: Control::Shortcut(command),
+    }));
+    items
 }
 
 pub struct SettingsWindow {
     pane: Pane,
     search: Entity<TextField>,
     focus: FocusHandle,
+    /// The command whose new shortcut the next key press records.
+    recording: Option<&'static str>,
+    /// Why the last key pressed for a command wasn't taken.
+    notice: Option<(&'static str, String)>,
     _search_changed: Subscription,
+    _keys: Subscription,
 }
 
 impl Focusable for SettingsWindow {
@@ -409,12 +432,70 @@ impl SettingsWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextField::new("Search settings", cx));
         let search_changed = cx.observe(&search, |_, _, cx| cx.notify());
+        // While recording, the key press is the new shortcut: it is taken
+        // before any binding sees it, so ⌘W can be recorded, not obeyed.
+        let view = cx.entity().downgrade();
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            if view.read(cx).recording.is_none() {
+                return;
+            }
+            cx.stop_propagation();
+            let keystroke = event.keystroke.clone();
+            view.update(cx, |view, cx| view.record(&keystroke, cx));
+        });
         Self {
             pane: Pane::General,
             search,
             focus: cx.focus_handle(),
+            recording: None,
+            notice: None,
             _search_changed: search_changed,
+            _keys: keys,
         }
+    }
+
+    /// Starts recording a new shortcut for the command `id`.
+    pub fn start_recording(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.recording = Some(id);
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Takes `keystroke` as the recording command's new shortcut: Esc stops,
+    /// and a key without a modifier or one another command has is refused
+    /// with a reason, still recording.
+    pub fn record(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        let Some(id) = self.recording else {
+            return;
+        };
+        let modifiers = keystroke.modifiers;
+        let bare = !(modifiers.platform || modifiers.control || modifiers.alt || modifiers.shift);
+        if keystroke.key == "escape" && bare {
+            self.recording = None;
+            self.notice = None;
+            cx.notify();
+            return;
+        }
+        match keymap::normalize(&keystroke.unparse()) {
+            Err(reason) => self.notice = Some((id, reason)),
+            Ok(key) => {
+                let custom = crate::settings::current(cx).keymap;
+                match keymap::clash(&custom, id, &key) {
+                    Some(other) => {
+                        self.notice = Some((id, format!("{} is already {other}.", keymap::label(&key))))
+                    }
+                    None => {
+                        self.recording = None;
+                        self.notice = None;
+                        update_settings(cx, |settings| keymap::set(&mut settings.keymap, id, &key));
+                    }
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn query(&self, cx: &App) -> String {
@@ -453,7 +534,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    fn control(item: &Item, settings: &Settings, theme: Theme) -> gpui::AnyElement {
+    fn control(item: &Item, settings: &Settings, theme: Theme, keys: &Keys) -> gpui::AnyElement {
         match &item.control {
             Control::Toggle { get, set } => {
                 let (get, set) = (*get, *set);
@@ -612,6 +693,85 @@ impl SettingsWindow {
                     .child(styled)
                     .into_any_element()
             }
+            Control::Shortcut(command) => {
+                let command: &'static Command = command;
+                let recording = keys.recording == Some(command.id);
+                let custom = settings.keymap.contains_key(command.id);
+                let shown = if recording {
+                    "Press a shortcut…".to_string()
+                } else {
+                    keymap::label(&keymap::binding(&settings.keymap, command))
+                };
+                let view = keys.view.clone();
+                let record = div()
+                    .id(ElementId::Name(format!("shortcut-{}", command.id).into()))
+                    .min_w(px(96.0))
+                    .px_2()
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .text_sm()
+                    .text_center()
+                    .cursor_pointer()
+                    .when(recording, |button| {
+                        button.border_color(theme.accent).text_color(theme.accent)
+                    })
+                    .when(!recording, |button| {
+                        button
+                            .border_color(theme.border)
+                            .bg(theme.surface)
+                            .text_color(theme.text)
+                            .hover(move |style| style.bg(theme.hover))
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| view.start_recording(command.id, cx));
+                    })
+                    .child(shown);
+                let reset = custom.then(|| {
+                    div()
+                        .id(ElementId::Name(format!("shortcut-{}-reset", command.id).into()))
+                        .text_sm()
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            update_settings(cx, |settings| {
+                                settings.keymap.remove(command.id);
+                            })
+                        })
+                        .child("Reset")
+                });
+                let notice = keys
+                    .notice
+                    .as_ref()
+                    .filter(|(id, _)| *id == command.id)
+                    .map(|(_, text)| text.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(240.0))
+                                    .text_sm()
+                                    .text_color(theme.text)
+                                    .child(item.label),
+                            )
+                            .child(record)
+                            .children(reset),
+                    )
+                    .children(notice.map(|text| {
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.danger)
+                            .child(text)
+                    }))
+                    .into_any_element()
+            }
         }
     }
 }
@@ -622,6 +782,11 @@ impl Render for SettingsWindow {
         let query = self.query(cx);
         let shown = self.shown_pane(cx);
         let settings = cx.global::<Settings>().clone();
+        let keys = Keys {
+            recording: self.recording,
+            notice: self.notice.clone(),
+            view: cx.entity().downgrade(),
+        };
 
         let sidebar = div()
             .w(px(200.0))
@@ -682,7 +847,7 @@ impl Render for SettingsWindow {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(Self::control(&item, &settings, theme))
+                            .child(Self::control(&item, &settings, theme, &keys))
                             .when(!item.help.is_empty(), |row| {
                                 row.child(
                                     div()
@@ -778,6 +943,37 @@ mod tests {
         let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
         assert_eq!(saved.query_timeout_secs, 12);
         assert_eq!(cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs), 12);
+    }
+
+    #[gpui::test]
+    fn a_recorded_shortcut_is_saved_and_a_clash_is_refused(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window(cx);
+        view.update(cx, |view, cx| view.select(Pane::Keymap, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("setting-reload").is_some(), "Reload is listed");
+
+        let key = |text: &str| Keystroke::parse(text).unwrap();
+        view.update(cx, |view, cx| {
+            view.start_recording("reload", cx);
+            // ⌘T is New query tab's: refused, still recording.
+            view.record(&key("cmd-t"), cx);
+            assert_eq!(view.recording, Some("reload"));
+            let (_, notice) = view.notice.clone().unwrap();
+            assert_eq!(notice, "⌘T is already New query tab.");
+            // A bare letter isn't a shortcut.
+            view.record(&key("r"), cx);
+            assert!(view.notice.as_ref().unwrap().1.contains("⌘, ⌃ or ⌥"));
+            view.record(&key("alt-cmd-r"), cx);
+            assert_eq!(view.recording, None);
+        });
+        let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
+        assert_eq!(saved.keymap.get("reload").map(String::as_str), Some("alt-cmd-r"));
+
+        view.update(cx, |view, cx| {
+            view.start_recording("reload", cx);
+            view.record(&key("escape"), cx);
+            assert_eq!(view.recording, None, "Esc stops recording");
+        });
     }
 
     #[gpui::test]

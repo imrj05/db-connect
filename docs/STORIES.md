@@ -469,7 +469,7 @@ Screens: 36-settings-keymap.jpg
 Depends: S-060
 Acceptance:
 - [unit] Custom bindings override defaults and survive a restart; a clash is reported.
-Status: todo
+Status: done
 
 ## Later
 

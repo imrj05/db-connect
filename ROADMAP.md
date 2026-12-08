@@ -311,6 +311,7 @@ checkbox above.
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
+- [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
 - [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
 - [ ] Named font, spacing and radius tokens.
@@ -415,6 +416,28 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Change a shortcut (S-067). `keymap.rs` lists 16
+  commands (workspace and query tab) with their defaults; custom shortcuts
+  are saved in `settings.json` as command id → keystroke, and a command's
+  own default is stored as nothing. Settings > Keymap shows each with its
+  shortcut as a Mac menu writes it (⇧⌘K); clicking one records the next key
+  press through a keystroke interceptor, which takes it before any binding
+  does, so ⌘W is recorded rather than closing the window. Esc stops; a key
+  without ⌘, ⌃ or ⌥ is refused, and so is one another command or the app
+  (Quit, Copy…) already has, naming it ("⌘T is already New query tab.").
+  Reset goes back to the default. GPUI runs the most recently added binding
+  of a keystroke, so a change clears the keymap and binds everything again
+  from one `bind_all_keys`, with the custom shortcuts in place of the
+  defaults. Found in the dev app: a save from the Settings window didn't
+  redraw it until the next input, as with the appearance switch, because
+  the rebind ran from the settings observer and queued more window
+  refreshes; it now runs inside `update_settings`, before its redraw.
+  Tests: overrides, broken entries, clashes, modifiers, labels, a restart
+  through `SettingsFile`, and a GPUI test that records a clash, a bare key,
+  a valid key and Esc. Checked in the dev app: ⌥⌘R for Reload survived a
+  relaunch; with New query tab on ⌥⌘N, ⌘T opened nothing and ⌥⌘N opened
+  Query 3; Reset put both back.
 
 - **2026-12-08** — Warn before UPDATE or DELETE without WHERE (S-066).
   `sql::unbounded_write` reads a statement's tokens: an `UPDATE` or `DELETE

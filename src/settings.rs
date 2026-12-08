@@ -5,6 +5,7 @@
 //! at all is set aside as `settings.json.bad` rather than overwritten
 //! unseen, and the defaults are used.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,8 @@ pub struct Settings {
     pub grid_font_size: u64,
     /// Ask before an UPDATE or DELETE without WHERE runs, on any database.
     pub warn_unbounded_writes: bool,
+    /// Custom shortcuts, command id → keystroke (see `keymap.rs`).
+    pub keymap: BTreeMap<String, String>,
 }
 
 /// The monospaced fonts every Mac has, offered for the editor and the grid.
@@ -82,6 +85,7 @@ impl Default for Settings {
             grid_font: "Menlo".to_string(),
             grid_font_size: 13,
             warn_unbounded_writes: true,
+            keymap: BTreeMap::new(),
         }
     }
 }
@@ -158,9 +162,11 @@ pub fn update_settings(cx: &mut gpui::App, change: impl FnOnce(&mut Settings)) {
         }
     }
     cx.set_global(settings);
-    // Switch palettes before the redraw, so the window whose control was
-    // clicked doesn't draw one more frame in the old one.
+    // Switch palettes and rebuild the keymap before the redraw: done later,
+    // from the settings observer, the window that changed doesn't redraw
+    // until the next input reaches it.
     crate::theme::apply_appearance(cx);
+    crate::app::rebind_if_changed(cx);
     cx.refresh_windows();
 }
 
