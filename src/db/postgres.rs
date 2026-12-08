@@ -11,6 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 
+use super::engine::{Capabilities, Engine};
+
 use super::ssh::{self, SshConfig, SshError, Tunnel};
 
 /// How a PostgreSQL connection uses TLS.
@@ -257,13 +259,19 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// An open PostgreSQL connection.
+/// The engine-specific half of a [`Connection`]: its pool.
+#[derive(Clone)]
+pub(super) enum Backend {
+    Postgres(PgPool),
+}
+
+/// An open database connection.
 ///
 /// Cloning shares the pool, so a second handle can be handed to another view
 /// without opening more connections.
 #[derive(Clone)]
 pub struct Connection {
-    pool: PgPool,
+    backend: Backend,
     /// The SSH tunnel the pool connects through, kept open while any handle
     /// to the pool is.
     tunnel: Option<Arc<Tunnel>>,
@@ -300,7 +308,7 @@ impl Connection {
         if database.trim().is_empty() {
             return Err(ConfigError::MissingDatabase.into());
         }
-        let options = (*self.pool.connect_options()).clone().database(database);
+        let options = (*self.pool().connect_options()).clone().database(database);
         // Through the same tunnel, which the new pool keeps open too.
         Self::connect_with(options, self.tunnel.clone(), self.bootstrap.clone(), timeout).await
     }
@@ -354,7 +362,7 @@ impl Connection {
             Err(_) => Err(DbError::Timeout(timeout)),
             Ok(Err(error)) => Err(DbError::from_sqlx(error)),
             Ok(Ok(pool)) => Ok(Self {
-                pool,
+                backend: Backend::Postgres(pool),
                 tunnel,
                 bootstrap,
                 timeout: None,
@@ -369,7 +377,7 @@ impl Connection {
     /// change data is enforced by the database role the connection uses.
     pub async fn execute(&self, statement: &str) -> Result<u64, DbError> {
         let result = sqlx::query(statement)
-            .execute(&self.pool)
+            .execute(self.pool())
             .await
             .map_err(DbError::from_sqlx)?;
 
@@ -381,7 +389,7 @@ impl Connection {
     /// are replaced and the next read works without closing anything.
     pub async fn reconnect(&self) -> Result<(), DbError> {
         sqlx::query("select 1")
-            .execute(&self.pool)
+            .execute(self.pool())
             .await
             .map_err(DbError::from_sqlx)?;
         Ok(())
@@ -397,17 +405,34 @@ impl Connection {
         self.timeout
     }
 
+    /// The PostgreSQL pool, for the code that speaks PostgreSQL.
     pub(super) fn pool(&self) -> &PgPool {
-        &self.pool
+        match &self.backend {
+            Backend::Postgres(pool) => pool,
+        }
+    }
+
+    pub fn engine(&self) -> Engine {
+        match &self.backend {
+            Backend::Postgres(_) => Engine::Postgres,
+        }
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        self.engine().capabilities()
     }
 
     /// Closes the pool, cancelling in-flight reads and waiting for other work.
     pub async fn close(&self) {
-        self.pool.close().await;
+        match &self.backend {
+            Backend::Postgres(pool) => pool.close().await,
+        }
     }
 
     pub fn is_closed(&self) -> bool {
-        self.pool.is_closed()
+        match &self.backend {
+            Backend::Postgres(pool) => pool.is_closed(),
+        }
     }
 }
 
@@ -421,9 +446,11 @@ impl Connection {
             .port(9)
             .database("none");
         Self {
-            pool: PgPoolOptions::new()
-                .max_connections(1)
-                .connect_lazy_with(options),
+            backend: Backend::Postgres(
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy_with(options),
+            ),
             tunnel: None,
             bootstrap: "".into(),
             timeout: None,

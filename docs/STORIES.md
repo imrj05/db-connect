@@ -471,6 +471,135 @@ Acceptance:
 - [unit] Custom bindings override defaults and survive a restart; a clash is reported.
 Status: done
 
+## M8 More engines
+
+PostgreSQL is the only engine today: `Connection` wraps a Postgres pool and
+every catalog query is Postgres SQL. These stories put each engine behind the
+same `Connection`, with a capability list so the interface hides what an
+engine doesn't have (SQLite has no schemas, users or sessions; Redis has no
+tables). MySQL/MariaDB and SQLite use sqlx, which the app already depends on;
+MongoDB and Redis are not SQL and get their own browsers.
+
+### S-070 Put PostgreSQL behind an engine backend
+As the user, nothing changes: the app still connects to PostgreSQL. Inside,
+`Connection` dispatches to a backend per engine, and each engine says what it
+supports.
+Acceptance:
+- [unit] Every existing test passes, and each engine's capabilities are listed.
+- [live] The PostgreSQL live suite passes unchanged.
+Status: done
+
+### S-071 Pick an engine for a new connection
+As the user, I pick PostgreSQL, MySQL, MariaDB, SQLite, MongoDB or Redis
+first, and the sheet shows that engine's fields (a file for SQLite; host,
+port and user for servers). Welcome rows carry the engine's badge.
+Screens: 05-driver-picker.jpg, 06-pg-connection.jpg
+Depends: S-070
+Acceptance:
+- [unit] A profile saved before engines existed loads as PostgreSQL.
+- [snap] The picker, and the SQLite sheet with its file field.
+Status: todo
+
+### S-072 Open a SQLite file and browse it
+As the user, I open a `.sqlite` or `.db` file and see its tables and views,
+open one in the grid, sort, filter and page it.
+Depends: S-071
+Acceptance:
+- [live] A scratch file's tables list, page and count, with NULLs and blobs shown.
+Status: todo
+
+### S-073 Run SQL on SQLite
+As the user, I run statements on a SQLite file in the editor, with results,
+messages, history and the same write guard by environment.
+Depends: S-072
+Acceptance:
+- [live] A write on a staging file waits for confirmation; on a local one it commits.
+Status: todo
+
+### S-074 Edit rows and see the structure of a SQLite table
+As the user, I edit, add and delete rows, and see the columns, indexes and
+`CREATE` statement of a SQLite table.
+Depends: S-072
+Acceptance:
+- [live] An edit commits; a table without a primary key is edited by `rowid`.
+- [unit] Names are quoted with `"` and values bound, never pasted.
+Status: todo
+
+### S-075 Connect to MySQL or MariaDB
+As the user, I connect to MySQL or MariaDB with a password, TLS, an SSH
+tunnel, or a `mysql://` URL.
+Depends: S-071
+Acceptance:
+- [live] Connect to the scratch MySQL server; a wrong port says so.
+- [unit] `mysql://` URLs fill the sheet.
+Status: todo
+
+### S-076 Browse MySQL databases and tables
+As the user, I see the server's databases and their tables and views, open
+one in the grid, and sort, filter and page it.
+Depends: S-075
+Acceptance:
+- [live] Tables list with their columns and keys; a page reads with NULLs, dates and decimals as text.
+- [unit] Names are quoted with backticks.
+Status: todo
+
+### S-077 Run SQL on MySQL
+As the user, I run statements on MySQL with the statement timeout, cancel
+and the write guard.
+Depends: S-076
+Acceptance:
+- [live] A long `SELECT SLEEP(5)` stops at a 1-second timeout and can be cancelled.
+Status: todo
+
+### S-078 Edit MySQL rows and see a table's structure
+As the user, I edit, add and delete rows, and see the columns, indexes and
+`SHOW CREATE TABLE` of a MySQL table, and the process list.
+Depends: S-076
+Acceptance:
+- [live] An edit commits; the DDL tab shows `SHOW CREATE TABLE`; a query is killed from the process list.
+Status: todo
+
+### S-079 Design the MongoDB and Redis browsers
+As the user of a document or key-value store, I get screens that fit it: a
+collection of documents, and a key list by pattern with each key's type.
+Depends: S-071
+Acceptance:
+- [manual] `docs/design-nosql.md` sketches both browsers, their words and keys, and is agreed.
+Status: todo
+
+### S-080 Browse MongoDB collections
+As the user, I connect with a `mongodb://` URL, see databases and
+collections, and page a collection's documents as a grid or as JSON with a
+filter.
+Depends: S-079
+Acceptance:
+- [live] A scratch collection pages; a `{"status": "paid"}` filter narrows it.
+Status: todo
+
+### S-081 Edit MongoDB documents
+As the user, I edit a document as JSON, add one and delete one, with the
+confirmation by environment.
+Depends: S-080
+Acceptance:
+- [live] An edited document is replaced by `_id`; invalid JSON is refused with its position.
+Status: todo
+
+### S-082 Browse Redis keys
+As the user, I connect to Redis, list keys by pattern with their type and
+TTL, and see a value by type (string, hash, list, set, sorted set).
+Depends: S-079
+Acceptance:
+- [live] `SCAN` pages through scratch keys; each type's value shows.
+Status: todo
+
+### S-083 Edit Redis keys
+As the user, I set a string, change a hash field, set or clear a TTL, and
+delete a key, with the confirmation by environment.
+Depends: S-082
+Acceptance:
+- [live] Each change shows on the next read; deleting asks first on staging.
+Status: todo
+
 ## Later
 
 - Import CSV, JSON or an SQL dump into a table (File > Import).
@@ -479,7 +608,6 @@ Status: done
 - ER diagram (Tools > Show Diagram).
 - Split pane right, and more than one workspace in a window.
 - Query parameters (`:name` variables) in the editor.
-- MySQL and SQLite drivers (05-driver-picker.jpg's other engines).
 - Metrics board: pinned charts that refresh (29-metrics-board.jpg).
 
 ## Dropped

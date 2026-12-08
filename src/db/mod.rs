@@ -6,6 +6,7 @@
 mod alter;
 mod constraints;
 mod ddl;
+mod engine;
 mod metadata;
 mod postgres;
 mod query;
@@ -21,6 +22,7 @@ mod write;
 pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};
 pub use constraints::{Check, Trigger};
 pub use ddl::TableDdl;
+pub use engine::{Capabilities, Engine};
 pub use metadata::{
     Column, ForeignKey, Function, StructureColumn, Table, TableColumns, TableIndex, TableKind,
     CATALOG_COLUMN_LIMIT,

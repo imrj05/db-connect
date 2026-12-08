@@ -311,6 +311,7 @@ checkbox above.
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
+- [x] Engines behind one `Connection`, with capabilities per engine (S-070, 2026-12-08).
 - [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
 - [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
@@ -416,6 +417,18 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Engine backends (S-070), the first of milestone M8 (more
+  engines: MySQL/MariaDB, SQLite, MongoDB and Redis; stories S-070 to
+  S-083). `db::Engine` names the six engines with their label, badge and
+  default port, and `Capabilities` says what each has (SQL, schemas,
+  databases, sessions, triggers, row edits, a server or a file, TLS, SSH),
+  so the interface can hide what an engine lacks in one place.
+  `Connection` now holds a `Backend` instead of a bare `PgPool`; the
+  PostgreSQL code reaches its pool through one accessor, so each new engine
+  must say what it does there. Nothing a person sees changed. Tests: the
+  capability table and the engine names; the PostgreSQL live suite is
+  unchanged (38 pass, the known trust-auth case aside).
 
 - **2026-12-08** — Change a shortcut (S-067). `keymap.rs` lists 16
   commands (workspace and query tab) with their defaults; custom shortcuts
