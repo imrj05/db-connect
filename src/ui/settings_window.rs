@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::components::{Checkbox, ListRow, TextField};
-use crate::settings::{update_settings, Settings};
+use crate::settings::{update_settings, Appearance, Settings};
 use crate::theme::Theme;
 
 const CONTEXT: &str = "Settings";
@@ -84,6 +84,12 @@ pub enum Control {
         step: u64,
         unit: &'static str,
     },
+    /// One of a few named options, shown side by side.
+    Choice {
+        options: &'static [&'static str],
+        get: fn(&Settings) -> usize,
+        set: fn(&mut Settings, usize),
+    },
 }
 
 pub struct Item {
@@ -106,6 +112,27 @@ impl Item {
 /// Every setting, in the order the panes show them.
 pub fn items() -> Vec<Item> {
     vec![
+        Item {
+            pane: Pane::Appearance,
+            id: "appearance",
+            label: "Appearance",
+            help: "Auto follows the system's light or dark look.",
+            control: Control::Choice {
+                options: &["Auto", "Light", "Dark"],
+                get: |settings| match settings.appearance {
+                    Appearance::Auto => 0,
+                    Appearance::Light => 1,
+                    Appearance::Dark => 2,
+                },
+                set: |settings, index| {
+                    settings.appearance = match index {
+                        1 => Appearance::Light,
+                        2 => Appearance::Dark,
+                        _ => Appearance::Auto,
+                    }
+                },
+            },
+        },
         Item {
             pane: Pane::General,
             id: "query-timeout",
@@ -249,6 +276,7 @@ pub fn open_settings(cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
+            crate::theme::follow_system(window);
             let view = cx.new(SettingsWindow::new);
             let search = view.read(cx).search.clone();
             window.focus(&search.focus_handle(cx));
@@ -390,6 +418,58 @@ impl SettingsWindow {
                         value < max,
                     ))
                     .child(div().text_sm().text_color(theme.text_muted).child(*unit))
+                    .into_any_element()
+            }
+            Control::Choice { options, get, set } => {
+                let (get, set) = (*get, *set);
+                let chosen = get(settings);
+                let segments = options.iter().enumerate().map(|(index, option)| {
+                    let on = index == chosen;
+                    div()
+                        .id(ElementId::Name(
+                            format!("setting-{}-{}", item.id, option.to_lowercase()).into(),
+                        ))
+                        .px_3()
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(on, |segment| {
+                            segment
+                                .bg(theme.accent)
+                                .text_color(theme.accent_text)
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!on, |segment| {
+                            segment
+                                .text_color(theme.text)
+                                .hover(move |style| style.bg(theme.hover))
+                        })
+                        .on_click(move |_, _, cx| update_settings(cx, |settings| set(settings, index)))
+                        .child(*option)
+                });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .text_sm()
+                            .text_color(theme.text)
+                            .child(item.label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(2.0))
+                            .p(px(2.0))
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.surface)
+                            .children(segments),
+                    )
                     .into_any_element()
             }
         }

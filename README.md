@@ -317,6 +317,9 @@ typed. **Close brackets and quotes** (on by default) adds the closer for
 type. **Indent with tabs** makes Tab insert a tab instead of spaces, and
 **Tab width** (2) is both the number of spaces and how wide a tab is drawn.
 
+**Fonts & Themes**: **Appearance** is Auto (follow the system as it
+changes), Light or Dark, and applies to every window at once.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

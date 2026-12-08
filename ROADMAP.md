@@ -310,7 +310,8 @@ checkbox above.
 - [x] Row numbers count from the page's first row, not from 1 on every page
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
-- [ ] Dark theme from the same tokens; named font, spacing and radius tokens.
+- [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
+- [ ] Named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
 
 **Not built: Phase 5 and platform**
@@ -412,6 +413,25 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Light and dark (S-064). Settings > Fonts & Themes has
+  **Appearance**: Auto (default), Light or Dark, as a new segmented `Choice`
+  control. `Theme` gained `light()` and `dark()`, and `Theme::default()`
+  reads a process-wide flag, so the 52 places that ask for the theme as they
+  draw follow without plumbing. Every window watches its own appearance, so
+  Auto follows the system as it changes. Icons are tinted as assets load and
+  GPUI caches them by path, so dark icons are served from `icons/dark/…`.
+  Syntax colours became their own tokens (`code_keyword`, `code_string`):
+  the blue accent is too dark to read as text on the dark canvas. Tests:
+  WCAG contrast checks on 15 text and selection pairs in both themes, which
+  caught muted sidebar text at 4.4:1 in the light theme (now `0x646b78`,
+  4.8:1). A bug found in the dev app: choosing Dark in Settings redrew that
+  window in the old palette, because the theme flipped in the settings
+  observer, after the redraw; `update_settings` now applies it first.
+  Checked in the dev app: Welcome, the workspace, the orders grid and the
+  editor in dark, a live switch to Light and back, and Auto coming up dark
+  at launch on a dark system. A window hidden behind another one keeps its
+  old look until it is uncovered, as macOS doesn't redraw it before then.
 
 - **2026-12-08** — Editor behaviour (S-063). Settings > Editor has
   **Uppercase keywords** (off), **Close brackets and quotes** (on), **Indent

@@ -159,8 +159,8 @@ pub fn bind_keys(cx: &mut App) {
 /// The colour a token is drawn in (design.md §15).
 fn token_color(kind: TokenKind, theme: Theme) -> Option<Hsla> {
     match kind {
-        TokenKind::Keyword | TokenKind::Parameter => Some(theme.accent.into()),
-        TokenKind::String => Some(theme.danger.into()),
+        TokenKind::Keyword | TokenKind::Parameter => Some(theme.code_keyword.into()),
+        TokenKind::String => Some(theme.code_string.into()),
         TokenKind::Number => Some(theme.text_muted.into()),
         TokenKind::Comment => Some(theme.text_subtle.into()),
         _ => None,

@@ -35,6 +35,7 @@ fn set_menus(cx: &mut App) {
 fn apply_settings(cx: &mut App) {
     let settings = cx.global::<crate::settings::Settings>();
     db::set_statement_timeout(std::time::Duration::from_secs(settings.query_timeout_secs));
+    crate::theme::apply_appearance(cx);
 }
 
 /// design.md §3: the window's minimum size.
@@ -143,6 +144,7 @@ pub(crate) fn open_workspace(target: Target, connection: Connection, cx: &mut Ap
     let bounds = window_bounds(&stores.state.borrow(), cx);
     let title = window_title(&target);
     let result = cx.open_window(workspace_options(bounds, title), |window, cx| {
+        crate::theme::follow_system(window);
         cx.new(|cx| Workspace::new(stores, connection.clone(), target, window, cx))
     });
     if result.is_err() {
@@ -199,7 +201,10 @@ fn open_welcome(launch: bool, cx: &mut App) -> Result<()> {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(ConnectionForm::new),
+        |window, cx| {
+            crate::theme::follow_system(window);
+            cx.new(ConnectionForm::new)
+        },
     )?;
     #[cfg(debug_assertions)]
     handle.update(cx, |form, _, cx| form.prepare_for_development(launch, cx))?;
@@ -210,7 +215,7 @@ fn open_welcome(launch: bool, cx: &mut App) -> Result<()> {
 
 pub fn run() {
     Application::new()
-        .with_assets(Assets::new(Theme::default()))
+        .with_assets(Assets::new(Theme::light()))
         .run(|cx| {
             let file = SettingsFile::default_location();
             cx.set_global(file.load());

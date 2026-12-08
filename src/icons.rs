@@ -96,7 +96,10 @@ const ALL: [IconKind; 23] = [
 impl IconKind {
     /// The asset path for this icon, for `svg().path(..)`.
     pub fn path(self, tone: IconTone) -> SharedString {
-        format!("icons/{}/{}.svg", tone.name(), self.name()).into()
+        // Dark icons get their own paths, so neither tint is served from the
+        // other's cache.
+        let look = if crate::theme::is_dark() { "dark/" } else { "" };
+        format!("icons/{look}{}/{}.svg", tone.name(), self.name()).into()
     }
 
     fn name(self) -> &'static str {
@@ -249,6 +252,10 @@ impl AssetSource for Assets {
         let Some(rest) = path.strip_prefix("icons/") else {
             return Ok(None);
         };
+        let (rest, theme) = match rest.strip_prefix("dark/") {
+            Some(rest) => (rest, Theme::dark()),
+            None => (rest, self.theme),
+        };
         let Some((tone, file)) = rest.split_once('/') else {
             return Ok(None);
         };
@@ -260,7 +267,7 @@ impl AssetSource for Assets {
             return Ok(None);
         };
 
-        let svg = tint(icon.svg(), tone.color(self.theme));
+        let svg = tint(icon.svg(), tone.color(theme));
         Ok(Some(Cow::Owned(svg.into_bytes())))
     }
 

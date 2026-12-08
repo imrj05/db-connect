@@ -442,7 +442,7 @@ Depends: S-060
 Acceptance:
 - [snap] Welcome, the workspace and the editor in dark mode.
 - [unit] Both themes pass the contrast checks on text and selection tokens.
-Status: todo
+Status: done
 
 ### S-065 Choose the editor and grid fonts
 As the user, I choose the font, size and line height for the editor and the

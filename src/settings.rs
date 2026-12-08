@@ -15,9 +15,21 @@ use crate::storage::{data_dir, write_atomically};
 
 const FILE_NAME: &str = "settings.json";
 
+/// Light, dark, or whichever the system uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Light, dark, or following the system.
+    pub appearance: Appearance,
     /// Seconds a statement may run before the server stops it.
     pub query_timeout_secs: u64,
     /// Ping idle connections so firewalls and the server don't drop them.
@@ -42,6 +54,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: Appearance::Auto,
             query_timeout_secs: 30,
             keep_alive: true,
             striped_rows: false,
@@ -127,6 +140,9 @@ pub fn update_settings(cx: &mut gpui::App, change: impl FnOnce(&mut Settings)) {
         }
     }
     cx.set_global(settings);
+    // Switch palettes before the redraw, so the window whose control was
+    // clicked doesn't draw one more frame in the old one.
+    crate::theme::apply_appearance(cx);
     cx.refresh_windows();
 }
 
