@@ -311,6 +311,7 @@ checkbox above.
   (table and query results; S-062, 2026-12-07).
 - [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
+- [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
 - [ ] Named font, spacing and radius tokens.
 - [ ] Open design decisions: fonts, grid density, monospace tree (§16).
@@ -414,6 +415,23 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-08** — Warn before UPDATE or DELETE without WHERE (S-066).
+  `sql::unbounded_write` reads a statement's tokens: an `UPDATE` or `DELETE
+  FROM` with no `WHERE` at the top level (one inside a subquery doesn't
+  count; strings and comments are skipped) gives back its table. Before a
+  run starts, the query tab looks for one; if it finds one it holds the
+  whole run in the same `Confirm` state a held write uses, so the workspace
+  asks with the confirmation modal. The modal says "This deletes every row
+  of orders", why, and the environment, and confirms with "Delete every
+  row" or "Update every row"; confirming runs the statements read-write.
+  This happens on local databases too, and on unlocked production; a locked
+  window refuses the write anyway, so it isn't asked there. Settings >
+  Security turns it off. A statement starting with `WITH` isn't looked into.
+  Tests: flagged and unflagged statements, subqueries, comments and strings,
+  and the modal's wording. Checked in the dev app: `delete from invoices` on
+  the staging scratch profile opened the modal naming invoices; Cancel left
+  "Not run", and the table still had its 2 rows.
 
 - **2026-12-08** — Editor and grid fonts (S-065). Settings > Fonts & Themes
   picks the editor's font (Menlo, Monaco, Courier New or Andale Mono, which

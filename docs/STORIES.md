@@ -460,7 +460,7 @@ Screens: 34-settings-security.jpg
 Acceptance:
 - [unit] `update t set x = 1` and `delete from t` are flagged; `… where …` is not.
 - [self] The confirmation modal names the table.
-Status: todo
+Status: done
 
 ### S-067 Change a shortcut
 As the user, I record a new shortcut for a command in the Keymap pane, or

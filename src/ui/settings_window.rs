@@ -146,6 +146,16 @@ pub fn items() -> Vec<Item> {
             },
         },
         Item {
+            pane: Pane::Security,
+            id: "warn-unbounded-writes",
+            label: "Warn before changing every row",
+            help: "Ask before an UPDATE or DELETE without WHERE runs, even on a local database.",
+            control: Control::Toggle {
+                get: |settings| settings.warn_unbounded_writes,
+                set: |settings, value| settings.warn_unbounded_writes = value,
+            },
+        },
+        Item {
             pane: Pane::Appearance,
             id: "editor-font",
             label: "Editor font",

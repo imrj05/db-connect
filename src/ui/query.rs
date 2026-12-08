@@ -28,6 +28,7 @@ use super::grid::ResultGrid;
 use crate::db::{self, Access, Connection};
 use crate::icons::{IconKind, IconTone};
 use crate::profiles::{Environment, WriteGuard};
+use crate::sql::{unbounded_write, UnboundedWrite};
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
 use super::chart_view::{series_color, ChartPlot};
@@ -337,6 +338,8 @@ pub struct PendingWrite {
     pub total: usize,
     /// The whole run, for the history.
     pub sql: String,
+    /// Held before anything ran, because a statement changes every row.
+    pub unbounded: Option<UnboundedWrite>,
 }
 
 /// "This statement writes to app", or "Statement 2 of 3 writes to app".
@@ -374,8 +377,44 @@ pub fn confirm_text(
     format!("{what}{before} Nothing has been written yet. Running commits {these}.")
 }
 
+/// The modal that asks before a run with an UPDATE or DELETE without WHERE:
+/// it names the table, and its verb says what happens to the rows.
+pub fn unbounded_request(
+    environment: Environment,
+    database: &str,
+    pending: &PendingWrite,
+    write: &UnboundedWrite,
+) -> Request {
+    let (does, verb) = match write.verb {
+        "DELETE" => ("deletes", "Delete every row"),
+        _ => ("updates", "Update every row"),
+    };
+    let these = if pending.pieces.len() > 1 {
+        format!("these {} statements, in order", pending.pieces.len())
+    } else {
+        "it".to_string()
+    };
+    Request {
+        title: format!("This {does} every row of {}", write.table),
+        message: format!(
+            "The {} has no WHERE clause, so it applies to all of {} in {database}, a {} \
+             database. Nothing has run yet. Running commits {these}.",
+            write.verb,
+            write.table,
+            environment.label().to_lowercase(),
+        ),
+        statements: pending.pieces.clone(),
+        verb: verb.to_string(),
+        copy: true,
+        blocked: None,
+    }
+}
+
 /// The modal that asks before a held write runs: every statement left.
 pub fn write_request(environment: Environment, database: &str, pending: &PendingWrite) -> Request {
+    if let Some(write) = &pending.unbounded {
+        return unbounded_request(environment, database, pending, write);
+    }
     Request {
         title: writes_heading(pending.statement, pending.total, database),
         message: confirm_text(
@@ -1386,6 +1425,25 @@ impl QueryView {
 
         let sql = sent_text(&pieces);
         self.messages.clear();
+        // An UPDATE or DELETE without WHERE asks first, wherever it runs. A
+        // locked window refuses writes anyway, so it isn't asked there.
+        let warn = crate::settings::current(cx).warn_unbounded_writes;
+        if warn && self.guard() != WriteGuard::Locked {
+            if let Some(write) = pieces.iter().find_map(|piece| unbounded_write(piece)) {
+                self.show_result(None, cx);
+                let total = pieces.len();
+                self.status = Status::Confirm(PendingWrite {
+                    pieces,
+                    statement: 1,
+                    total,
+                    sql,
+                    unbounded: Some(write),
+                });
+                cx.emit(WriteHeld);
+                cx.notify();
+                return;
+            }
+        }
         self.start(pieces, sql, 1, first_access(self.guard()), cx);
     }
 
@@ -1530,6 +1588,7 @@ impl QueryView {
                 statement,
                 total,
                 sql,
+                unbounded: None,
             }),
         };
         if matches!(self.status, Status::Confirm(_)) {
@@ -1544,7 +1603,7 @@ impl QueryView {
         let database = self.database.clone();
         let (heading, body) = match &self.status {
             Status::Confirm(pending) => (
-                writes_heading(pending.statement, pending.total, &database),
+                write_request(self.environment, &database, pending).title,
                 "Nothing has been written. Run it or cancel in the dialog.".to_string(),
             ),
             Status::Locked { statement, total } => (
@@ -2156,12 +2215,29 @@ mod tests {
             statement: 2,
             total: 3,
             sql: "select 0;\ndelete from invoices;\nselect 1;".to_string(),
+            unbounded: None,
         };
         let request = write_request(Environment::Staging, "billing", &pending);
         assert_eq!(request.title, "Statement 2 of 3 writes to billing");
         assert_eq!(request.statements, pending.pieces);
         assert_eq!(request.verb, "Run on billing");
         assert!(request.message.contains("staging"));
+    }
+
+    #[test]
+    fn a_write_to_every_row_names_its_table() {
+        let pending = PendingWrite {
+            pieces: vec!["delete from orders".to_string()],
+            statement: 1,
+            total: 1,
+            sql: "delete from orders".to_string(),
+            unbounded: unbounded_write("delete from orders"),
+        };
+        let request = write_request(Environment::Local, "shop", &pending);
+        assert_eq!(request.title, "This deletes every row of orders");
+        assert_eq!(request.verb, "Delete every row");
+        assert!(request.message.contains("no WHERE clause"), "{}", request.message);
+        assert!(request.message.contains("a local database"), "{}", request.message);
     }
 
     #[test]

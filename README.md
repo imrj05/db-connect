@@ -323,6 +323,10 @@ The editor's font, size and line height, and the grid's font and size, can
 be changed too; a preview shows each choice before you use it. Columns
 already fitted keep their width when the grid's size changes.
 
+**Security**: **Warn before changing every row** (on by default) asks before
+an `UPDATE` or `DELETE` without a `WHERE` runs, on any database, local ones
+included. The dialog names the table, and nothing runs until you confirm.
+
 ## PostgreSQL connections and queries
 
 Choose a **TLS** mode per profile. Use **Verify full** for remote servers: it

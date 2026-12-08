@@ -56,6 +56,8 @@ pub struct Settings {
     /// The data grid's font and size (points).
     pub grid_font: String,
     pub grid_font_size: u64,
+    /// Ask before an UPDATE or DELETE without WHERE runs, on any database.
+    pub warn_unbounded_writes: bool,
 }
 
 /// The monospaced fonts every Mac has, offered for the editor and the grid.
@@ -79,6 +81,7 @@ impl Default for Settings {
             editor_line_height: 20,
             grid_font: "Menlo".to_string(),
             grid_font_size: 13,
+            warn_unbounded_writes: true,
         }
     }
 }
