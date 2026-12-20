@@ -8,7 +8,7 @@ use crate::icons::Assets;
 use crate::settings::SettingsFile;
 use crate::storage::target_key;
 use crate::theme::Theme;
-use crate::ui::{ConnectionForm, Gallery, Target, Workspace, WorkspaceStores};
+use crate::ui::{ConnectionForm, Gallery, PendingQuit, Target, Workspace, WorkspaceStores};
 use crate::workspace_state::{place_window, Rect, WindowMode, WorkspaceState};
 
 actions!(app, [OpenSettings, Quit]);
@@ -16,7 +16,7 @@ actions!(app, [OpenSettings, Quit]);
 /// The menu bar: the app menu with Settings and Quit.
 fn set_menus(cx: &mut App) {
     cx.on_action(|_: &OpenSettings, cx| crate::ui::open_settings(cx));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| request_quit(cx));
     cx.set_menus(vec![Menu {
         name: "DB Connect".into(),
         items: vec![
@@ -166,6 +166,52 @@ fn workspaces(cx: &App) -> impl Iterator<Item = WindowHandle<Workspace>> {
     cx.windows()
         .into_iter()
         .filter_map(|window| window.downcast())
+}
+
+/// Quits directly when every workspace is clean, or asks in one workspace
+/// before discarding edits collected from all of them.
+pub(crate) fn request_quit(cx: &mut App) {
+    let active = cx
+        .active_window()
+        .and_then(|window| window.downcast::<Workspace>());
+    let mut total = PendingQuit::default();
+    let mut first_pending = None;
+    for handle in workspaces(cx) {
+        let pending = handle
+            .update(cx, |workspace, _window, cx| workspace.pending_for_quit(cx))
+            .unwrap_or_default();
+        if pending.changes > 0 || pending.saving {
+            if first_pending.is_none() {
+                first_pending = Some(handle);
+            }
+            total.changes += pending.changes;
+            total.tables += pending.tables;
+            total.saving |= pending.saving;
+        }
+    }
+    if total.changes == 0 && !total.saving {
+        cx.quit();
+        return;
+    }
+    let Some(handle) = active.or(first_pending) else {
+        cx.quit();
+        return;
+    };
+    let _ = handle.update(cx, |workspace, window, cx| {
+        workspace.ask_quit(total, window, cx);
+        window.activate_window();
+    });
+}
+
+/// Drops edits in every other workspace after the quit prompt is confirmed.
+pub(crate) fn finish_quit(cx: &mut App, current: Option<gpui::AnyWindowHandle>) {
+    for handle in workspaces(cx) {
+        if Some(gpui::AnyWindowHandle::from(handle)) == current {
+            continue;
+        }
+        let _ = handle.update(cx, |workspace, _, cx| workspace.discard_for_quit(cx));
+    }
+    cx.quit();
 }
 
 pub(crate) fn open_workspace(target: Target, connection: Connection, cx: &mut App) -> Result<()> {

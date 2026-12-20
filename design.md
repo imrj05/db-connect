@@ -349,7 +349,7 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   **Built 2026-12-05** (`src/ui/export_sheet.rs`, writers in `src/export.rs`):
   760×480, 56px from the top over a 12% dim, opened by `⇧⌘E`, the toolbar's
   `arrow-up-tray`, or the palette. Left (280px): **Current view** (the front
-  table with its filters and sort, or a query tab's shown rows) above the
+  table with its filters and sort, or all rows fetched by a query) above the
   **Tables** tree: schemas with a chevron, a tri-state `Checkbox` and "2 of 9",
   tables indented. Ticking in the tree leaves Current view. Right: format tabs as
   a segmented control, then that format's options (header row, separator and
@@ -527,8 +527,10 @@ Rules the engine already enforces (`src/sql/completion.rs`): 50-suggestion cap,
 case-insensitive prefix ranking, one suggestion per column name when several tables are
 in scope, and `*` only for a qualified table.
 
-**Query history.** Each run is recorded with its text, connection, database,
-duration, row count, and outcome. The sidebar's History tab lists them newest first;
+**Query history.** By default, each run is recorded with its text, connection,
+database, duration, row count, and outcome. Turning off **Settings > Security >
+Record query history** stops new entries without clearing history or disabling
+drafts. The sidebar's History tab lists recorded runs newest first;
 Enter re-opens one in a new SQL tab, and nothing re-runs without `⌘↵`.
 
 | Part | Spec |

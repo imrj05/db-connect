@@ -57,6 +57,8 @@ pub struct Settings {
     /// The data grid's font and size (points).
     pub grid_font: String,
     pub grid_font_size: u64,
+    /// Keep completed SQL runs in the History sidebar and on disk.
+    pub record_query_history: bool,
     /// Ask before an UPDATE or DELETE without WHERE runs, on any database.
     pub warn_unbounded_writes: bool,
     /// Custom shortcuts, command id → keystroke (see `keymap.rs`).
@@ -84,6 +86,7 @@ impl Default for Settings {
             editor_line_height: 20,
             grid_font: "Menlo".to_string(),
             grid_font_size: 13,
+            record_query_history: true,
             warn_unbounded_writes: true,
             keymap: BTreeMap::new(),
         }
@@ -199,6 +202,7 @@ mod tests {
         .unwrap();
         let settings = SettingsFile::in_dir(dir.path()).load();
         assert_eq!(settings.query_timeout_secs, 9);
+        assert!(settings.record_query_history);
         assert!(settings.keep_alive, "a missing field takes its default");
     }
 

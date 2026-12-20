@@ -10,12 +10,14 @@ Update this file in the same change that lands a feature: tick the box, add a li
 to [Progress log](#progress-log), and move anything newly blocked into
 [Known gaps](#known-gaps-and-risks).
 
-## Where things stand — 2026-12-05
+## Where things stand — 2026-12-13
 
-DB Connect is a **native PostgreSQL client**. It browses schemas and tables
-read-only, shows filtered rows, and runs SQL with completion, history, drafts, and
-saved queries. SQL that writes is guarded by the connection's environment:
-production opens read-only behind a per-window lock, and staging asks first. Profiles use the OS credential store and can specify TLS.
+DB Connect is a native **PostgreSQL, MySQL, MariaDB and SQLite** client.
+It browses tables, edits rows and runs SQL. Staging asks before writes and
+production opens locked. Column and index editing is PostgreSQL-only.
+MariaDB uses the MySQL driver and still needs a live test run.
+
+See [Remaining work](#remaining-work) for the current backlog.
 
 The table below distinguishes automated coverage from hands-on UI checks.
 
@@ -26,20 +28,17 @@ The table below distinguishes automated coverage from hands-on UI checks.
 | PostgreSQL connect / close / timeout | implemented, tested at the library level |
 | Connection form (connect / disconnect / errors) | observed against PostgreSQL 16 |
 | Explorer (schemas, tables, views) | reads and renders them; expand click not exercised |
-| Table data grid | read-only, filtered and sorted on the server; 1,000-row pages for tables with a usable primary key. Ordering verified against PostgreSQL 16 and header keyboard behavior checked in GPUI's test harness; columns resize by drag, double-click fit and keyboard, driven on macOS |
-| SQL queries | editor with completion, run current / all, one transaction per statement, history, drafts and saved queries kept on disk |
+| Table data grid | Server-side filtering and sorting, paging, pending row edits, SQL preview, commit and discard. Columns resize by drag, double-click and keyboard. |
+| SQL queries | Completion, run current / all, configurable row limit, 300-row pages, optional history, drafts and saved queries. |
 | Production safety | read-only production with a per-window lock, staging confirmation in a modal, local/dev writes; locked, unlocked and confirmed runs and Don't run driven on macOS against PostgreSQL 16 |
 | Open database (⌘K) | lists the server's databases, opens one in its own window or focuses it; driven on macOS against PostgreSQL 16 |
 | Grid row selection and copy | Space / ⌘-click to select rows, ⌘⇧C as CSV, ⌘C tab-separated; keys covered in GPUI's test harness, driven on macOS |
 | Confirmation modal | writes, Clear history, deleting a saved query and deleting a profile; mouse and keyboard (Tab, Enter, Esc) driven on macOS |
-| Query cancellation and timeout | live PostgreSQL tests cover Cancel, closing a read handle, disconnect, and the 30s timeout; UI interaction not yet inspected |
+| Query cancellation and timeout | Live PostgreSQL tests cover cancellation and timeout. Cancel was exercised on macOS (S-008); the shortcut still needs a manual check. |
 | Sidebar and inspector resizing | sizing and persistence unit-tested; native drag and keyboard interaction not yet inspected |
-| CI | macOS workflow added; commands and disposable fixtures passed locally, GitHub-hosted run not yet observed |
+| CI | macOS workflow configured; hosted result unverified. Local formatting check reports existing differences. |
 
-Verification on macOS: format, all-target check, build, and 277 offline library tests passed.
-The 17 SCRAM live tests passed again on 2026-12-05 after ⌘K; earlier, all 19 live tests passed against disposable PostgreSQL 16 instances, including a
-GPUI harness test with two live workspaces. The optional Keychain round trip was
-not rerun in this pass.
+Earlier test runs are recorded by date in the [progress log](#progress-log).
 
 ## Phase 0 — Foundation
 
@@ -130,14 +129,11 @@ Not yet observed: Disconnect returning to `Idle`, and the unreachable-host messa
 - [x] List tables and views in the explorer UI, marking views.
 - [x] Expand and collapse a schema in the explorer UI.
 - [x] Open a table in a tab (no rows yet: the grid is Phase 3).
-- [ ] Show loading, empty, and error states — implemented, none observed yet.
+- [x] Implement explorer loading, empty and error states (manual checks pending).
 
 **Acceptance:** explorer data matches the test database and updates correctly after
-reconnecting. *Partly met: a disposable server's `public` schema, `widgets` table, and
-`widget_view` view rendered correctly, including the expanded state. Not observed: the
-expand/collapse click (the OS blocks synthetic input for this process, so the state
-was driven programmatically instead), loading/empty/error states, and reconnect
-behaviour.*
+reconnecting. The expanded schema was rendered programmatically. Reconnect
+was verified after a server restart (S-042); manual explorer checks remain.
 
 ## Phase 3 — Read-only queries and results
 
@@ -155,9 +151,9 @@ behaviour.*
   rolled back. *A restricted role is still the stronger guarantee for production.*
 - [x] Render column names and results (table browsing; SQL results reuse the grid).
 - [x] Handle empty results and distinguish NULL from an empty string.
-- [x] Limit results and display the limit (1,000 rows; "First 1,000 rows" in the footer).
-- [x] Support timeout and cancellation. Both table reads and editor SQL use a
-  30s per-statement timeout. The editor has Cancel (⌘. on macOS, Ctrl+. elsewhere).
+- [x] Display a configurable editor row limit (1,000 by default, or 100, 10,000 or no limit).
+- [x] Support timeout and cancellation. The default timeout is 30s per statement.
+  The editor has Cancel (⌘. on macOS, Ctrl+. elsewhere).
   Closing a tab or disconnecting also requests cancellation; live-tested.
 - [x] Prevent stale results from appearing in the wrong tab (each tab owns its grid;
   closing a tab drops its read).
@@ -176,12 +172,12 @@ by keyword matching; query errors stay visible and do not crash the app.
 
 ## Phase 5 — Additional engines and advanced features
 
-- [ ] Add MySQL.
-- [ ] Add SQLite.
-- [ ] Design MongoDB and Redis experiences.
-- [ ] Add SSH with host-key verification.
-- [ ] Add editing, import/export, schema diff, and ER diagrams as needed.
-- [ ] Add packaging, updates, and licensing if required.
+- [x] Add MySQL and MariaDB support (S-075–078; tested against MySQL).
+- [x] Add SQLite (S-071–074).
+- [x] Add SSH with host-key verification (S-052).
+- [x] Edit rows and export CSV, JSON, SQL inserts and XLSX.
+
+See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packaging.
 
 ## Cross-cutting tracks
 
@@ -192,14 +188,14 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Secrets held in the OS credential store.
 - [x] Test database-role enforcement with a SELECT-only role and a write attempt
   outside the app's read-only transaction. Production roles remain server-managed.
-- [ ] Secret redaction covers crash reports and exports.
+- [x] Let people stop recording query history in Settings > Security.
 
 ### Testing
 
 | Layer | Today |
 |---|---|
-| Library | 277 offline tests passed. One optional Keychain round trip is ignored. |
-| Integration | 1 offline test and 21 live database tests cover authentication, listing and opening other databases, committed writes, streaming exports, metadata, row reads, paging and sorting, role grants, timeout, cancellation, disconnect, and TLS. |
+| Library | Offline Rust and GPUI tests; the Keychain round trip is opt-in. |
+| Integration | SQLite uses temporary files. PostgreSQL and MySQL have disposable server fixtures for live tests. |
 | GPUI interaction | Keyboard sheet dismissal and focus return, credential preservation, and keyboard sorting on horizontally scrolled headers. A live test covers duplicate-window reuse, draft isolation, and restore without execution. |
 | Manual platform checks | app run and form inspected on macOS; both connection outcomes seen (2026-12-03); saved queries driven end to end on macOS (save, edited dot, reopen, rename, delete, draft restore) with a scratch data folder (2026-12-04); workspace restore driven across a quit and a disconnect (2026-12-04) |
 
@@ -221,39 +217,20 @@ by keyword matching; query errors stay visible and do not crash the app.
 - [x] Inspector: the selected row's fields in full, with field search.
 - [x] Back / forward history in the navigation bar.
 - [x] Add resizable sidebar and inspector with saved widths (unit-tested).
-- [ ] Verify sidebar and inspector dragging and keyboard resizing in the app.
 - [x] Build the read-only data grid with filters.
 - [x] Add server-side table sorting and paging with a stable primary-key order.
-- [x] Add grid column resizing (drag, double-click to fit, keyboard). Editing remains a separate feature.
+- [x] Add grid column resizing (drag, double-click to fit, keyboard).
 
 ### Platform and packaging
 
 - [x] macOS development setup documented.
-- [ ] Build on Windows.
-- [ ] Build on Linux.
-- [ ] Integrate branding assets into platform bundles.
+- [x] Configure macOS CI with PostgreSQL and MySQL fixtures.
 
-## Remaining work
-
-Audited against the code on 2026-12-05. Phases 0–4 are built. The list below
-collects every open item, including those design.md specifies that have no
-checkbox above.
-
-**Built but not yet observed in the app**
-
-- [ ] Explorer loading, empty and error states, the expand/collapse click, and reconnect.
-- [ ] Connection form: Disconnect returning to Idle, and the unreachable-host message.
-- [ ] Query cancellation from the UI (Cancel button and ⌘.).
-- [ ] Sidebar and inspector dragging and keyboard resizing.
-- [ ] Welcome window and connection sheet driven with the mouse.
-- [ ] Toolbar window drag; other window sizes, displays and high-DPI.
-- [ ] A GitHub-hosted CI run.
-
-**Not built: design.md**
+## Shipped features
 
 - [x] Production safety (§10): opens read-only, a toolbar lock to unlock writes,
   `READ-ONLY` in the environment bar, and a confirmation for staging (2026-12-05).
-- [ ] Write-button naming for grid edits (`Commit to billing`), once editing exists.
+- [x] Grid confirmation names the destination (`Commit to billing`); the footer uses `Commit`.
 - [x] Grid column resizing (2026-12-05).
 - [x] Save column widths between launches (table tabs, 2026-12-05).
 - [x] Cell viewer: `⌘Y`, double-click, or the palette (2026-12-05).
@@ -261,11 +238,8 @@ checkbox above.
 - [x] `⌘K` to open a database on the same server (2026-12-05).
 - [x] Export sheet: tables or the current view to CSV, JSON, SQL or XLSX (2026-12-05).
 - [x] Overlays: the confirmation modal, for writes and destructive actions (2026-12-05).
-- [ ] Components: `SearchField`, `Select`, `SegmentedControl` (the export sheet's is local),
-  `Badge`, and generic `Modal` / `Sheet`.
 - [x] Inspector for more than one selected row (2026-12-05).
 - [x] Horizontal arrow-key scrolling in the grid (2026-12-05).
-- [ ] Paging for SQL editor results (capped at 1,000 rows today).
 - [x] Edit a cell in the grid, kept as a pending edit (S-001, 2026-12-06).
 - [x] Commit or discard pending edits with ⌘S (S-002, 2026-12-06).
 - [x] Review the SQL of pending edits before committing (S-003, 2026-12-06).
@@ -289,7 +263,7 @@ checkbox above.
 - [x] Split Run button with Run Current and Run All (S-030, 2026-12-07).
 - [x] Message view: each statement's outcome (S-031, 2026-12-07).
 - [x] Row limit pop-up for the editor (S-032, 2026-12-07).
-- [x] Page through SQL editor results in 300s (S-033, 2026-12-07).
+- [x] Page through SQL editor results in 300s and export every row fetched, not just the visible page (S-033, 2026-12-07).
 - [x] Beautify SQL with ⌘I (S-034, 2026-12-07).
 - [x] Filter rows with ⌘I / ⌘B / ⌘↵ and raw SQL conditions (S-035, 2026-12-07).
 - [x] Chart a query result as lines or bars (S-036, 2026-12-07).
@@ -309,7 +283,6 @@ checkbox above.
 - [x] Settings: uppercase keywords, closed brackets, tabs or spaces (S-063, 2026-12-08).
 - [x] Row numbers count from the page's first row, not from 1 on every page
   (table and query results; S-062, 2026-12-07).
-- [ ] A setting to stop recording query history.
 - [x] Dark theme from the same tokens, with Auto, Light and Dark (S-064, 2026-12-08).
 - [x] Engines behind one `Connection`, with capabilities per engine (S-070, 2026-12-08).
 - [x] Pick an engine on the connection sheet; open and browse a SQLite file
@@ -319,32 +292,65 @@ checkbox above.
 - [x] MySQL and MariaDB: connect (password, TLS, SSH, `mysql://`), browse,
   run SQL under the write guard, edit rows, structure, DDL and the Process
   List (S-075 to S-078, 2026-12-08).
-- [ ] Run the MySQL suite against a MariaDB server too.
-- [ ] Column and index changes on MySQL.
-- [ ] Column and index changes on SQLite (its `ALTER TABLE` is narrow: most
-  changes rebuild the table).
 - [x] Settings > Keymap: change a shortcut, or reset it (S-067, 2026-12-08).
 - [x] Warn before UPDATE or DELETE without WHERE, on any database (S-066, 2026-12-08).
 - [x] Settings: editor and grid fonts, with a preview (S-065, 2026-12-08).
-- [ ] Named font, spacing and radius tokens.
-- [ ] Open design decisions: fonts, grid density, monospace tree (§16).
+- [x] Turn query history recording off and back on (2026-12-13).
+- [x] Ask before dropping pending edits on tab close, window close, disconnect
+  or quitting the app from any workspace. Block edits during commit and until
+  fresh rows arrive after success (2026-12-13).
 
-**Not built: Phase 5 and platform**
+## Remaining work
 
-- [ ] MySQL, SQLite; MongoDB and Redis designs.
-- [ ] SSH tunnels with host-key verification.
-- [ ] Editing rows (pending changes, commit with `⌘S`), import, schema diff, ER diagrams.
-- [ ] Export `CREATE TABLE` with SQL; export a query's full results, not just the rows shown.
-- [ ] Secret redaction for crash reports and exports (neither exists yet).
-- [ ] Windows and Linux builds and credential stores; platform bundles with icons;
-  packaging, updates and licensing.
-- [ ] Importing data from the Tauri app (open decision).
+[Stories](docs/STORIES.md) marks M1–M7 and S-070–S-078 complete. The next
+story is **S-079**. Items below distinguish new work from verification.
+
+### Engines
+
+- [ ] S-079: agree on MongoDB and Redis browser designs in `docs/design-nosql.md`.
+- [ ] S-080–081: connect to MongoDB, filter and page collections, then add,
+  edit and delete documents with environment-based confirmation.
+- [ ] S-082–083: browse Redis keys by pattern, type and TTL, then edit
+  values and expiration or delete keys with the same safeguards.
+- [ ] Add column and index changes on MySQL and MariaDB.
+- [ ] Add column and index changes on SQLite, rebuilding tables where required.
+
+### Data, security and interface
+
+- [ ] Include `CREATE TABLE` in SQL exports.
+- [ ] Support exporting beyond the query's selected row limit. All fetched
+  pages are already included; more rows require a new run with a higher limit.
+- [ ] Define how to redact secrets in exports and any future crash reports.
+- [ ] Share `SearchField`, `Select`, `SegmentedControl`, `Badge`, `Modal` and
+  `Sheet` instead of per-screen implementations.
+- [ ] Name font, spacing and radius tokens. Resolve fonts, grid density and
+  the monospace tree decision in [design.md](design.md) §16.
+
+### Verification
+
+- [ ] Run the MySQL integration suite on a MariaDB server.
+- [ ] Check explorer loading, empty and error states and expand/collapse by mouse.
+- [ ] Check Disconnect returning to Idle and the unreachable-host message.
+- [ ] Cancel a running query with ⌘. in the app (the Cancel button was verified).
+- [ ] Resize the sidebar and inspector by dragging and with the keyboard.
+- [ ] Exercise the Welcome window and connection sheet end to end with the mouse.
+- [ ] Check toolbar dragging, window sizes, multiple displays and high-DPI scaling.
+- [ ] Confirm a GitHub-hosted CI run.
+
+### Platform and later work
+
+- [ ] Build on Windows and Linux and verify each OS credential store.
+- [ ] Package platform bundles with icons and decide on updates and licensing.
+- [ ] Decide whether to migrate data from the Tauri app.
+- [ ] Later: data import, schema diff, ER diagrams, database-wide search,
+  roles and grants, split panes, named query parameters and a metrics board
+  (see [Later](docs/STORIES.md#later)).
 
 ## Decisions
 
 | Decision | Status | Note |
 |---|---|---|
-| PostgreSQL before other engines | decided | MySQL next, after the core flow works |
+| PostgreSQL before other engines | decided | SQLite and MySQL/MariaDB followed; MongoDB and Redis are next. |
 | Build UI directly on GPUI | decided | revisit if text input or large grids prove insufficient |
 | `sqlx` 0.8.6 on a dedicated Tokio runtime | decided | 0.9.1 requires exactly rustc 1.94.0 and is very new |
 | Explicit per-profile TLS | decided | Rustls with trusted roots for Verify full; Disable preserves older profiles' plaintext behavior |
@@ -358,10 +364,9 @@ checkbox above.
 
 ## Known gaps and risks
 
-- **Pending edits can still be lost.** Sorting, filtering and paging are
-  refused while a tab has pending edits, but closing the tab, switching
-  database, or disconnecting drops them without asking, and an edit typed while
-  a commit is on its way is dropped when the page is read again.
+- **Dock or forced termination bypasses the Quit prompt.** GPUI 0.2.2's macOS
+  platform cannot cancel OS termination, so only the app's Quit command and
+  ⌘Q go through the pending-edit check.
 - **A commit finds rows by the key it read.** A row whose key changed or that
   was deleted since stops the commit (nothing is written); a row whose other
   columns changed since is overwritten with the edited values.
@@ -374,21 +379,20 @@ checkbox above.
 - **One window size has been inspected.** 1100×720 on one display; the new 1200×750
   default and 960×600 minimum, resizing, other displays, and high-DPI scaling are
   unchecked.
-- **Query cancellation needs a spare server connection.** SQLx 0.8 doesn't
+- **PostgreSQL and MySQL cancellation need a spare server connection.** SQLx 0.8 doesn't
   expose protocol cancellation. The app signs in as the same role to stop its
   own read backend. A role or server connection limit, restricted activity data,
   or a proxy routing the control connection elsewhere can prevent confirmation.
-- **Paging is for table scans with a usable primary key.** Views, unkeyed tables,
-  and ordinary inheritance parents are limited to a sortable 1,000-row preview.
-  Very deep offsets can be slow; inserts and deletes can shift rows between pages.
-  SQL editor results still have a 1,000-row cap. Arrow keys scroll selected cells
-  vertically but not horizontally; the inspector shows only one row.
+- **Table paging needs a stable key.** PostgreSQL views, unkeyed tables and
+  ordinary inheritance parents get a sortable 1,000-row preview. SQLite can
+  use `rowid`. Deep offsets can be slow and concurrent writes can shift rows.
+  The editor pages in memory; choosing No limit can use substantial memory.
 - **Toolbar window drag is unverified.** On macOS the toolbar replaces the title bar
   (transparent title bar, traffic lights inside the toolbar). GPUI 0.2.2 has no
   window-drag call on macOS, so dragging relies on AppKit's own title bar strip.
-- **Write guarding covers the editor's SQL only.** A connection without a saved
-  profile counts as Local and writes freely. On staging and unlocked production
-  the writing statement reaches the server twice: once read-only (refused), once
+- **Guarded SQL is not a multi-statement transaction.** Environment checks
+  apply to grid edits as well as editor SQL. On staging and unlocked production
+  a writing statement can reach the server twice: once read-only (refused), once
   confirmed. Reads before it ran read-only and their rows aren't shown. Statements run in their own
   transactions, so `begin … commit` typed in the editor doesn't group them, and
   commands that refuse a transaction block (`vacuum`, `create index
@@ -402,12 +406,11 @@ checkbox above.
   or out to other apps: GPUI 0.2.2 exposes external drops for file paths only.
 - **Query history, drafts, saved queries, open tabs and column widths are plain text on disk.**
   Open query tabs' text is kept in `drafts.json`, saved queries in
-  `saved_queries.json`, table and query tab names in `workspace.json`, and
-  every run's SQL in
-  `history.jsonl` in the app's data folder (`~/Library/Application Support/DB
-  Connect` on macOS), unencrypted, like TablePlus. Literals typed into a query
-  (an email, a token in a `where`) are kept with it. Passwords never are. There is
-  a Clear button but no setting to turn recording off yet.
+  `saved_queries.json`, and open tabs in `workspace.json`. By default
+  `history.jsonl` also stores SQL, including any sensitive literals. Turn off
+  **Settings > Security > Record query history** to stop new entries. Use
+  **Clear** to remove existing runs for the current database. Neither action
+  affects drafts or saved queries.
 - **Credential model only partly proven.** Passwords live in the OS store and a
   live round trip passed on macOS (2026-12-05); Windows and Linux stores are
   compiled in but untried. The old app's storage and SSH code must not be copied
@@ -428,6 +431,25 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-13** — Protected pending grid edits on workspace Quit (⌘Q and the
+  app menu) as well as tab close, workspace close and disconnect. The prompt
+  totals edits across every workspace; Cancel keeps them, and Discard and quit
+  clears them before asking macOS to terminate. A saving workspace blocks the
+  action. GPUI tests cover another workspace's edits, multi-workspace discard,
+  and a clean quit. `cargo test --locked`: 490 passed, 58 ignored.
+
+- **2026-12-13** — Protected pending grid edits on tab close, workspace close
+  and disconnect. Cancel keeps the changes. A commit freezes editing until
+  it fails or the updated page loads. GPUI tests cover the close decisions,
+  background tabs, cancellation, discard and the grid's commit lock.
+
+- **2026-12-13** — Added **Record query history** in Settings > Security.
+  Recording defaults to on for existing profiles. Runs started or finished
+  with recording off are omitted from both the sidebar and `history.jsonl`.
+  GPUI tests cover the saved checkbox, held writes, preserving previous runs
+  and resuming recording. `cargo test --locked`: 486 passed, 58 ignored.
+  Reconciled the backlog with the completed stories through S-078.
 
 - **2026-12-08** — MySQL and MariaDB (S-075 to S-078). The Engine picker
   adds MySQL and MariaDB (port 3306), and `mysql://` and `mariadb://` URLs

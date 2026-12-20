@@ -166,6 +166,16 @@ pub fn items() -> Vec<Item> {
             },
         },
         Item {
+            pane: Pane::Security,
+            id: "record-query-history",
+            label: "Record query history",
+            help: "Save SQL runs on this device. Turning this off keeps existing history and still saves drafts.",
+            control: Control::Toggle {
+                get: |settings| settings.record_query_history,
+                set: |settings, value| settings.record_query_history = value,
+            },
+        },
+        Item {
             pane: Pane::Appearance,
             id: "editor-font",
             label: "Editor font",
@@ -943,6 +953,25 @@ mod tests {
         let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
         assert_eq!(saved.query_timeout_secs, 12);
         assert_eq!(cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs), 12);
+    }
+
+    #[gpui::test]
+    fn query_history_can_be_switched_off_in_security(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.select(Pane::Security, cx));
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("setting-record-query-history").unwrap();
+        cx.simulate_click(
+            row.origin + gpui::point(px(10.0), px(10.0)),
+            gpui::Modifiers::none(),
+        );
+        cx.update(|_, cx| {
+            assert!(!cx.global::<Settings>().record_query_history);
+            assert!(!cx.global::<SettingsFile>().load().record_query_history);
+        });
     }
 
     #[gpui::test]

@@ -296,6 +296,10 @@ impl TableView {
         false
     }
 
+    pub(crate) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
     /// How many cells have pending edits.
     pub fn pending_count(&self, cx: &App) -> usize {
         self.results.read(cx).pending_count().unwrap_or(0)
@@ -388,6 +392,10 @@ impl TableView {
         }
         self.commit_error = None;
         let connection = self.connection.clone();
+        self.results.update(cx, |grid, cx| {
+            grid.committing = true;
+            cx.notify();
+        });
         self.saving = Some(cx.spawn(async move |this, cx| {
             let result = db::run(async move {
                 connection
@@ -397,11 +405,10 @@ impl TableView {
             .await;
             let _ = this.update(cx, |view, cx| {
                 view.saving = None;
+                view.results
+                    .update(cx, |grid, cx| grid.finish_commit(result.is_ok(), cx));
                 match result {
-                    Ok(_) => {
-                        view.results.update(cx, |grid, cx| grid.discard_edits(cx));
-                        view.load(view.current_request(), cx);
-                    }
+                    Ok(_) => view.load(view.current_request(), cx),
                     Err(error) => view.commit_error = Some(commit_error_text(&error)),
                 }
                 cx.notify();

@@ -338,8 +338,8 @@ pub struct PendingWrite {
     /// 1-based, among the statements of the run.
     pub statement: usize,
     pub total: usize,
-    /// The whole run, for the history.
-    pub sql: String,
+    /// The whole run, only if history was enabled when Run was pressed.
+    pub history_sql: Option<String>,
     /// Held before anything ran, because a statement changes every row.
     pub unbounded: Option<UnboundedWrite>,
 }
@@ -1425,12 +1425,12 @@ impl QueryView {
             return;
         }
 
-        let sql = sent_text(&pieces);
+        let settings = crate::settings::current(cx);
+        let history_sql = settings.record_query_history.then(|| sent_text(&pieces));
         self.messages.clear();
         // An UPDATE or DELETE without WHERE asks first, wherever it runs. A
         // locked window refuses writes anyway, so it isn't asked there.
-        let warn = crate::settings::current(cx).warn_unbounded_writes;
-        if warn && self.guard() != WriteGuard::Locked {
+        if settings.warn_unbounded_writes && self.guard() != WriteGuard::Locked {
             if let Some(write) = pieces.iter().find_map(|piece| unbounded_write(piece)) {
                 self.show_result(None, cx);
                 let total = pieces.len();
@@ -1438,7 +1438,7 @@ impl QueryView {
                     pieces,
                     statement: 1,
                     total,
-                    sql,
+                    history_sql,
                     unbounded: Some(write),
                 });
                 cx.emit(WriteHeld);
@@ -1446,7 +1446,7 @@ impl QueryView {
                 return;
             }
         }
-        self.start(pieces, sql, 1, first_access(self.guard()), cx);
+        self.start(pieces, history_sql, 1, first_access(self.guard()), cx);
     }
 
     /// What to ask while a write waits for confirmation.
@@ -1467,7 +1467,7 @@ impl QueryView {
         let pending = pending.clone();
         self.start(
             pending.pieces,
-            pending.sql,
+            pending.history_sql,
             pending.statement,
             Access::ReadWrite,
             cx,
@@ -1484,11 +1484,11 @@ impl QueryView {
     }
 
     /// Sends `pieces`, which start at statement `first` (1-based) of the run
-    /// recorded as `sql`.
+    /// recorded as `history_sql` when recording is on.
     fn start(
         &mut self,
         pieces: Vec<String>,
-        sql: String,
+        history_sql: Option<String>,
         first: usize,
         access: Access,
         cx: &mut Context<Self>,
@@ -1524,7 +1524,7 @@ impl QueryView {
                         // The refused write isn't a failure: it waits to be asked.
                         let ran = &error.steps[..error.steps.len().saturating_sub(1)];
                         view.messages.extend(message_lines(ran, &[]));
-                        view.hold_write(sent, first, error.statement, total, sql, cx);
+                        view.hold_write(sent, first, error.statement, total, history_sql, cx);
                         return;
                     }
                 }
@@ -1532,16 +1532,18 @@ impl QueryView {
                     Ok(outcome) => view.messages.extend(message_lines(&outcome.steps, &sent)),
                     Err(error) => view.messages.extend(message_lines(&error.steps, &sent)),
                 }
-                cx.emit(QueryRan {
-                    sql,
-                    elapsed_ms,
-                    rows: result
-                        .as_ref()
-                        .ok()
-                        .and_then(|outcome| outcome.result.as_ref())
-                        .map(|set| set.rows.len()),
-                    error: result.as_ref().err().map(ToString::to_string),
-                });
+                if let Some(sql) = history_sql {
+                    cx.emit(QueryRan {
+                        sql,
+                        elapsed_ms,
+                        rows: result
+                            .as_ref()
+                            .ok()
+                            .and_then(|outcome| outcome.result.as_ref())
+                            .map(|set| set.rows.len()),
+                        error: result.as_ref().err().map(ToString::to_string),
+                    });
+                }
                 match result {
                     Ok(outcome) => {
                         let rows = outcome
@@ -1575,7 +1577,7 @@ impl QueryView {
         first: usize,
         statement: usize,
         total: usize,
-        sql: String,
+        history_sql: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.show_result(None, cx);
@@ -1589,7 +1591,7 @@ impl QueryView {
                 pieces: sent[statement - first..].to_vec(),
                 statement,
                 total,
-                sql,
+                history_sql,
                 unbounded: None,
             }),
         };
@@ -2210,13 +2212,42 @@ mod tests {
         assert!(production.ends_with("Running commits these 2 statements, in order."));
     }
 
+    #[gpui::test]
+    fn a_write_started_with_history_off_keeps_only_the_sql_to_run(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Settings {
+                record_query_history: false,
+                ..Default::default()
+            });
+            let view = cx.new(|cx| {
+                QueryView::new(
+                    Connection::unconnected(),
+                    Rc::new(Catalog::default()),
+                    Environment::Local,
+                    false,
+                    "billing".into(),
+                    cx,
+                )
+            });
+            view.update(cx, |view, cx| {
+                view.set_text("delete from orders", cx);
+                view.run(true, cx);
+                let Status::Confirm(pending) = &view.status else {
+                    panic!("the write still needs confirmation");
+                };
+                assert_eq!(pending.pieces, ["delete from orders"]);
+                assert!(pending.history_sql.is_none());
+            });
+        });
+    }
+
     #[test]
     fn the_write_modal_lists_every_statement_left() {
         let pending = PendingWrite {
             pieces: vec!["delete from invoices".to_string(), "select 1".to_string()],
             statement: 2,
             total: 3,
-            sql: "select 0;\ndelete from invoices;\nselect 1;".to_string(),
+            history_sql: Some("select 0;\ndelete from invoices;\nselect 1;".to_string()),
             unbounded: None,
         };
         let request = write_request(Environment::Staging, "billing", &pending);
@@ -2232,7 +2263,7 @@ mod tests {
             pieces: vec!["delete from orders".to_string()],
             statement: 1,
             total: 1,
-            sql: "delete from orders".to_string(),
+            history_sql: None,
             unbounded: unbounded_write("delete from orders"),
         };
         let request = write_request(Environment::Local, "shop", &pending);

@@ -305,8 +305,25 @@ impl WorkspaceStores {
     }
 }
 
+#[derive(Clone)]
+enum CloseTarget {
+    Tab(Tab),
+    Window,
+    Disconnect,
+}
+
+/// Pending edits across the workspaces, gathered before quitting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PendingQuit {
+    pub changes: usize,
+    pub tables: usize,
+    pub saving: bool,
+}
+
 /// What the confirmation modal asks about.
 enum Subject {
+    DiscardAndClose(CloseTarget),
+    Quit,
     /// A query tab's held write.
     Write(Entity<QueryView>),
     /// A table tab's pending edits.
@@ -484,12 +501,15 @@ impl Workspace {
 
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.window_bounds = saved_window(window);
-                workspace.flush(cx);
-                workspace.save_window();
-            });
-            true
+            workspace
+                .update(cx, |workspace, cx| {
+                    if !workspace.can_close(&CloseTarget::Window, window, cx) {
+                        return false;
+                    }
+                    workspace.save_before_close(window, cx);
+                    true
+                })
+                .unwrap_or(true)
         });
 
         let handle = window.window_handle();
@@ -653,12 +673,159 @@ impl Workspace {
     }
 
     fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_close(&CloseTarget::Disconnect, window, cx) {
+            self.finish_close(CloseTarget::Disconnect, window, cx);
+        }
+    }
+
+    fn save_before_close(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_bounds = saved_window(window);
         self.flush(cx);
         self.save_window();
-        // Open the picker before closing this window, so the app can stay open
-        // when this was the last workspace.
-        Self::open_connection(cx);
+    }
+
+    fn can_close(
+        &mut self,
+        target: &CloseTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.confirmation.is_some() {
+            return false;
+        }
+        self.keep_field_edit(cx);
+        let mut pending = 0;
+        let mut saving = false;
+        for (table, tab) in &self.tables {
+            if let CloseTarget::Tab(only) = target {
+                if only.as_table() != Some(table) {
+                    continue;
+                }
+            }
+            let grid = tab.grid.read(cx);
+            let results = grid.results().clone();
+            saving |= grid.is_saving();
+            results.update(cx, |results, cx| results.keep_edit(cx));
+            pending += tab.grid.read(cx).pending_count(cx);
+        }
+        if pending == 0 && !saving {
+            return true;
+        }
+        let action = match target {
+            CloseTarget::Tab(tab) => format!("close {}", tab.label()),
+            CloseTarget::Window => "close this window".to_string(),
+            CloseTarget::Disconnect => "disconnect".to_string(),
+        };
+        let changes = if pending == 1 { "change" } else { "changes" };
+        let request = Request {
+            title: if saving {
+                "Commit in progress".into()
+            } else {
+                format!("Discard changes and {action}?")
+            },
+            message: if saving {
+                format!("Wait for the commit to finish before you {action}.")
+            } else {
+                format!("{pending} pending {changes} will be lost. Cancel to keep editing.")
+            },
+            statements: Vec::new(),
+            verb: "Discard changes".into(),
+            copy: false,
+            blocked: saving.then(|| "Committing…".into()),
+        };
+        self.ask(
+            request,
+            Subject::DiscardAndClose(target.clone()),
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// Counts pending edits for the app-wide Quit prompt, folding an open
+    /// grid or inspector editor into the count first.
+    pub(crate) fn pending_for_quit(&mut self, cx: &mut Context<Self>) -> PendingQuit {
+        self.keep_field_edit(cx);
+        let mut pending = PendingQuit::default();
+        for tab in self.tables.values() {
+            pending.saving |= tab.grid.read(cx).is_saving();
+            let results = tab.grid.read(cx).results().clone();
+            results.update(cx, |results, cx| results.keep_edit(cx));
+            let changes = tab.grid.read(cx).pending_count(cx);
+            if changes > 0 {
+                pending.changes += changes;
+                pending.tables += 1;
+            }
+        }
+        pending
+    }
+
+    /// Drops pending edits in every table before quitting, after confirmation.
+    pub(crate) fn discard_for_quit(&mut self, cx: &mut Context<Self>) {
+        self.field_editor = None;
+        for tab in self.tables.values() {
+            let results = tab.grid.read(cx).results().clone();
+            results.update(cx, |results, cx| results.discard_edits(cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks before quitting with pending edits anywhere in the app.
+    pub(crate) fn ask_quit(
+        &mut self,
+        pending: PendingQuit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = if pending.changes == 1 {
+            "change"
+        } else {
+            "changes"
+        };
+        let tables = if pending.tables == 1 {
+            "table"
+        } else {
+            "tables"
+        };
+        let request = Request {
+            title: if pending.saving {
+                "Commit in progress".into()
+            } else {
+                "Discard changes and quit?".into()
+            },
+            message: if pending.saving {
+                "Wait for the commit to finish before you quit.".into()
+            } else {
+                format!(
+                    "{} pending {changes} in {} {tables} will be lost. Cancel to keep editing.",
+                    pending.changes, pending.tables
+                )
+            },
+            statements: Vec::new(),
+            verb: if pending.saving {
+                "Quit".into()
+            } else {
+                "Discard and quit".into()
+            },
+            copy: false,
+            blocked: pending.saving.then(|| "Committing…".into()),
+        };
+        self.ask(request, Subject::Quit, window, cx);
+    }
+
+    fn finish_close(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if let CloseTarget::Tab(tab) = target {
+            let index = self.tabs.iter().position(|open| *open == tab);
+            if let Some(index) = index {
+                self.tabs.close(index);
+                self.tabs_changed(cx);
+            }
+            return;
+        }
+        self.save_before_close(window, cx);
+        if matches!(target, CloseTarget::Disconnect) {
+            Self::open_connection(cx);
+        }
         window.remove_window();
     }
 
@@ -1202,6 +1369,10 @@ impl Workspace {
 
     /// Adds a finished run to the history, with the connection it ran on.
     fn record_run(&mut self, ran: &QueryRan, cx: &mut Context<Self>) {
+        // Recording may have been switched off while the query was running.
+        if !crate::settings::current(cx).record_query_history {
+            return;
+        }
         let (server, database) = &self.scope;
         let record = QueryRecord {
             sql: ran.sql.clone(),
@@ -2003,7 +2174,7 @@ impl Workspace {
     ) {
         let focus_return = match self.confirmation.take() {
             Some(asking) => {
-                self.answer(asking.subject, ConfirmEvent::Cancelled, cx);
+                self.answer(asking.subject, ConfirmEvent::Cancelled, window, cx);
                 asking.focus_return
             }
             None => window.focused(cx),
@@ -2020,7 +2191,7 @@ impl Workspace {
             window,
             |workspace, _, answer: &ConfirmEvent, window, cx| {
                 if let Some(asking) = workspace.confirmation.take() {
-                    workspace.answer(asking.subject, *answer, cx);
+                    workspace.answer(asking.subject, *answer, window, cx);
                     if let Some(focus) = asking.focus_return {
                         window.focus(&focus);
                     }
@@ -2038,9 +2209,22 @@ impl Workspace {
         cx.notify();
     }
 
-    fn answer(&mut self, subject: Subject, answer: ConfirmEvent, cx: &mut Context<Self>) {
+    fn answer(
+        &mut self,
+        subject: Subject,
+        answer: ConfirmEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let confirmed = answer == ConfirmEvent::Confirmed;
         match subject {
+            Subject::DiscardAndClose(target) if confirmed => self.finish_close(target, window, cx),
+            Subject::DiscardAndClose(_) => {}
+            Subject::Quit if confirmed => {
+                self.discard_for_quit(cx);
+                crate::app::finish_quit(cx, Some(self.window));
+            }
+            Subject::Quit => {}
             Subject::Write(query) => query.update(cx, |query, cx| {
                 if confirmed {
                     query.confirm_write(cx)
@@ -2114,8 +2298,12 @@ impl Workspace {
         match action {
             Action::NewQuery => self.open_query(None, window, cx),
             Action::CloseTab => {
-                self.tabs.close_active();
-                self.tabs_changed(cx);
+                if let Some(tab) = self.tabs.active().cloned() {
+                    if self.can_close(&CloseTarget::Tab(tab), window, cx) {
+                        self.tabs.close_active();
+                        self.tabs_changed(cx);
+                    }
+                }
             }
             Action::ToggleSidebar => self.toggle_sidebar(cx),
             Action::ToggleInspector => self.toggle_inspector(cx),
@@ -2303,9 +2491,14 @@ impl Workspace {
         }
     }
 
-    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.tabs.close(index);
-        self.tabs_changed(cx);
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().nth(index).cloned() else {
+            return;
+        };
+        let target = CloseTarget::Tab(tab);
+        if self.can_close(&target, window, cx) {
+            self.finish_close(target, window, cx);
+        }
     }
 
     fn toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2672,10 +2865,10 @@ impl Workspace {
                     } else {
                         ""
                     })
-                    .on_click(cx.listener(move |workspace, _, _, cx| {
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
                         // Otherwise the tab underneath gets the click too.
                         cx.stop_propagation();
-                        workspace.close_tab(index, cx);
+                        workspace.close_tab(index, window, cx);
                     })),
                 )
         });
@@ -3757,9 +3950,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &NewQuery, window, cx| {
                 workspace.open_query(None, window, cx)
             }))
-            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
-                workspace.tabs.close_active();
-                workspace.tabs_changed(cx);
+            .on_action(cx.listener(|workspace, _: &CloseTab, window, cx| {
+                workspace.run_action(Action::CloseTab, window, cx);
             }))
             .child(Self::panel_resize_capture(cx))
             .child(self.toolbar(theme, cx))
@@ -3857,11 +4049,11 @@ mod window_tests {
         ui::ConnectionForm,
     };
 
-    #[gpui::test]
-    fn reload_is_offered_for_a_table_and_keeps_pending_edits(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::ui::bind_grid_keys);
-        let dir = tempfile::tempdir().unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+    fn test_workspace<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        dir: &tempfile::TempDir,
+    ) -> (Entity<Workspace>, &'a mut gpui::VisualTestContext) {
+        cx.add_window_view(|window, cx| {
             let stores = WorkspaceStores {
                 state: Rc::new(RefCell::new(WorkspaceState::open(dir.path()))),
                 drafts: Rc::new(RefCell::new(Drafts::open(dir.path()))),
@@ -3880,7 +4072,212 @@ mod window_tests {
                 color: None,
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn disabling_history_skips_new_runs_in_memory_and_on_disk(cx: &mut gpui::TestAppContext) {
+        use crate::settings::{update_settings, Settings};
+
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(Settings::default()));
+        let (view, cx) = test_workspace(cx, &dir);
+        view.update(cx, |view, cx| {
+            let run = |sql: &str| QueryRan {
+                sql: sql.into(),
+                elapsed_ms: 1,
+                rows: Some(1),
+                error: None,
+            };
+            view.record_run(&run("select 1"), cx);
+            update_settings(cx, |settings| settings.record_query_history = false);
+            view.record_run(&run("select 2"), cx);
+            assert_eq!(view.stores.log.read(cx).records().len(), 1);
+
+            update_settings(cx, |settings| settings.record_query_history = true);
+            view.record_run(&run("select 3"), cx);
+            let records = view.stores.log.read(cx).records();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].sql, "select 3");
+            assert_eq!(records[1].sql, "select 1");
+            assert_eq!(QueryLog::open(dir.path()).records(), records);
         });
+    }
+
+    fn edit_active_table(view: &mut Workspace, cx: &mut Context<Workspace>) {
+        let grid = view.active_grid().unwrap().clone();
+        grid.update(cx, |grid, cx| {
+            grid.show_test_page(
+                db::RowSet {
+                    columns: vec![db::Column {
+                        name: "id".into(),
+                        type_name: "integer".into(),
+                        sql_type: "integer".into(),
+                        primary_key: true,
+                    }],
+                    rows: vec![vec![Some("1".into())]],
+                    truncated: false,
+                },
+                cx,
+            );
+            grid.results()
+                .update(cx, |results, cx| results.set_text_at(&[0], 0, "2", cx));
+        });
+    }
+
+    fn workspace_window(
+        cx: &mut gpui::TestAppContext,
+        dir: &std::path::Path,
+        database: &str,
+    ) -> gpui::WindowHandle<Workspace> {
+        let dir = dir.to_path_buf();
+        let database = database.to_string();
+        cx.add_window(move |window, cx| {
+            let stores = WorkspaceStores {
+                state: Rc::new(RefCell::new(WorkspaceState::open(&dir))),
+                drafts: Rc::new(RefCell::new(Drafts::open(&dir))),
+                saved: cx.new(|_| SavedQueries::open(&dir)),
+                log: cx.new(|_| QueryLog::open(&dir)),
+            };
+            let target = Target {
+                engine: crate::db::Engine::Postgres,
+                host: "localhost".into(),
+                port: 5432,
+                database,
+                user: "test".into(),
+                tls_mode: TlsMode::Disable,
+                environment: Environment::Local,
+                name: None,
+                color: None,
+            };
+            Workspace::new(stores, Connection::unconnected(), target, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn app_quit_collects_pending_edits_from_every_workspace(cx: &mut gpui::TestAppContext) {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+        let first = workspace_window(cx, dir1.path(), "one");
+        let second = workspace_window(cx, dir2.path(), "two");
+        let pending = |handle: &gpui::WindowHandle<Workspace>, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                handle
+                    .read(cx)
+                    .unwrap()
+                    .tables
+                    .values()
+                    .map(|tab| tab.grid.read(cx).pending_count(cx))
+                    .sum::<usize>()
+            })
+        };
+        let find_prompt = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                [first, second].into_iter().find_map(|handle| {
+                    handle.read(cx).ok().and_then(|workspace| {
+                        workspace
+                            .confirmation
+                            .as_ref()
+                            .map(|asking| asking.modal.clone())
+                    })
+                })
+            })
+        };
+        let answer =
+            |prompt: Entity<Confirmation>, answer: ConfirmEvent, cx: &mut gpui::TestAppContext| {
+                cx.update(|cx| prompt.update(cx, |_, cx| cx.emit(answer)));
+                cx.run_until_parked();
+            };
+
+        // An edit in one workspace prompts even while another is active.
+        second
+            .update(cx, |view, _window, cx| {
+                view.open_table(TableRef::new("public", "orders"), cx);
+                edit_active_table(view, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        first
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.update(crate::app::request_quit);
+        let prompt = find_prompt(cx).expect("quitting asks about pending edits");
+        answer(prompt, ConfirmEvent::Cancelled, cx);
+        assert_eq!(pending(&first, cx), 0);
+        assert_eq!(pending(&second, cx), 1);
+
+        // Confirming discards edits in every workspace, not only the active one.
+        first
+            .update(cx, |view, _window, cx| {
+                view.open_table(TableRef::new("public", "orders"), cx);
+                edit_active_table(view, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(crate::app::request_quit);
+        let prompt = find_prompt(cx).expect("quitting asks with edits in both workspaces");
+        answer(prompt, ConfirmEvent::Confirmed, cx);
+        assert_eq!(pending(&first, cx), 0);
+        assert_eq!(pending(&second, cx), 0);
+        assert!(find_prompt(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn quitting_with_no_pending_edits_does_not_ask(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = workspace_window(cx, dir.path(), "one");
+        cx.update(crate::app::request_quit);
+        cx.update(|cx| assert!(handle.read(cx).unwrap().confirmation.is_none()));
+    }
+
+    #[gpui::test]
+    fn closing_checks_only_the_affected_tables_and_cancel_preserves_edits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = test_workspace(cx, &dir);
+        let orders = TableRef::new("public", "orders");
+        view.update(cx, |view, cx| {
+            view.open_table(orders.clone(), cx);
+            edit_active_table(view, cx);
+            view.open_table(TableRef::new("public", "customers"), cx);
+        });
+        let answer = |cx: &mut gpui::VisualTestContext, answer: ConfirmEvent| {
+            cx.update(|_, cx| {
+                let modal = view.read(cx).confirmation.as_ref().unwrap().modal.clone();
+                modal.update(cx, |_, cx| cx.emit(answer));
+            });
+        };
+        view.update_in(cx, |view, window, cx| view.disconnect(window, cx));
+        answer(cx, ConfirmEvent::Cancelled);
+        view.update_in(cx, |view, window, cx| {
+            assert!(!view.can_close(&CloseTarget::Window, window, cx));
+        });
+        answer(cx, ConfirmEvent::Cancelled);
+        view.update_in(cx, |view, window, cx| {
+            view.run_action(Action::CloseTab, window, cx);
+            assert!(view.confirmation.is_none(), "the clean tab closes directly");
+            assert_eq!(view.tabs.active().and_then(Tab::as_table), Some(&orders));
+            view.run_action(Action::CloseTab, window, cx);
+        });
+        answer(cx, ConfirmEvent::Cancelled);
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.active_grid().unwrap().read(cx).pending_count(cx), 1);
+            view.open_table(TableRef::new("public", "customers"), cx);
+            view.close_tab(0, window, cx);
+        });
+        answer(cx, ConfirmEvent::Confirmed);
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).tables.contains_key(&orders));
+            assert_eq!(view.read(cx).tabs.iter().count(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn reload_is_offered_for_a_table_and_keeps_pending_edits(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::ui::bind_grid_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = test_workspace(cx, &dir);
         let offered = |view: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| view.read(cx).available_actions(cx))
         };
@@ -3894,28 +4291,7 @@ mod window_tests {
         });
         assert!(offered(&view, cx).contains(&Action::Reload));
 
-        cx.update(|_, cx| {
-            view.update(cx, |view, cx| {
-                let grid = view.active_grid().unwrap().clone();
-                grid.update(cx, |grid, cx| {
-                    grid.show_test_page(
-                        db::RowSet {
-                            columns: vec![db::Column {
-                                name: "id".into(),
-                                type_name: "integer".into(),
-                                sql_type: "integer".into(),
-                                primary_key: true,
-                            }],
-                            rows: vec![vec![Some("1".into())]],
-                            truncated: false,
-                        },
-                        cx,
-                    );
-                    grid.results()
-                        .update(cx, |results, cx| results.set_text_at(&[0], 0, "2", cx));
-                });
-            })
-        });
+        view.update(cx, edit_active_table);
         cx.run_until_parked();
         // ⌘R with an edit pending leaves the page and the edit as they are.
         cx.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));

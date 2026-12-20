@@ -41,5 +41,6 @@ pub use grid::set_grid_font_size;
 pub use query::bind_keys as bind_query_keys;
 pub use query_history::bind_keys as bind_query_history_keys;
 pub use saved_list::bind_keys as bind_saved_list_keys;
+pub(crate) use workspace::PendingQuit;
 pub(crate) use workspace::WorkspaceStores;
 pub use workspace::{bind_keys as bind_workspace_keys, Workspace};

@@ -229,7 +229,8 @@ Press ⇧⌘E (Ctrl+Shift+E elsewhere), use the export button in the toolbar, or
 choose **Export…** in the command palette. On the left, pick what to export:
 
 - **Current view**: the table in front with its filters and sort (every matching
-  row, not just the page on screen), or the rows a query tab shows.
+  row, not just the page on screen), or all rows fetched by a query up to its
+  selected limit. Export does not rerun the query.
 - **Tables**: tick schemas and tables. A schema's box shows whether all, some,
   or none of its tables are ticked.
 
@@ -262,9 +263,21 @@ reads the page again, and **Discard** (⌘⇧⌫, Ctrl+Shift+Backspace elsewhere
 statement fails, nothing is written, the edits stay, and the bar says why. On a
 staging connection, or an unlocked production window, Commit first shows every
 statement it will run; a locked production window can't commit. While edits are
-pending, sorting, filtering and paging wait until you commit or discard. Query
-results, views and tables without a primary key are read-only, and Enter there
-says why.
+pending, sorting, filtering and paging wait until you commit or discard.
+
+Closing a tab, closing its window or disconnecting asks before discarding
+pending changes. **Cancel** keeps the edits. Closing a clean tab does not
+affect edits on other tabs. While a commit runs, the affected table cannot
+be edited or closed. After a successful commit, editing resumes once fresh
+rows load.
+
+**Quitting** (**DB Connect > Quit**, or ⌘Q) checks every open workspace before
+closing. If any table has pending changes, it asks once: **Cancel** keeps every
+edit, and **Discard and quit** drops them all. If a commit is still running,
+quitting waits until it finishes.
+
+Query results, views and tables without a primary key are read-only, and
+Enter there says why.
 
 Press ⌘Y (Ctrl+Y elsewhere) to open the cell viewer, or double-click a cell in
 read-only results: the whole value under the cell, JSON pretty-printed, with
@@ -326,6 +339,11 @@ already fitted keep their width when the grid's size changes.
 **Security**: **Warn before changing every row** (on by default) asks before
 an `UPDATE` or `DELETE` without a `WHERE` runs, on any database, local ones
 included. The dialog names the table, and nothing runs until you confirm.
+
+**Record query history** (also under **Security**, on by default) saves each
+run's SQL and outcome in plain text. Turn it off to stop adding runs to History
+in every window. Existing entries stay available until you clear them. Drafts
+and saved queries are stored separately and are unaffected.
 
 **Keymap**: click a command's shortcut and press a new one, with ⌘, ⌃ or ⌥.
 A shortcut another command or the app already uses is refused, and the

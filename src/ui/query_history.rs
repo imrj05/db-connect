@@ -375,11 +375,14 @@ impl Render for QueryHistory {
             );
         }
         if self.visible.is_empty() {
-            return root.child(
+            let empty = if crate::settings::current(cx).record_query_history {
                 EmptyState::new("No history yet")
                     .description("Queries you run on this database are listed here.")
-                    .on_sidebar(),
-            );
+            } else {
+                EmptyState::new("Query history is off")
+                    .description("Turn it on in Settings > Security.")
+            };
+            return root.child(empty.on_sidebar());
         }
 
         let count = match self.visible.len() {

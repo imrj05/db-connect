@@ -289,6 +289,7 @@ pub struct ResultGrid {
     marked: BTreeSet<usize>,
     /// Pending edits, or why these rows can't be edited.
     edits: Result<Edits, SharedString>,
+    pub(super) committing: bool,
     editor: Option<CellEditor>,
     /// Shown in the footer until the selection moves: why Enter did nothing.
     notice: Option<SharedString>,
@@ -321,6 +322,7 @@ impl ResultGrid {
             matched: Rc::default(),
             marked: BTreeSet::new(),
             edits: Err(edits::QUERY_RESULTS.into()),
+            committing: false,
             editor: None,
             notice: None,
             links: HashMap::new(),
@@ -458,6 +460,9 @@ impl ResultGrid {
     /// Delete: marks the selected rows (or the current one) for deletion,
     /// or takes the mark off when they all have it.
     pub(super) fn delete_rows(&mut self, cx: &mut Context<Self>) {
+        if self.committing {
+            return;
+        }
         let Some(grid) = &self.grid else {
             return;
         };
@@ -500,6 +505,9 @@ impl ResultGrid {
     }
 
     fn set_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.committing {
+            return;
+        }
         self.leave_editor(window, cx);
         let (Some(grid), Some(selected)) = (&self.grid, self.selected) else {
             return;
@@ -575,8 +583,18 @@ impl ResultGrid {
         self.start_editing(cell, window, cx);
     }
 
+    pub(super) fn finish_commit(&mut self, success: bool, cx: &mut Context<Self>) {
+        self.committing = false;
+        if success {
+            self.discard_edits(cx);
+            // The displayed keys may now be stale, even if the reload fails.
+            self.edits = Err("Reload the table before editing again".into());
+        }
+        cx.notify();
+    }
+
     /// Drops every pending edit and closes the editor.
-    pub(super) fn discard_edits(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn discard_edits(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
         // Whatever it said about pending edits no longer holds.
         self.notice = None;
@@ -630,6 +648,9 @@ impl ResultGrid {
 
     /// Opens the editor in `cell`, or says in the footer why it can't.
     fn start_editing(&mut self, cell: Cell, window: &mut Window, cx: &mut Context<Self>) {
+        if self.committing {
+            return;
+        }
         let Some(grid) = &self.grid else {
             return;
         };
@@ -686,7 +707,7 @@ impl ResultGrid {
     }
 
     /// Closes the editor and keeps its value as a pending edit.
-    fn keep_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_edit(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.take() else {
             return;
         };
@@ -697,6 +718,9 @@ impl ResultGrid {
 
     /// Keeps `text`, as typed into an editor, as `cell`'s pending edit.
     fn keep_text(&mut self, cell: Cell, text: String) {
+        if self.committing {
+            return;
+        }
         let Some(grid) = &self.grid else {
             return;
         };
@@ -724,6 +748,9 @@ impl ResultGrid {
 
     /// Whether the inspector may edit `rows`; if not, the footer says why.
     pub fn may_edit_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) -> bool {
+        if self.committing {
+            return false;
+        }
         let reason: SharedString = match &self.edits {
             Err(reason) => reason.clone(),
             Ok(edits) if rows.iter().all(|&row| edits.is_deleted(row)) => {
@@ -775,7 +802,7 @@ impl ResultGrid {
             row: cell.row,
             selected_column: cell.column,
             rows: rows.len(),
-            editable: self.edits.is_ok(),
+            editable: !self.committing && self.edits.is_ok(),
             indices: rows.clone(),
             fields: grid
                 .set
@@ -2623,6 +2650,32 @@ mod tests {
             let view = grid.read(cx);
             view.value(view.grid.as_ref().unwrap(), cell)
         })
+    }
+
+    #[gpui::test]
+    fn a_commit_freezes_the_grid_and_failure_restores_editing(cx: &mut TestAppContext) {
+        let (grid, cx) = editable_grid(cx);
+        let cell = Cell { row: 0, column: 1 };
+        grid.update_in(cx, |grid, window, cx| {
+            grid.set_text_at(&[0], 1, "first", cx);
+            grid.committing = true;
+            grid.start_editing(cell, window, cx);
+            assert!(!grid.is_editing());
+            assert!(!grid.may_edit_rows(&[0], cx));
+            grid.set_text_at(&[0], 1, "second", cx);
+            grid.select(cell, cx);
+            grid.set_null(window, cx);
+            grid.delete_rows(cx);
+            assert!(!grid.edits.as_ref().unwrap().is_deleted(0));
+            grid.finish_commit(false, cx);
+        });
+        assert_eq!(shown(&grid, cx, cell).as_deref(), Some("first"));
+        grid.update(cx, |grid, cx| grid.set_text_at(&[0], 1, "retry", cx));
+        assert_eq!(shown(&grid, cx, cell).as_deref(), Some("retry"));
+        grid.update(cx, |grid, cx| {
+            grid.finish_commit(true, cx);
+            assert!(!grid.may_edit_rows(&[0], cx), "wait for fresh rows");
+        });
     }
 
     #[gpui::test]
