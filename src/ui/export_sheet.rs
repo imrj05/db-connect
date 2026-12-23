@@ -46,6 +46,7 @@ pub struct CurrentView {
     /// "2 filters · sorted by amount", "1,000 rows shown".
     pub detail: String,
     pub item: Item,
+    pub export_sql: Option<String>,
 }
 
 /// Where an export of `sources` goes, before the person picks the place.
@@ -116,6 +117,7 @@ pub struct ExportSheet {
     current: Option<CurrentView>,
     /// Export the current view rather than ticked tables.
     use_current: bool,
+    rerun: bool,
     schemas: Vec<Schema>,
     tables_loading: bool,
     format: Format,
@@ -162,6 +164,7 @@ impl ExportSheet {
             connection,
             database,
             use_current: current.is_some(),
+            rerun: false,
             current,
             schemas,
             tables_loading,
@@ -175,7 +178,20 @@ impl ExportSheet {
     /// What `Export…` would export now.
     fn items(&self) -> Vec<Item> {
         if self.use_current {
-            return self.current.iter().map(|view| view.item.clone()).collect();
+            return self
+                .current
+                .iter()
+                .map(|view| {
+                    if let (true, Some(sql)) = (self.rerun, &view.export_sql) {
+                        Item::Query {
+                            source: view.item.source().clone(),
+                            sql: sql.clone(),
+                        }
+                    } else {
+                        view.item.clone()
+                    }
+                })
+                .collect();
         }
         self.schemas
             .iter()
@@ -345,6 +361,7 @@ impl ExportSheet {
                             .mono()
                             .on_click(cx.listener(|sheet, _, _, cx| {
                                 sheet.use_current = !sheet.use_current;
+                                sheet.rerun = false;
                                 cx.notify();
                             })),
                     )
@@ -354,7 +371,19 @@ impl ExportSheet {
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
                             .child(current.detail.clone()),
-                    ),
+                    )
+                    .when(self.use_current && current.export_sql.is_some(), |view| {
+                        let toggle = Checkbox::new("export-rerun", self.rerun, "Re-run and export all rows")
+                            .on_click(cx.listener(|sheet, _, _, cx| {
+                                sheet.rerun = !sheet.rerun;
+                                cx.notify();
+                            }));
+                        view.child(div().debug_selector(|| "export-rerun".into()).child(toggle))
+                            .child(div().pl(px(28.0)).child(note(
+                                "Runs the original SELECT read-only. Data may have changed. SQL LIMIT still applies.",
+                                theme,
+                            )))
+                    }),
             );
         }
 
@@ -589,8 +618,17 @@ impl ExportSheet {
     }
 
     fn choosing(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let items = self.items();
-        let sources: Vec<Source> = items.iter().map(|item| item.source().clone()).collect();
+        let sources: Vec<Source> = if self.use_current {
+            self.current
+                .iter()
+                .map(|view| view.item.source().clone())
+                .collect()
+        } else {
+            self.items()
+                .iter()
+                .map(|item| item.source().clone())
+                .collect()
+        };
         let summary = match (sources.len(), plan(self.format, &sources, &self.database)) {
             (0, _) => "Choose the current view or some tables.".to_string(),
             (_, Plan::Folder) => format!(
@@ -600,7 +638,7 @@ impl ExportSheet {
             (1, Plan::File(name)) => format!("{} to {name}", sources[0].qualified()),
             (count, Plan::File(name)) => format!("{count} tables to {name}"),
         };
-        let empty = items.is_empty();
+        let empty = sources.is_empty();
 
         let body = div()
             .flex_1()
@@ -935,6 +973,47 @@ fn default_folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn full_query_export_is_opt_in(cx: &mut gpui::TestAppContext) {
+        let current = CurrentView {
+            label: "Query 1".into(),
+            detail: "First row".into(),
+            item: Item::Rows {
+                source: Source::rows("Query 1"),
+                rows: db::RowSet {
+                    columns: vec![],
+                    rows: vec![],
+                    truncated: true,
+                },
+            },
+            export_sql: Some("select 1 union all select 2".into()),
+        };
+        let (sheet, cx) = cx.add_window_view(|_, cx| {
+            ExportSheet::new(
+                Connection::unconnected(),
+                "app".into(),
+                Some(current),
+                vec![],
+                false,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            assert!(matches!(
+                sheet.read(cx).items().as_slice(),
+                [Item::Rows { .. }]
+            ));
+        });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("export-rerun").expect("re-run checkbox");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| {
+            assert!(matches!(sheet.read(cx).items().as_slice(),
+                [Item::Query { sql, .. }] if sql == "select 1 union all select 2"));
+        });
+    }
 
     #[test]
     fn one_table_gets_its_own_name_and_several_csvs_a_folder() {

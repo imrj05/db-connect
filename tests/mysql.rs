@@ -12,6 +12,9 @@
 //!
 //! Tests that write make a table of their own, so they can run together.
 
+#[path = "common/query_export.rs"]
+mod query_export;
+
 use std::time::Duration;
 
 use db_connect_gpui::db::{
@@ -21,6 +24,13 @@ use db_connect_gpui::db::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server"]
+async fn export_beyond_query_row_limit() {
+    let db = connect().await;
+    query_export::check(db).await;
+}
 
 fn config() -> ConnectionConfig {
     let variable =

@@ -466,6 +466,7 @@ pub struct QueryView {
     messages: Vec<MessageLine>,
     /// Every row read from the last result; the grid shows one page.
     result: Option<db::RowSet>,
+    export_sql: Option<String>,
     result_page: usize,
     /// The Chart view's x column, y columns and kind.
     chart_x: usize,
@@ -521,6 +522,7 @@ impl QueryView {
             limit_menu: false,
             messages: Vec::new(),
             result: None,
+            export_sql: None,
             result_page: 0,
             chart_x: 0,
             chart_ys: Vec::new(),
@@ -635,6 +637,7 @@ impl QueryView {
             });
         }
         self.result = result;
+        self.export_sql = None;
         self.result_page = 0;
         self.show_page(cx);
         if let Some(search) = &mut self.search {
@@ -821,6 +824,10 @@ impl QueryView {
     /// Every row read from the last result, across its pages.
     pub fn result_rows(&self) -> Option<&db::RowSet> {
         self.result.as_ref()
+    }
+
+    pub fn export_sql(&self) -> Option<&str> {
+        self.export_sql.as_deref()
     }
 
     /// The result needs more than one page.
@@ -1579,7 +1586,13 @@ impl QueryView {
                             outcome.rows_affected,
                             outcome.elapsed.as_millis(),
                         ));
+                        let sql = if total == 1 {
+                            outcome.export_sql().map(str::to_owned)
+                        } else {
+                            None
+                        };
                         view.show_result(outcome.result, cx);
+                        view.export_sql = sql;
                     }
                     Err(error) if error.cancelled => view.status = Status::Cancelled,
                     Err(error) => view.status = Status::Failed(error.to_string()),

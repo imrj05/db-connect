@@ -18,6 +18,7 @@ use futures_util::StreamExt;
 use sqlx::sqlite::{Sqlite, SqlitePool, SqliteRow};
 use sqlx::{Column as _, Connection as _, Decode, Either, Executor, Row, TypeInfo, ValueRef};
 
+use super::query::Output;
 use super::{Access, Column, DbError, ReadCancellation, RowSet};
 
 /// The handler's flag: still running, asked to stop, or past the statement
@@ -29,11 +30,11 @@ const ENDING: u8 = 2;
 /// How many SQLite steps between checks of the flag.
 const CHECK_EVERY: i32 = 2_000;
 
-/// Runs one `statement` from the editor and reads at most `limit` rows.
+/// Runs one statement for the editor or a read-only export.
 pub(super) async fn run(
     pool: &SqlitePool,
     statement: &str,
-    limit: usize,
+    output: Output<'_>,
     access: Access,
     timeout: Option<Duration>,
     cancellation: Option<&mut ReadCancellation>,
@@ -58,7 +59,7 @@ pub(super) async fn run(
     let result = match ready {
         Err(error) => Err(DbError::from_sqlx(error)),
         Ok(_) => {
-            let work = statement_in_transaction(&mut conn, statement, limit, access, &state);
+            let work = statement_in_transaction(&mut conn, statement, output, access, &state);
             let mut work = std::pin::pin!(work);
             let stop = |reason: DbError, stopped: &mut Option<DbError>| {
                 if state
@@ -111,19 +112,19 @@ pub(super) async fn run(
 async fn statement_in_transaction(
     conn: &mut sqlx::pool::PoolConnection<Sqlite>,
     statement: &str,
-    limit: usize,
+    output: Output<'_>,
     access: Access,
     state: &AtomicU8,
 ) -> Result<(Option<RowSet>, u64), DbError> {
     // VACUUM can't run inside a transaction; it is a write, so only a run
     // that may write gets this far with one.
     if access == Access::ReadWrite && starts_with_word(statement, "vacuum") {
-        let read = read(conn, statement, limit).await;
+        let read = read(conn, statement, output).await;
         state.store(ENDING, Ordering::Relaxed);
         return read;
     }
     let mut transaction = conn.begin().await.map_err(DbError::from_sqlx)?;
-    let read = read(&mut transaction, statement, limit).await;
+    let read = read(&mut transaction, statement, output).await;
     state.store(ENDING, Ordering::Relaxed);
     let end = match (access, &read) {
         (Access::ReadWrite, Ok(_)) => transaction.commit().await,
@@ -143,7 +144,7 @@ fn starts_with_word(statement: &str, word: &str) -> bool {
 async fn read(
     conn: &mut sqlx::SqliteConnection,
     statement: &str,
-    limit: usize,
+    mut output: Output<'_>,
 ) -> Result<(Option<RowSet>, u64), DbError> {
     // Prepared first, for the columns even with no rows.
     let described = (&mut *conn).describe(statement).await.map_err(refusal)?;
@@ -164,6 +165,7 @@ async fn read(
         })
         .collect();
 
+    output.columns(&columns)?;
     let mut rows = Vec::new();
     let mut rows_affected = 0;
     let mut truncated = false;
@@ -173,11 +175,11 @@ async fn read(
             match item.map_err(refusal)? {
                 Either::Left(done) => rows_affected += done.rows_affected(),
                 Either::Right(row) => {
-                    if rows.len() == limit {
+                    if output.full(rows.len()) {
                         truncated = true;
                         break;
                     }
-                    rows.push(values(&row)?);
+                    output.push(&mut rows, values(&row)?).await?;
                 }
             }
         }

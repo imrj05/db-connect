@@ -763,6 +763,8 @@ pub enum Item {
         conditions: Vec<Condition>,
         sort: Option<Sort>,
     },
+    /// Explicitly re-run a SELECT without the editor's row cap.
+    Query { source: Source, sql: String },
     /// Rows already in hand, such as a query's results.
     Rows { source: Source, rows: RowSet },
 }
@@ -770,7 +772,9 @@ pub enum Item {
 impl Item {
     pub fn source(&self) -> &Source {
         match self {
-            Self::Table { source, .. } | Self::Rows { source, .. } => source,
+            Self::Table { source, .. } | Self::Query { source, .. } | Self::Rows { source, .. } => {
+                source
+            }
         }
     }
 }
@@ -869,6 +873,22 @@ pub async fn run(
                             Failure::Failed(format!("{}: {message}", source.qualified()))
                         }
                         other => Failure::Failed(format!("{}: {other}", source.qualified())),
+                    })
+            }
+            Item::Query { source, sql } => {
+                let mut sink = Sink {
+                    exporter: &mut exporter,
+                    definition: None,
+                    source,
+                    progress: &progress,
+                };
+                connection
+                    .export_query(&sql, cancellation, &mut sink)
+                    .await
+                    .map_err(|error| match error {
+                        DbError::Cancelled => Failure::Cancelled,
+                        DbError::Failed(message) => Failure::Failed(message),
+                        other => Failure::Failed(other.to_string()),
                     })
             }
             Item::Rows { source, rows } => {

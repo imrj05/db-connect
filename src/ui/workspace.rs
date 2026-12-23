@@ -1936,6 +1936,7 @@ impl Workspace {
             return Some(CurrentView {
                 label: table.qualified(),
                 detail,
+                export_sql: None,
                 item: export::Item::Table {
                     source: export::Source::new(&table.schema, &table.name),
                     conditions,
@@ -1955,6 +1956,7 @@ impl Workspace {
             format!("Its {shown} result rows, as shown")
         };
         Some(CurrentView {
+            export_sql: query.read(cx).export_sql().map(str::to_owned),
             item: export::Item::Rows {
                 source: export::Source::rows(&label),
                 rows,

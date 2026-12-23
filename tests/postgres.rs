@@ -9,6 +9,9 @@
 //! cargo test --test postgres -- --ignored
 //! ```
 
+#[path = "common/query_export.rs"]
+mod query_export;
+
 use std::time::Duration;
 
 use db_connect_gpui::db::ssh::{SshAuth, SshConfig, SshError};
@@ -20,6 +23,42 @@ use db_connect_gpui::db::{
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn export_beyond_query_row_limit() {
+    use db_connect_gpui::export::{self, Destination, Format, Item, Options, Source};
+    let db = connect_fixture().await;
+    query_export::check(db.clone()).await;
+
+    // A SELECT can still attempt a write. The server must refuse it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sequence.csv");
+    db.execute("create sequence db_connect_export_guard")
+        .await
+        .unwrap();
+    let (_handle, cancellation) = cancellable_read();
+    let result = export::run(
+        db.clone(),
+        vec![Item::Query {
+            source: Source::rows("guard"),
+            sql: "select nextval('db_connect_export_guard')".into(),
+        }],
+        vec![cancellation],
+        Format::Csv,
+        Options::default(),
+        Destination::File(path.clone()),
+        Default::default(),
+    )
+    .await;
+    db.execute("drop sequence db_connect_export_guard")
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, Err(export::Failure::Failed(message)) if message.contains("read-only"))
+    );
+    assert!(!path.exists());
+}
 
 fn from_env(password: &str) -> ConnectionConfig {
     let variable =

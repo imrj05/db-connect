@@ -83,7 +83,115 @@ impl std::fmt::Display for QueryError {
     }
 }
 
+impl QueryOutcome {
+    /// Only offer a fresh read for one truncated SELECT, never the editor's
+    /// current text, a batch, or DML with a RETURNING clause.
+    pub fn export_sql(&self) -> Option<&str> {
+        let [step] = self.steps.as_slice() else {
+            return None;
+        };
+        (self.result.as_ref()?.truncated && exportable(&step.sql)).then_some(&step.sql)
+    }
+}
+
+// Conservative eligibility check, not a substitute for a read-only transaction.
+// Reject embedded separators even inside literals: dialects disagree on quoting.
+fn exportable(sql: &str) -> bool {
+    use crate::sql::{lex, TokenKind};
+    let sql = sql.trim().trim_end_matches(';');
+    if sql.contains(';') || sql.contains("/*!") || sql.contains("/*M!") {
+        return false;
+    }
+    let mut tokens = lex(sql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    tokens
+        .next()
+        .is_some_and(|t| sql[t.range].eq_ignore_ascii_case("select"))
+        && !tokens.any(|t| sql[t.range].eq_ignore_ascii_case("into"))
+}
+
+/// Editor reads keep a capped grid. Exports send each decoded row straight
+/// to the file writer, including column metadata for an empty result.
+pub(super) enum Output<'a> {
+    Grid(usize),
+    Export {
+        sink: &'a mut dyn super::RowSink,
+        count: usize,
+    },
+}
+
+impl Output<'_> {
+    pub(super) fn columns(&mut self, columns: &[Column]) -> Result<(), DbError> {
+        if let Self::Export { sink, .. } = self {
+            if columns.is_empty() {
+                return Err(DbError::Failed(
+                    "The query no longer returns columns.".into(),
+                ));
+            }
+            sink.columns(columns).map_err(DbError::Failed)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn full(&self, count: usize) -> bool {
+        matches!(self, Self::Grid(limit) if count == *limit)
+    }
+
+    pub(super) async fn push(
+        &mut self,
+        rows: &mut Vec<Vec<Option<String>>>,
+        values: Vec<Option<String>>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Grid(_) => rows.push(values),
+            Self::Export { sink, count } => {
+                sink.row(&values).map_err(DbError::Failed)?;
+                *count += 1;
+                // A continuously ready row stream can starve the cancellation branch.
+                if (*count).is_multiple_of(256) {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Connection {
+    pub(crate) async fn export_query(
+        &self,
+        sql: &str,
+        mut cancellation: ReadCancellation,
+        sink: &mut dyn super::RowSink,
+    ) -> Result<(), DbError> {
+        if cancellation.is_cancelled() {
+            return Err(DbError::Cancelled);
+        }
+        if !exportable(sql) {
+            return Err(DbError::Failed(
+                "Only a single SELECT can be re-run for export.".into(),
+            ));
+        }
+        let output = Output::Export { sink, count: 0 };
+        let signal = Some(&mut cancellation);
+        if let Some(pool) = self.sqlite() {
+            super::sqlite_query::run(pool, sql, output, Access::ReadOnly, None, signal).await?;
+        } else if let Some(pool) = self.mysql() {
+            super::mysql_query::run(pool, sql, output, Access::ReadOnly, None, signal).await?;
+        } else {
+            self.read_transaction_with(Access::ReadOnly, None, signal, async move |tx| {
+                read(tx, sql, output).await
+            })
+            .await?;
+        }
+        // A short final batch can finish before the driver observes cancellation.
+        if cancellation.is_cancelled() {
+            return Err(DbError::Cancelled);
+        }
+        Ok(())
+    }
+
     /// Runs `statements` in order, each in its own read-only transaction, and
     /// stops at the first error. Reads at most `limit` rows of a result.
     pub async fn run_statements(
@@ -133,7 +241,7 @@ impl Connection {
                 super::sqlite_query::run(
                     pool,
                     statement,
-                    limit,
+                    Output::Grid(limit),
                     access,
                     Some(timeout),
                     cancellation.as_mut(),
@@ -146,7 +254,7 @@ impl Connection {
                 super::mysql_query::run(
                     pool,
                     statement,
-                    limit,
+                    Output::Grid(limit),
                     access,
                     Some(timeout),
                     cancellation.as_mut(),
@@ -154,7 +262,7 @@ impl Connection {
                 .await
             } else {
                 self.read_transaction(access, cancellation.as_mut(), async |tx| {
-                    read(tx, statement, limit).await
+                    read(tx, statement, Output::Grid(limit)).await
                 })
                 .await
             };
@@ -205,7 +313,7 @@ impl Connection {
 async fn read(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     statement: &str,
-    limit: usize,
+    mut output: Output<'_>,
 ) -> Result<(Option<RowSet>, u64), DbError> {
     // Prepared first: one command only, and the columns even with no rows.
     let described = (&mut **transaction)
@@ -226,6 +334,7 @@ async fn read(
         })
         .collect();
 
+    output.columns(&columns)?;
     let mut rows = Vec::new();
     let mut rows_affected = 0;
     let mut truncated = false;
@@ -235,7 +344,7 @@ async fn read(
             match item.map_err(DbError::from_sqlx)? {
                 Either::Left(done) => rows_affected = done.rows_affected(),
                 Either::Right(row) => {
-                    if rows.len() == limit {
+                    if output.full(rows.len()) {
                         // More than the limit: stop reading. The server has run
                         // the statement whole; the rollback or commit ends it.
                         truncated = true;
@@ -253,7 +362,7 @@ async fn read(
                             }))
                         })
                         .collect::<Result<Vec<_>, DbError>>()?;
-                    rows.push(values);
+                    output.push(&mut rows, values).await?;
                 }
             }
         }

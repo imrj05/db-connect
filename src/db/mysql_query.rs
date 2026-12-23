@@ -21,6 +21,7 @@ use futures_util::StreamExt;
 use sqlx::mysql::{MySqlDatabaseError, MySqlPool, MySqlRow};
 use sqlx::{Column as _, Either, Executor, Row, TypeInfo};
 
+use super::query::Output;
 use super::{Access, Column, DbError, ReadCancellation, RowSet};
 
 /// MySQL's "This command is not supported in the prepared statement
@@ -30,7 +31,7 @@ const NOT_PREPARABLE: u16 = 1295;
 pub(super) async fn run(
     pool: &MySqlPool,
     statement: &str,
-    limit: usize,
+    output: Output<'_>,
     access: Access,
     timeout: Option<Duration>,
     cancellation: Option<&mut ReadCancellation>,
@@ -65,7 +66,7 @@ pub(super) async fn run(
     let result = match begun {
         Err(error) => Err(DbError::from_sqlx(error)),
         Ok(_) => {
-            let mut work = std::pin::pin!(read(&mut conn, statement, limit));
+            let mut work = std::pin::pin!(read(&mut conn, statement, output));
             let cancelled = async {
                 match cancellation {
                     Some(signal) => signal.wait().await,
@@ -152,7 +153,7 @@ async fn kill_query(pool: &MySqlPool, id: &str) {
 async fn read(
     conn: &mut sqlx::MySqlConnection,
     statement: &str,
-    limit: usize,
+    mut output: Output<'_>,
 ) -> Result<(Option<RowSet>, u64), DbError> {
     // Prepared first: one statement only, and the columns even with no rows.
     let mut columns = match (&mut *conn).describe(statement).await {
@@ -167,6 +168,7 @@ async fn read(
         Err(error) => return Err(DbError::from_sqlx(error)),
     };
 
+    output.columns(columns.as_deref().unwrap_or_default())?;
     let mut rows = Vec::new();
     let mut rows_affected = 0;
     let mut truncated = false;
@@ -194,11 +196,11 @@ async fn read(
                             );
                         }
                     }
-                    if rows.len() == limit {
+                    if output.full(rows.len()) {
                         truncated = true;
                         break;
                     }
-                    rows.push(values(&row, &kinds)?);
+                    output.push(&mut rows, values(&row, &kinds)?).await?;
                 }
             }
         }
@@ -272,7 +274,14 @@ fn values(row: &MySqlRow, kinds: &[String]) -> Result<Vec<Option<String>>, DbErr
 #[allow(dead_code)]
 fn send_check(pool: &'static MySqlPool, statement: &'static str) {
     fn send<T: Send>(_: T) {}
-    send(run(pool, statement, 1, Access::ReadOnly, None, None));
+    send(run(
+        pool,
+        statement,
+        Output::Grid(1),
+        Access::ReadOnly,
+        None,
+        None,
+    ));
     send(kill_query(pool, statement));
 }
 

@@ -1,6 +1,9 @@
 //! Integration tests for the SQLite layer. Each test makes its own file in
 //! a temporary folder, so they need no server and run with the rest.
 
+#[path = "common/query_export.rs"]
+mod query_export;
+
 use std::time::Duration;
 
 use db_connect_gpui::db::{
@@ -10,6 +13,12 @@ use db_connect_gpui::db::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn export_beyond_query_row_limit() {
+    let (_dir, db) = shop().await;
+    query_export::check(db).await;
+}
 
 fn config(path: &std::path::Path) -> ConnectionConfig {
     let mut config = ConnectionConfig {
@@ -758,6 +767,50 @@ impl db_connect_gpui::db::RowSink for Collected {
         self.rows.push(values.to_vec());
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_streaming_query_export_preserves_the_previous_file() {
+    use db_connect_gpui::export::{
+        self, Destination, Failure, Format, Item, Options, Progress, Source,
+    };
+    use std::sync::{atomic::Ordering, Arc};
+
+    let (dir, db) = shop().await;
+    let path = dir.path().join("results.csv");
+    std::fs::write(&path, "previous").unwrap();
+    let progress = Arc::new(Progress::default());
+    let (handle, cancellation) = cancellable_read();
+    let item = Item::Query {
+        source: Source::rows("numbers"),
+        sql: "select n from (with recursive numbers(n) as (
+            select 1 union all select n+1 from numbers where n < 1000000
+        ) select n from numbers)"
+            .into(),
+    };
+    let job = export::run(
+        db.clone(),
+        vec![item],
+        vec![cancellation],
+        Format::Csv,
+        Options::default(),
+        Destination::File(path.clone()),
+        progress.clone(),
+    );
+    let cancel = async {
+        while progress.rows.load(Ordering::Relaxed) < 100 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::pin!(job);
+    tokio::select! {
+        result = &mut job => panic!("export ended before cancellation: {result:?}"),
+        () = cancel => handle.cancel(),
+    }
+    assert_eq!(job.await, Err(Failure::Cancelled));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "previous");
+    assert!(!dir.path().join("results.csv.part").exists());
+    assert_eq!(page(&db, "orders").await.rows.rows.len(), 4);
 }
 
 #[tokio::test]

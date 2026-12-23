@@ -266,7 +266,12 @@ choose **Export…** in the command palette. On the left, pick what to export:
 
 - **Current view**: the table in front with its filters and sort (every matching
   row, not just the page on screen), or all rows fetched by a query up to its
-  selected limit. Export does not rerun the query.
+  selected limit. By default, export uses the fetched rows without rerunning SQL.
+  For a truncated single `SELECT`, choose **Re-run and export all rows** to
+  stream a fresh read-only result without the editor's row cap. This runs the
+  original query, not later edits. Data may have changed, and any SQL `LIMIT`
+  still applies. Batches, writes and statements with ambiguous separators
+  are limited to the fetched rows.
 - **Tables**: tick schemas and tables. A schema's box shows whether all, some,
   or none of its tables are ticked.
 
