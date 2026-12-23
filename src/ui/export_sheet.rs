@@ -506,11 +506,6 @@ impl ExportSheet {
                 .current
                 .as_ref()
                 .is_some_and(|view| matches!(view.item, Item::Rows { .. }));
-        let can_create = !query
-            && matches!(
-                self.connection.engine(),
-                db::Engine::Postgres | db::Engine::Sqlite
-            );
         let column = div().flex().flex_col().gap_2();
         match self.format {
             Format::Csv => column
@@ -553,7 +548,7 @@ impl ExportSheet {
                     theme,
                 )),
             Format::Sql => column
-                .when(can_create, |column| {
+                .when(!query, |column| {
                     column.child(
                         Checkbox::new("export-create", options.include_create_table, "Include CREATE TABLE")
                             .on_click(cx.listener(|sheet, _, _, cx| {
@@ -579,7 +574,7 @@ impl ExportSheet {
                 .child(note(
                     if query {
                         "INSERT only. The target is named after the query tab; rename it before running."
-                    } else if can_create && options.include_create_table {
+                    } else if options.include_create_table {
                         "Creates each table before its rows. Check dependencies and table order before running."
                     } else {
                         "INSERT only. The target tables must already exist."

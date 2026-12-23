@@ -13,7 +13,7 @@
 //! Where things go: CSV writes one file for one table, or one file per table
 //! into a folder; JSON, SQL and XLSX always write one file.
 //!
-//! Values arrive as PostgreSQL's text form. Column types decide how they are
+//! Values arrive as text from each engine. Column types decide how they are
 //! written where the format has types: numbers and booleans as JSON numbers
 //! and booleans (and spreadsheet numbers), `json`/`jsonb` embedded as JSON.
 
@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::db::{
-    quote_ident, Column, Condition, Connection, DbError, ReadCancellation, RowSet, RowSink, Sort,
+    mysql, quote_ident, Column, Condition, Connection, DbError, Engine, ReadCancellation, RowSet,
+    RowSink, Sort,
 };
 
 /// Excel's row limit, the header row included.
@@ -154,8 +155,11 @@ impl Source {
     }
 
     /// The `INSERT` target.
-    fn sql_name(&self) -> String {
-        if self.schema.is_empty() {
+    fn sql_name(&self, mysql: bool) -> String {
+        // SHOW CREATE TABLE targets the selected database, not the source database.
+        if mysql {
+            mysql::quote(&self.table)
+        } else if self.schema.is_empty() {
             quote_ident(&self.table)
         } else {
             format!("{}.{}", quote_ident(&self.schema), quote_ident(&self.table))
@@ -260,6 +264,51 @@ pub fn sql_literal(value: Option<&str>, column: &Column) -> String {
     }
 }
 
+fn mysql_literal(value: Option<&str>, column: &Column) -> Result<String, String> {
+    let Some(text) = value else {
+        return Ok("NULL".into());
+    };
+    match column.type_name.as_str() {
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => {
+            // Both the table and query readers display bytes in this exact form.
+            if text
+                .strip_prefix("x'")
+                .and_then(|s| s.strip_suffix('\''))
+                .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Ok(text.into());
+            }
+            return Err(format!("Invalid binary value in {}", column.name));
+        }
+        "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
+        | "multipolygon" | "geometrycollection" | "geomcollection" => {
+            return Err(format!(
+                "SQL export cannot preserve spatial column {}",
+                column.name
+            ));
+        }
+        "int" | "integer" | "tinyint" | "smallint" | "mediumint" | "bigint" | "decimal"
+        | "float" | "double" | "bit"
+            if json_number(text) =>
+        {
+            return Ok(text.into())
+        }
+        _ => {}
+    }
+    // Backslash escaping depends on NO_BACKSLASH_ESCAPES. Encode only affected
+    // strings and control characters so ordinary text remains readable.
+    if text.contains('\\') || text.chars().any(char::is_control) {
+        use std::fmt::Write;
+        let mut sql = String::from("CONVERT(X'");
+        for byte in text.as_bytes() {
+            write!(sql, "{byte:02X}").unwrap();
+        }
+        sql.push_str("' USING utf8mb4)");
+        return Ok(sql);
+    }
+    Ok(format!("'{}'", text.replace('\'', "''")))
+}
+
 /// A value in JSON output.
 pub fn json_value(value: Option<&str>, column: &Column) -> String {
     let Some(text) = value else {
@@ -327,7 +376,8 @@ fn xlsx_error(error: rust_xlsxwriter::XlsxError) -> String {
 /// Writes tables in one format to a destination.
 pub struct Exporter {
     format: Format,
-    sqlite: bool,
+    engine: Engine,
+    generated: Vec<String>,
     /// How many tables will be written; JSON nests several under their names.
     expected_tables: usize,
     options: Options,
@@ -355,7 +405,8 @@ impl Exporter {
     pub fn new(format: Format, options: Options, destination: Destination, tables: usize) -> Self {
         Self {
             format,
-            sqlite: false,
+            engine: Engine::Postgres,
+            generated: Vec::new(),
             expected_tables: tables,
             options,
             destination,
@@ -437,11 +488,18 @@ impl Exporter {
             Format::Sql => {
                 if first {
                     self.write("-- Exported by DB Connect\n")?;
-                    if !self.sqlite {
-                        self.write("SET standard_conforming_strings = on;\n")?;
+                    match self.engine {
+                        Engine::Postgres => {
+                            self.write("SET standard_conforming_strings = on;\n")?
+                        }
+                        Engine::MySql | Engine::MariaDb => self.write("SET NAMES utf8mb4;\n")?,
+                        _ => {}
                     }
                 }
-                self.write(&format!("\n-- {}\n", source.qualified()))?;
+                self.write(&format!(
+                    "\n-- {}\n",
+                    source.qualified().replace(['\r', '\n'], " ")
+                ))?;
             }
             Format::Xlsx => {
                 let (workbook, used) = self.workbook.as_mut().expect("the workbook is open");
@@ -471,6 +529,26 @@ impl Exporter {
             pending: 0,
         });
         Ok(())
+    }
+
+    async fn prepare_table(
+        &mut self,
+        connection: &Connection,
+        source: &Source,
+    ) -> Result<Option<String>, DbError> {
+        if self.format != Format::Sql {
+            return Ok(None);
+        }
+        self.generated = connection
+            .mysql_generated_columns(&source.schema, &source.table)
+            .await?;
+        if self.options.include_create_table {
+            return connection
+                .export_definition(&source.schema, &source.table)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 
     /// Several tables in one JSON file make an object keyed by table.
@@ -528,26 +606,41 @@ impl Exporter {
                 self.write(&format!("{separator}\n{indent}{object}"))?;
             }
             Format::Sql => {
+                let mysql = matches!(self.engine, Engine::MySql | Engine::MariaDb);
                 let tuple = format!(
                     "({})",
                     current
                         .columns
                         .iter()
                         .zip(values)
-                        .map(|(column, value)| sql_literal(value.as_deref(), column))
-                        .collect::<Vec<_>>()
+                        .map(|(column, value)| {
+                            if !mysql {
+                                Ok(sql_literal(value.as_deref(), column))
+                            } else if self.generated.contains(&column.name) {
+                                Ok("DEFAULT".into())
+                            } else {
+                                mysql_literal(value.as_deref(), column)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
                         .join(", ")
                 );
                 let text = if current.pending == 0 {
                     let names = current
                         .columns
                         .iter()
-                        .map(|column| quote_ident(&column.name))
+                        .map(|column| {
+                            if mysql {
+                                mysql::quote(&column.name)
+                            } else {
+                                quote_ident(&column.name)
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(
                         "INSERT INTO {} ({names}) VALUES\n  {tuple}",
-                        current.source.sql_name()
+                        current.source.sql_name(mysql)
                     )
                 } else {
                     format!(",\n  {tuple}")
@@ -735,30 +828,23 @@ pub async fn run(
     progress: Arc<Progress>,
 ) -> Result<Report, Failure> {
     let mut exporter = Exporter::new(format, options, destination, items.len());
-    exporter.sqlite = connection.engine() == crate::db::Engine::Sqlite;
+    exporter.engine = connection.engine();
     let mut outcome = Ok(());
     for (index, (item, cancellation)) in items.into_iter().zip(cancellations).enumerate() {
         progress.table.store(index, Ordering::Relaxed);
+        exporter.generated.clear();
         outcome = match item {
             Item::Table {
                 source,
                 conditions,
                 sort,
             } => {
-                let definition = if format == Format::Sql && options.include_create_table {
-                    match connection
-                        .export_definition(&source.schema, &source.table)
-                        .await
-                    {
-                        Ok(sql) => Some(sql),
-                        Err(error) => {
-                            outcome =
-                                Err(Failure::Failed(format!("{}: {error}", source.qualified())));
-                            break;
-                        }
+                let definition = match exporter.prepare_table(&connection, &source).await {
+                    Ok(sql) => sql,
+                    Err(error) => {
+                        outcome = Err(Failure::Failed(format!("{}: {error}", source.qualified())));
+                        break;
                     }
-                } else {
-                    None
                 };
                 let mut sink = Sink {
                     exporter: &mut exporter,
@@ -928,6 +1014,20 @@ mod tests {
         // The word NULL as text is quoted when NULL is written as the word.
         assert_eq!(csv_field(Some("NULL"), comma, true), "\"NULL\"");
         assert_eq!(csv_field(Some("a,b"), Delimiter::Tab, false), "a,b");
+    }
+
+    #[test]
+    fn mysql_literals_distinguish_binary_from_text_and_reject_invalid_bytes() {
+        let blob = column("payload", "blob");
+        assert_eq!(mysql_literal(Some("x'00FF'"), &blob).unwrap(), "x'00FF'");
+        assert_eq!(
+            mysql_literal(Some("x'00FF'"), &column("label", "text")).unwrap(),
+            "'x''00FF'''"
+        );
+        for bad in ["x'0'", "x'GG'", "x'00'); DELETE FROM t; -- '"] {
+            assert!(mysql_literal(Some(bad), &blob).is_err());
+        }
+        assert!(mysql_literal(Some("POINT(1 2)"), &column("shape", "point")).is_err());
     }
 
     #[test]

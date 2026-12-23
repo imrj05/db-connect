@@ -302,7 +302,7 @@ See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packag
 ## Remaining work
 
 [Stories](docs/STORIES.md) marks M1–M7 and S-070–S-083 complete. The next
-data task is MySQL and MariaDB SQL exports.
+data task is exporting beyond the selected query row limit.
 
 ### Engines
 
@@ -317,7 +317,7 @@ data task is MySQL and MariaDB SQL exports.
 ### Data, security and interface
 
 - [x] Optional `CREATE TABLE` for PostgreSQL and SQLite table exports. Query results remain INSERT-only.
-- [ ] Support MySQL and MariaDB syntax and table definitions in SQL exports.
+- [x] Support MySQL and MariaDB syntax and optional table definitions in SQL exports. Query results remain INSERT-only.
 - [ ] Support exporting beyond the query's selected row limit. All fetched
   pages are already included; more rows require a new run with a higher limit.
 - [ ] Define how to redact secrets in exports and any future crash reports.

@@ -277,7 +277,15 @@ a read-only transaction with no time limit, so tables of any size export; Cancel
 (or Esc) stops it and removes the partial file. JSON and XLSX keep numbers,
 booleans and JSON columns typed. In CSV, NULL is an empty field and empty text
 is `""`. XLSX sheets hold at most 1,048,575 rows; the rest are counted and
-reported. The SQL file has no `CREATE TABLE`.
+reported.
+
+SQL exports default to INSERTs. For tables, select **Include CREATE TABLE**
+to write the definition before the rows, including for empty tables. Query
+results are always INSERT-only. Check foreign-key dependencies and table order
+before restoring. MySQL and MariaDB use the destination's current database,
+include the server's `SHOW CREATE TABLE` definition without triggers, and
+recompute generated columns. Non-NULL spatial values aren't supported in
+MySQL or MariaDB SQL exports.
 
 The arrow keys move the selected cell, and the grid scrolls sideways as well as
 up and down to keep it in view.

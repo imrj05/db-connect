@@ -44,6 +44,26 @@ struct DdlSequence {
 }
 
 impl Connection {
+    /// Both MySQL dialects accept DEFAULT, but not explicit generated values.
+    pub(crate) async fn mysql_generated_columns(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<String>, DbError> {
+        let Some(pool) = self.mysql() else {
+            return Ok(Vec::new());
+        };
+        sqlx::query_scalar(
+            "select column_name from information_schema.columns
+            where table_schema = ? and table_name = ? and generation_expression <> ''",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(pool)
+        .await
+        .map_err(DbError::from_sqlx)
+    }
+
     pub(crate) async fn export_definition(
         &self,
         schema: &str,
@@ -55,10 +75,14 @@ impl Connection {
                 .ok_or_else(|| DbError::Failed("Expected a SQLite table".into()))?;
             return Ok(format!("{};", sql.trim_end_matches(';')));
         }
-        if self.mysql().is_some() {
-            return Err(DbError::Failed(
-                "MySQL and MariaDB schema export is not supported".into(),
-            ));
+        if let Some(pool) = self.mysql() {
+            let sql = super::mysql::create_statement(pool, schema, table).await?;
+            if !sql.starts_with("CREATE TABLE ") {
+                return Err(DbError::Failed(
+                    "Include CREATE TABLE requires a base table, not a view.".into(),
+                ));
+            }
+            return Ok(sql);
         }
         Ok(self.table_ddl(schema, table).await?.script)
     }

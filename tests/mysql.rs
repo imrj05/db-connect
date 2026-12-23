@@ -663,3 +663,116 @@ async fn exports_every_row_of_a_table_and_a_view() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL server"]
+async fn sql_export_restores_tables_and_keeps_query_results_insert_only() {
+    use db_connect_gpui::export::{self, Destination, Format, Item, Options, Source};
+
+    let db = connect().await;
+    let drop_tables = "drop table if exists export_data, export_empty, export_result";
+    db.execute(drop_tables).await.unwrap();
+    db.execute(
+        "create table export_data (
+        id int primary key, `a``b` text, bytes blob, flag bit(3), amount decimal(25,3),
+        doubled int generated always as (id * 2) stored) charset=utf8mb4",
+    )
+    .await
+    .unwrap();
+    db.execute("create table export_empty (id int primary key)")
+        .await
+        .unwrap();
+    db.execute("create table export_result (bytes blob)")
+        .await
+        .unwrap();
+    db.execute(
+        "insert into export_data (id,`a``b`,bytes,flag,amount) values
+        (1,concat('it''s ',char(92,110,10,0),'🍵'),x'00FF',5,12345678901234567890.123),
+        (2,'',x'',0,null),(3,null,null,null,null)",
+    )
+    .await
+    .unwrap();
+    let original = page(&db, "export_data", everything()).await.rows;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dump.sql");
+    let config = config();
+    let restore = sqlx::mysql::MySqlConnectOptions::new()
+        .host(&config.host)
+        .port(config.port)
+        .username(&config.user)
+        .password(&config.password)
+        .database(&config.database);
+    let pool = sqlx::MySqlPool::connect_with(restore).await.unwrap();
+    for include_create_table in [false, true] {
+        let mut items = ["export_data", "export_empty"]
+            .map(|name| Item::Table {
+                source: Source::new(database(), name),
+                conditions: vec![],
+                sort: None,
+            })
+            .to_vec();
+        let rows = db
+            .run_statements(&sql("select bytes from export_data where id=1"), 10)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        items.push(Item::Rows {
+            source: Source::rows("export_result"),
+            rows,
+        });
+        let (_handles, cancellations): (Vec<_>, Vec<_>) =
+            items.iter().map(|_| cancellable_read()).unzip();
+        export::run(
+            db.clone(),
+            items,
+            cancellations,
+            Format::Sql,
+            Options {
+                include_create_table,
+                ..Options::default()
+            },
+            Destination::File(path.clone()),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let script = std::fs::read_to_string(&path).unwrap();
+        assert!(!script.contains("standard_conforming_strings"));
+        assert!(script.contains("INSERT INTO `export_data` (`id`, `a``b`"));
+        assert_eq!(
+            script.matches("CREATE TABLE").count(),
+            if include_create_table { 2 } else { 0 }
+        );
+        db.execute("delete from export_result").await.unwrap();
+        db.execute(if include_create_table {
+            "drop table export_data, export_empty"
+        } else {
+            "delete from export_data"
+        })
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        if include_create_table {
+            sqlx::query("set session sql_mode = 'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES'")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(&script).execute(&mut *conn).await.unwrap();
+        assert_eq!(
+            page(&db, "export_data", everything()).await.rows.rows,
+            original.rows
+        );
+        assert!(page(&db, "export_empty", everything())
+            .await
+            .rows
+            .rows
+            .is_empty());
+        assert_eq!(
+            page(&db, "export_result", everything()).await.rows.rows,
+            [vec![Some("x'00FF'".into())]]
+        );
+    }
+    db.execute(drop_tables).await.unwrap();
+}

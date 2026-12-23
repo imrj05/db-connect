@@ -653,15 +653,22 @@ pub async fn table_indexes(
     Ok(indexes)
 }
 
-/// `SHOW CREATE TABLE`, or `SHOW CREATE VIEW` for a view, as the server
-/// writes it, and the table's triggers after it.
-pub async fn table_ddl(pool: &MySqlPool, schema: &str, table: &str) -> Result<TableDdl, DbError> {
+pub(super) async fn create_statement(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+) -> Result<String, DbError> {
     let row = sqlx::query(&format!("show create table {}", relation(schema, table)))
         .fetch_one(pool)
         .await
         .map_err(failed)?;
     // The statement is the second column, named Create Table or Create View.
-    let mut script = format!("{};", text(&row, 1)?.unwrap_or_default());
+    Ok(format!("{};", text(&row, 1)?.unwrap_or_default()))
+}
+
+/// The server's table or view definition followed by its triggers.
+pub async fn table_ddl(pool: &MySqlPool, schema: &str, table: &str) -> Result<TableDdl, DbError> {
+    let mut script = create_statement(pool, schema, table).await?;
     for trigger in triggers(pool, schema, table).await? {
         script.push_str(&format!("\n\n{};", trigger.definition));
     }
