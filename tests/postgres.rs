@@ -2609,6 +2609,15 @@ async fn a_long_result_reads_whole_and_pages_in_three_hundreds() {
 #[ignore = "requires a disposable PostgreSQL instance"]
 async fn typed_and_raw_sql_filters_join_with_and() {
     let connection = connect_fixture().await;
+    let schema = "db_connect_raw_filters";
+    for statement in [
+        format!("drop schema if exists {schema} cascade"),
+        format!("create schema {schema}"),
+        format!("create table {schema}.orders (id serial primary key)"),
+        format!("insert into {schema}.orders select generate_series(1, 8)"),
+    ] {
+        connection.execute(&statement).await.expect("fixture");
+    }
     let conditions = [
         Condition {
             column: "id".into(),
@@ -2618,12 +2627,12 @@ async fn typed_and_raw_sql_filters_join_with_and() {
         Condition {
             column: String::new(),
             operator: Operator::RawSql,
-            value: "id % 2 = 0 or id = 5".into(),
+            value: "id % 2 = 0 or id in (1, 5)".into(),
         },
     ];
     let (_handle, cancellation) = cancellable_read();
     let page = connection
-        .table_page("public", "orders", &conditions, None, 0, 4, cancellation)
+        .table_page(schema, "orders", &conditions, None, 0, 4, cancellation)
         .await
         .expect("filtered page");
     let ids: Vec<_> = page
@@ -2632,19 +2641,19 @@ async fn typed_and_raw_sql_filters_join_with_and() {
         .iter()
         .map(|row| row[0].clone().unwrap())
         .collect();
-    // `id > 3 and (id % 2 = 0 or id = 5)`: the raw SQL keeps its own `or`.
+    // Without parentheses around the raw OR, id 1 would slip past id > 3.
     assert_eq!(ids, ["4", "5", "6", "8"]);
 
     // Raw SQL can't write: table reads are read-only.
     let (_handle, cancellation) = cancellable_read();
     let error = connection
         .table_page(
-            "public",
+            schema,
             "orders",
             &[Condition {
                 column: String::new(),
                 operator: Operator::RawSql,
-                value: "nextval('orders_id_seq') > 0".into(),
+                value: format!("nextval('{schema}.orders_id_seq') > 0"),
             }],
             None,
             0,
@@ -2654,6 +2663,10 @@ async fn typed_and_raw_sql_filters_join_with_and() {
         .await
         .expect_err("a write in a read-only read");
     assert!(error.to_string().contains("read-only"), "{error}");
+    connection
+        .execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
