@@ -129,6 +129,56 @@ async fn shows_blobs_as_hex_and_contains_matches_text() {
 }
 
 #[tokio::test]
+async fn sqlite_create_table_rebuild_changes_only_the_default_for_future_rows() {
+    use db_connect_gpui::db::ColumnDraft;
+    let (_dir, db) = shop().await;
+    db.execute(
+        r#"CREATE TABLE labels (id INTEGER PRIMARY KEY, "last, first" TEXT DEFAULT 'Doe, Jane', note TEXT DEFAULT 'a,b')"#,
+    )
+    .await
+    .unwrap();
+    db.execute("INSERT INTO labels DEFAULT VALUES")
+        .await
+        .unwrap();
+    let before = ColumnDraft::from(&db.table_structure("main", "labels").await.unwrap()[1]);
+    let after = ColumnDraft {
+        default: Some("'O''Brien, Sam'".into()),
+        ..before.clone()
+    };
+    let plan = db
+        .sqlite_column_plan("labels", Some(&before), Some(&after))
+        .await
+        .unwrap();
+    assert!(plan.statements()[0].starts_with("CREATE TABLE"));
+    assert_eq!(
+        db.table_structure("main", "labels").await.unwrap()[1]
+            .default
+            .as_deref(),
+        Some("'Doe, Jane'")
+    );
+
+    db.apply_sqlite_plan(plan).await.unwrap();
+    db.execute("INSERT INTO labels DEFAULT VALUES")
+        .await
+        .unwrap();
+    assert_eq!(
+        page(&db, "labels").await.rows.rows,
+        [
+            vec![
+                Some("1".into()),
+                Some("Doe, Jane".into()),
+                Some("a,b".into())
+            ],
+            vec![
+                Some("2".into()),
+                Some("O'Brien, Sam".into()),
+                Some("a,b".into())
+            ],
+        ]
+    );
+}
+
+#[tokio::test]
 async fn describes_structure_keys_and_ddl() {
     let (_dir, connection) = shop().await;
     let columns = connection.columns("main", "orders").await.unwrap();
