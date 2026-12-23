@@ -14,8 +14,7 @@ to [Progress log](#progress-log), and move anything newly blocked into
 
 DB Connect is a native **PostgreSQL, MySQL, MariaDB and SQLite** client.
 It browses tables, edits rows and runs SQL. Staging asks before writes and
-production opens locked. PostgreSQL, MySQL and MariaDB support column and
-index changes. SQLite schema editing is next.
+production opens locked. All four SQL engines support column and index changes.
 
 See [Remaining work](#remaining-work) for the current backlog.
 
@@ -303,7 +302,7 @@ See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packag
 ## Remaining work
 
 [Stories](docs/STORIES.md) marks M1–M7 and S-070–S-083 complete. The next
-engine task is SQLite column and index changes.
+data task is MySQL and MariaDB SQL exports.
 
 ### Engines
 
@@ -313,7 +312,7 @@ engine task is SQLite column and index changes.
 - [x] S-082: browse Redis keys by pattern, type and TTL, with paged value previews.
 - [x] S-083: edit existing Redis text strings, hash fields and expiration or delete keys with environment safeguards.
 - [x] Add column and index changes on MySQL and MariaDB.
-- [ ] Add column and index changes on SQLite, rebuilding tables where required.
+- [x] Add SQLite column and index editing with transactional rebuilds for supported definitions.
 
 ### Data, security and interface
 

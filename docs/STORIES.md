@@ -526,7 +526,8 @@ Acceptance:
 - [live] An edit commits; a table without a primary key is edited by `rowid`.
 - [unit] Names are quoted with `"` and values bound, never pasted.
 Note: setting a column back to its default is refused (SQLite's `UPDATE`
-has no `default`), and column and index changes stay PostgreSQL-only.
+has no `default`). SQLite column and index changes are available from the
+Structure and Index panes.
 Status: done
 
 ### S-075 Connect to MySQL or MariaDB

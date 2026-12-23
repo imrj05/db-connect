@@ -23,11 +23,17 @@ use crate::theme::Theme;
 /// The column edit is ready: the workspace asks before running it.
 pub struct AlterHeld;
 
+enum Change {
+    Sql(Vec<String>),
+    Sqlite(db::sqlite_alter::Plan),
+}
+
 /// The editor under the grid, for one column or a new one.
 struct ColumnEditor {
     /// The column as read; `None` for a new column.
     original: Option<StructureColumn>,
-    held: Option<(String, Vec<String>)>,
+    held: Option<(String, Change)>,
+    planning: Option<Task<()>>,
     name: Entity<TextField>,
     type_name: Entity<TextField>,
     default: Entity<TextField>,
@@ -184,6 +190,7 @@ impl StructureView {
         self.editor = Some(ColumnEditor {
             original,
             held: None,
+            planning: None,
             name,
             type_name,
             default,
@@ -249,11 +256,58 @@ impl StructureView {
     }
 
     pub(super) fn held(&self) -> Option<(String, Vec<String>)> {
-        self.editor.as_ref()?.held.clone()
+        let (title, change) = self.editor.as_ref()?.held.as_ref()?;
+        let sql = match change {
+            Change::Sql(sql) => sql.clone(),
+            Change::Sqlite(plan) => plan.statements().to_vec(),
+        };
+        Some((title.clone(), sql))
+    }
+
+    fn plan_sqlite(&mut self, title: String, after: Option<ColumnDraft>, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let before = editor.original.as_ref().map(ColumnDraft::from);
+        let table = self.table.name.clone();
+        let connection = self.connection.clone();
+        self.error = None;
+        editor.held = None;
+        // Closing or replacing this editor also drops its pending preview.
+        editor.planning = Some(cx.spawn(async move |this, cx| {
+            let expected = after.clone();
+            let result = db::run(async move {
+                connection
+                    .sqlite_column_plan(&table, before.as_ref(), after.as_ref())
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                let changed = expected.is_some() && view.draft(cx) != expected;
+                let Some(editor) = &mut view.editor else {
+                    return;
+                };
+                editor.planning = None;
+                match result {
+                    _ if changed => view.error = Some("Draft changed. Review again.".into()),
+                    Err(error) => view.error = Some(alter_error(&error).into()),
+                    Ok(plan) if plan.statements().is_empty() => {
+                        view.error = Some("Nothing has changed".into());
+                    }
+                    Ok(plan) => {
+                        editor.held = Some((title, Change::Sqlite(plan)));
+                        cx.emit(AlterHeld);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn review_drop(&mut self, cx: &mut Context<Self>) {
-        if !self.is_mysql() || self.saving.is_some() {
+        let sqlite = self.connection.engine() == db::Engine::Sqlite;
+        if (!self.is_mysql() && !sqlite) || self.saving.is_some() {
             return;
         }
         let Some(editor) = &mut self.editor else {
@@ -267,8 +321,12 @@ impl StructureView {
             column.name,
             self.table.qualified()
         );
+        if sqlite {
+            self.plan_sqlite(title, None, cx);
+            return;
+        }
         let sql = db::mysql_alter::drop_column(&self.table.schema, &self.table.name, &column.name);
-        editor.held = Some((title, vec![sql]));
+        editor.held = Some((title, Change::Sql(vec![sql])));
         self.error = None;
         cx.emit(AlterHeld);
         cx.notify();
@@ -300,6 +358,10 @@ impl StructureView {
             Err("Enter a column name".into())
         } else if draft.type_name.trim().is_empty() {
             Err("Enter a type".into())
+        } else if self.connection.engine() == db::Engine::Sqlite {
+            let title = self.alter_title(cx).expect("the editor has a draft");
+            self.plan_sqlite(title, Some(draft), cx);
+            return;
         } else {
             self.statements(cx)
         };
@@ -308,7 +370,7 @@ impl StructureView {
             Ok(sql) if sql.is_empty() => self.error = Some("Nothing has changed".into()),
             Ok(sql) => {
                 let title = self.alter_title(cx).expect("the editor has a draft");
-                self.editor.as_mut().unwrap().held = Some((title, sql));
+                self.editor.as_mut().unwrap().held = Some((title, Change::Sql(sql)));
                 self.error = None;
                 cx.emit(AlterHeld);
             }
@@ -320,8 +382,7 @@ impl StructureView {
     /// the editor and reads the columns again, on failure keeps it open and
     /// says why.
     pub(super) fn alter(&mut self, cx: &mut Context<Self>) {
-        let Some((_, statements)) = self.editor.as_mut().and_then(|editor| editor.held.take())
-        else {
+        let Some((_, change)) = self.editor.as_mut().and_then(|editor| editor.held.take()) else {
             return;
         };
         if self.saving.is_some() {
@@ -329,29 +390,34 @@ impl StructureView {
         }
         let connection = self.connection.clone();
         self.error = None;
-        self.saving =
-            Some(cx.spawn(async move |this, cx| {
-                let result = db::run(async move { connection.run_ddl(&statements).await }).await;
-                let _ =
-                    this.update(cx, |view, cx| {
-                        view.saving = None;
-                        match result {
-                            Ok(()) => {
-                                view.editor = None;
-                                view.reload(cx);
-                            }
-                            Err(error) => {
-                                let detail = alter_error(&error);
-                                view.error = Some(if view.is_mysql() {
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let result = db::run(async move {
+                match change {
+                    Change::Sql(statements) => connection.run_ddl(&statements).await,
+                    Change::Sqlite(plan) => connection.apply_sqlite_plan(plan).await,
+                }
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.saving = None;
+                match result {
+                    Ok(()) => {
+                        view.editor = None;
+                        view.reload(cx);
+                    }
+                    Err(error) => {
+                        let detail = alter_error(&error);
+                        let message = if view.is_mysql() {
                             format!("Could not confirm the change. Refresh Structure: {detail}")
                         } else {
                             format!("Nothing was changed: {detail}")
-                        }.into());
-                            }
-                        }
-                        cx.notify();
-                    });
-            }));
+                        };
+                        view.error = Some(message.into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -378,7 +444,13 @@ impl StructureView {
             None => "New column".to_string(),
             Some(original) => format!("Edit column “{}”", original.name),
         };
-        let unchanged = self.statements(cx).is_ok_and(|sql| sql.is_empty());
+        let sqlite = self.connection.engine() == db::Engine::Sqlite;
+        let planning = editor.planning.is_some();
+        let unchanged = if sqlite {
+            self.draft(cx) == editor.original.as_ref().map(ColumnDraft::from)
+        } else {
+            self.statements(cx).is_ok_and(|sql| sql.is_empty())
+        };
         Some(
             div()
                 .flex_shrink_0()
@@ -437,7 +509,9 @@ impl StructureView {
                                 ),
                         )
                         .child(labelled("Default", &editor.default, 150.0))
-                        .child(labelled("Comment", &editor.comment, 180.0))
+                        .when(!sqlite, |row| {
+                            row.child(labelled("Comment", &editor.comment, 180.0))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -449,23 +523,32 @@ impl StructureView {
                                             cx.listener(|view, _, _, cx| view.close_editor(cx)),
                                         ),
                                 )
-                                .when(self.is_mysql() && editor.original.is_some(), |row| {
-                                    row.child(
-                                        Button::new("column-drop", "Drop column…")
-                                            .danger()
-                                            .disabled(saving)
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| view.review_drop(cx)),
-                                            ),
-                                    )
-                                })
+                                .when(
+                                    (self.is_mysql() || sqlite) && editor.original.is_some(),
+                                    |row| {
+                                        row.child(
+                                            Button::new("column-drop", "Drop column…")
+                                                .danger()
+                                                .disabled(saving || planning)
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.review_drop(cx)
+                                                })),
+                                        )
+                                    },
+                                )
                                 .child(
                                     Button::new(
                                         "column-commit",
-                                        if saving { "Committing…" } else { "Commit…" },
+                                        if saving {
+                                            "Committing…"
+                                        } else if planning {
+                                            "Checking…"
+                                        } else {
+                                            "Commit…"
+                                        },
                                     )
                                     .primary()
-                                    .disabled(saving || unchanged)
+                                    .disabled(saving || planning || unchanged)
                                     .on_click(cx.listener(|view, _, _, cx| view.review(cx))),
                                 ),
                         ),
@@ -746,6 +829,82 @@ mod tests {
                 .detach()
         });
         count
+    }
+
+    #[gpui::test]
+    fn sqlite_previews_before_applying_a_column_change(cx: &mut gpui::TestAppContext) {
+        use std::time::{Duration, Instant};
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let config = db::ConnectionConfig {
+            database: file.path().display().to_string(),
+            host: String::new(),
+            port: 0,
+            user: String::new(),
+            password: String::new(),
+            tls_mode: db::TlsMode::Disable,
+            extras: db::ConnectExtras {
+                engine: db::Engine::Sqlite,
+                ..Default::default()
+            },
+        };
+        let connection = runtime
+            .block_on(Connection::connect(config, Duration::from_secs(5)))
+            .unwrap();
+        runtime
+            .block_on(connection.execute("create table orders(id integer primary key, total real)"))
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            StructureView::new(TableRef::new("main", "orders"), connection.clone(), cx)
+        });
+        let requests = held(&view, cx);
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if cx.update(|_, cx| {
+                    let view = view.read(cx);
+                    view.load.is_none()
+                        && view.saving.is_none()
+                        && view.editor.as_ref().is_none_or(|e| e.planning.is_none())
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.edit_column(Some("total"), window, cx);
+                view.editor
+                    .as_ref()
+                    .unwrap()
+                    .name
+                    .update(cx, |field, cx| field.set_text("amount", cx));
+                view.review(cx);
+            })
+        });
+        wait(cx);
+        assert_eq!(requests.get(), 1);
+        let columns = || {
+            runtime
+                .block_on(connection.table_structure("main", "orders"))
+                .unwrap()
+        };
+        assert_eq!(columns()[1].name, "total");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                assert_eq!(
+                    view.held().unwrap().1,
+                    [r#"ALTER TABLE main."orders" RENAME COLUMN "total" TO "amount""#]
+                );
+                view.alter(cx);
+            })
+        });
+        wait(cx);
+        assert_eq!(columns()[1].name, "amount");
     }
 
     #[gpui::test]

@@ -129,6 +129,81 @@ async fn shows_blobs_as_hex_and_contains_matches_text() {
 }
 
 #[tokio::test]
+async fn sqlite_native_column_and_index_changes() {
+    use db_connect_gpui::db::{sqlite_index, ColumnDraft, IndexDraft};
+    let (_dir, db) = shop().await;
+    assert!(db.capabilities().alter_structure);
+    let note = ColumnDraft {
+        name: "order note".into(),
+        type_name: "TEXT".into(),
+        nullable: true,
+        default: Some("'it''s new'".into()),
+        comment: None,
+    };
+    let plan = db
+        .sqlite_column_plan("orders", None, Some(&note))
+        .await
+        .unwrap();
+    assert_eq!(plan.statements().len(), 1);
+    assert_eq!(db.table_structure("main", "orders").await.unwrap().len(), 3);
+    db.apply_sqlite_plan(plan).await.unwrap();
+    let index = IndexDraft {
+        name: "by_note".into(),
+        columns: vec![note.name.clone(), "id".into()],
+        unique: true,
+        method: "btree".into(),
+        condition: None,
+    };
+    let sql = sqlite_index::create_index("main", "orders", &index).unwrap();
+    db.run_ddl(&[sql]).await.unwrap();
+    let renamed = ColumnDraft {
+        name: "note".into(),
+        ..note.clone()
+    };
+    let plan = db
+        .sqlite_column_plan("orders", Some(&note), Some(&renamed))
+        .await
+        .unwrap();
+    db.apply_sqlite_plan(plan).await.unwrap();
+    let indexes = db.table_indexes("main", "orders").await.unwrap();
+    assert!(indexes
+        .iter()
+        .any(|i| i.name == "by_note" && i.unique && i.columns == ["note", "id"]));
+    db.run_ddl(&[sqlite_index::drop_index("main", "by_note")])
+        .await
+        .unwrap();
+    let plan = db
+        .sqlite_column_plan("orders", Some(&renamed), None)
+        .await
+        .unwrap();
+    db.apply_sqlite_plan(plan).await.unwrap();
+    assert_eq!(db.table_structure("main", "orders").await.unwrap().len(), 3);
+    assert_eq!(page(&db, "orders").await.rows.rows.len(), 4);
+}
+
+#[tokio::test]
+async fn sqlite_refuses_to_drop_the_only_index_supporting_a_foreign_key() {
+    let (_dir, db) = shop().await;
+    db.execute("create unique index names on customers(name)")
+        .await
+        .unwrap();
+    db.execute("create table labels(name text references customers(name))")
+        .await
+        .unwrap();
+    db.execute("insert into labels values('Ada')")
+        .await
+        .unwrap();
+    let drop = db_connect_gpui::db::sqlite_index::drop_index("main", "names");
+    assert!(db.run_ddl(&[drop]).await.is_err());
+    assert!(db
+        .table_indexes("main", "customers")
+        .await
+        .unwrap()
+        .iter()
+        .any(|i| i.name == "names"));
+}
+
+#[tokio::test]
 async fn sqlite_create_table_rebuild_changes_only_the_default_for_future_rows() {
     use db_connect_gpui::db::ColumnDraft;
     let (_dir, db) = shop().await;
@@ -176,6 +251,138 @@ async fn sqlite_create_table_rebuild_changes_only_the_default_for_future_rows() 
             ],
         ]
     );
+}
+
+#[tokio::test]
+async fn sqlite_rebuild_preserves_objects_rows_and_sequence() {
+    use db_connect_gpui::db::ColumnDraft;
+    let (_dir, db) = shop().await;
+    for sql in [
+        "create table items(id integer primary key autoincrement, label text unique check(length(label)>0))",
+        "create table child(item integer references items(id) on delete cascade)",
+        "create table audit(entry text)",
+        "create trigger log_item after insert on items begin insert into audit values(new.label); end",
+        "create index labels on items(label) where label is not null",
+        "insert into items values (7,'kept'),(99,'gone')",
+        "delete from items where id=99",
+        "insert into child values(7)",
+    ] { db.execute(sql).await.unwrap(); }
+    let before = ColumnDraft::from(&db.table_structure("main", "items").await.unwrap()[1]);
+    let after = ColumnDraft {
+        name: "title".into(),
+        type_name: "VARCHAR(60)".into(),
+        nullable: false,
+        default: Some("'next'".into()),
+        comment: None,
+    };
+    let plan = db
+        .sqlite_column_plan("items", Some(&before), Some(&after))
+        .await
+        .unwrap();
+    assert!(plan.statements().iter().any(|s| s.contains("CREATE TABLE")));
+    db.apply_sqlite_plan(plan).await.unwrap();
+    db.execute("insert into items default values")
+        .await
+        .unwrap();
+    assert_eq!(
+        page(&db, "items").await.rows.rows,
+        [
+            vec![Some("7".into()), Some("kept".into())],
+            vec![Some("100".into()), Some("next".into())],
+        ]
+    );
+    assert_eq!(page(&db, "child").await.rows.rows.len(), 1);
+    assert_eq!(page(&db, "audit").await.rows.rows.len(), 3);
+    assert!(db
+        .execute("insert into items(title) values ('')")
+        .await
+        .is_err());
+    assert!(db
+        .execute("insert into items(title) values ('kept')")
+        .await
+        .is_err());
+    assert!(db.execute("insert into child values (101)").await.is_err());
+    let indexes = db.table_indexes("main", "items").await.unwrap();
+    assert!(indexes
+        .iter()
+        .any(|i| i.name == "labels" && i.columns == ["title"]));
+}
+
+#[tokio::test]
+async fn sqlite_rebuild_keeps_dependent_views_and_outgoing_foreign_keys() {
+    use db_connect_gpui::db::ColumnDraft;
+    let (_dir, db) = shop().await;
+    let before = ColumnDraft::from(&db.table_structure("main", "orders").await.unwrap()[1]);
+    let after = ColumnDraft {
+        name: "buyer".into(),
+        nullable: false,
+        ..before.clone()
+    };
+    let plan = db
+        .sqlite_column_plan("orders", Some(&before), Some(&after))
+        .await
+        .unwrap();
+    db.apply_sqlite_plan(plan).await.unwrap();
+    assert_eq!(
+        db.execute("insert into orders values(5,1,80)")
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(db
+        .execute("insert into orders values(6,999,12)")
+        .await
+        .is_err());
+    let result = db
+        .run_statements(&["select buyer from big_orders order by id".into()], 10)
+        .await
+        .unwrap();
+    assert_eq!(result.result.unwrap().rows.len(), 3);
+}
+
+#[tokio::test]
+async fn sqlite_rebuild_rolls_back_and_rejects_stale_previews() {
+    use db_connect_gpui::db::ColumnDraft;
+    let (_dir, db) = shop().await;
+    db.execute("create table notes(body text)").await.unwrap();
+    db.execute("insert into notes(rowid,body) values (8,'ok'), (12,null)")
+        .await
+        .unwrap();
+    let old = ColumnDraft::from(&db.table_structure("main", "notes").await.unwrap()[0]);
+    let new = ColumnDraft {
+        nullable: false,
+        ..old.clone()
+    };
+    let plan = db
+        .sqlite_column_plan("notes", Some(&old), Some(&new))
+        .await
+        .unwrap();
+    assert!(db.apply_sqlite_plan(plan).await.is_err());
+    assert_eq!(
+        page(&db, "notes").await.rows.rows[1],
+        [Some("12".into()), None]
+    );
+    db.execute("delete from notes where body is null")
+        .await
+        .unwrap();
+    let plan = db
+        .sqlite_column_plan("notes", Some(&old), Some(&new))
+        .await
+        .unwrap();
+    db.execute("create index by_body on notes(body)")
+        .await
+        .unwrap();
+    assert!(db.apply_sqlite_plan(plan).await.is_err());
+    let plan = db
+        .sqlite_column_plan("notes", Some(&old), Some(&new))
+        .await
+        .unwrap();
+    db.apply_sqlite_plan(plan).await.unwrap();
+    assert_eq!(
+        page(&db, "notes").await.rows.rows[0],
+        [Some("8".into()), Some("ok".into())]
+    );
+    assert!(db.execute("insert into notes values(null)").await.is_err());
 }
 
 #[tokio::test]

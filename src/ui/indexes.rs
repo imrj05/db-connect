@@ -19,7 +19,8 @@ use super::structure::AlterHeld;
 use super::tabs::TableRef;
 use super::{Button, EmptyState, TextField};
 use crate::db::{
-    self, create_index, drop_index, mysql_index, Connection, Engine, IndexDraft, TableIndex,
+    self, create_index, drop_index, mysql_index, sqlite_index, Connection, Engine, IndexDraft,
+    TableIndex,
 };
 use crate::theme::Theme;
 
@@ -245,17 +246,20 @@ impl IndexView {
             cx.notify();
             return;
         }
-        let statement = if self.is_mysql() {
-            match mysql_index::create_index(&self.table.schema, &self.table.name, &draft) {
-                Ok(statement) => statement,
-                Err(error) => {
-                    self.error = Some(error.into());
-                    cx.notify();
-                    return;
-                }
+        let schema = &self.table.schema;
+        let table = &self.table.name;
+        let statement = match self.connection.engine() {
+            Engine::MySql | Engine::MariaDb => mysql_index::create_index(schema, table, &draft),
+            Engine::Sqlite => sqlite_index::create_index(schema, table, &draft),
+            _ => Ok(create_index(schema, table, &draft)),
+        };
+        let statement = match statement {
+            Ok(statement) => statement,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
             }
-        } else {
-            create_index(&self.table.schema, &self.table.name, &draft)
         };
         let name = draft.index_name(&self.table.name);
         self.hold(
@@ -283,10 +287,12 @@ impl IndexView {
             cx.notify();
             return;
         }
-        let statement = if self.is_mysql() {
-            mysql_index::drop_index(&self.table.schema, &self.table.name, &name)
-        } else {
-            drop_index(&self.table.schema, &name)
+        let statement = match self.connection.engine() {
+            Engine::MySql | Engine::MariaDb => {
+                mysql_index::drop_index(&self.table.schema, &self.table.name, &name)
+            }
+            Engine::Sqlite => sqlite_index::drop_index(&self.table.schema, &name),
+            _ => drop_index(&self.table.schema, &name),
         };
         self.hold(
             format!("Drop index “{name}” from {}?", self.table.qualified()),
@@ -415,7 +421,7 @@ impl IndexView {
                                     )),
                                 ),
                         )
-                        .when(!self.is_mysql(), |row| {
+                        .when(self.connection.engine() == Engine::Postgres, |row| {
                             row.child(labelled("Method", &editor.method, 90.0))
                                 .child(labelled("Condition", &editor.condition, 180.0))
                         })

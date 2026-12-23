@@ -166,9 +166,22 @@ fn literal(text: &str) -> String {
 }
 
 impl Connection {
-    /// PostgreSQL DDL is transactional. MySQL and MariaDB implicitly commit,
+    /// PostgreSQL and SQLite DDL are transactional. MySQL and MariaDB implicitly commit,
     /// so each confirmation must cover exactly one prepared statement.
     pub async fn run_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+        if let Some(pool) = self.sqlite() {
+            // The index editor supplies quoted CREATE / DROP INDEX statements.
+            // Column rebuilds use apply_sqlite_plan instead.
+            let mut tx = pool.begin().await.map_err(DbError::from_sqlx)?;
+            for statement in statements {
+                sqlx::query(statement)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(DbError::from_sqlx)?;
+            }
+            super::sqlite_alter::check_foreign_keys(&mut tx).await?;
+            return tx.commit().await.map_err(DbError::from_sqlx);
+        }
         if let Some(pool) = self.mysql() {
             let [statement] = statements else {
                 return Err(DbError::Failed("Confirm one schema change at a time.".into()));

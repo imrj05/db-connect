@@ -422,7 +422,18 @@ page, sort, filter and count as PostgreSQL tables do. Rows are edited in
 the grid as on PostgreSQL; a table without a primary key is edited by its
 `rowid`, shown as the first column. SQL runs in the editor under the same
 write guard: a read-only run uses `PRAGMA query_only`, so SQLite refuses
-writes itself. The SQLite Structure and Index panes are read-only for now.
+writes itself.
+
+In **Structure**, add, rename or drop columns, or change a type, default or
+nullability. Review the SQL before committing. Changes that require copying
+the table run in one transaction and can take time and extra disk space.
+SQLite may convert existing values to the new type. The editor refuses
+rebuilds of primary keys, tables with generated columns, `STRICT` or
+`WITHOUT ROWID` tables, and definitions it cannot preserve safely.
+
+In **Index**, create ordinary or unique indexes on one or more columns, or
+drop a standalone index. Constraint-backed indexes are protected. Changes
+that break foreign keys roll back.
 
 ## PostgreSQL connections and queries
 

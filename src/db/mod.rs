@@ -21,6 +21,8 @@ pub mod mysql_alter;
 pub mod mysql_index;
 mod mysql_query;
 pub mod sqlite;
+pub mod sqlite_alter;
+pub mod sqlite_index;
 mod sqlite_query;
 pub mod ssh;
 pub mod url;

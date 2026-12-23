@@ -117,6 +117,7 @@ impl Engine {
                 ..sql_server
             },
             Self::Sqlite => Capabilities {
+                alter_structure: true,
                 databases: false,
                 create_database: false,
                 sessions: false,
@@ -156,7 +157,7 @@ mod tests {
         let postgres = Engine::Postgres.capabilities();
         assert!(postgres.schemas && postgres.sql && postgres.alter_structure);
         let sqlite = Engine::Sqlite.capabilities();
-        assert!(sqlite.sql && sqlite.edit_rows && !sqlite.alter_structure);
+        assert!(sqlite.sql && sqlite.edit_rows && sqlite.alter_structure);
         assert!(!sqlite.server && !sqlite.databases && !sqlite.sessions && !sqlite.ssh);
         let mysql = Engine::MySql.capabilities();
         assert!(mysql.databases && !mysql.schemas && mysql.alter_structure);
