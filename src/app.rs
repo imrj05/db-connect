@@ -44,6 +44,8 @@ fn bind_all_keys(cx: &mut App) {
     crate::ui::bind_workspace_keys(cx);
     crate::ui::bind_grid_keys(cx);
     crate::ui::bind_code_editor_keys(cx);
+    crate::ui::mongo_browser::bind_keys(cx);
+    crate::ui::redis_browser::bind_keys(cx);
     crate::ui::bind_query_keys(cx);
     crate::ui::bind_query_history_keys(cx);
     crate::ui::bind_saved_list_keys(cx);

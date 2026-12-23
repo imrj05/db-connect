@@ -268,6 +268,7 @@ pub struct CodeEditor {
     placeholder: SharedString,
     /// Tokens of `lexed`, the text they were made from.
     tokens: Vec<Token>,
+    plain: bool,
     lexed: String,
     /// The column Up and Down aim for across a run of presses.
     goal_column: Option<usize>,
@@ -292,6 +293,7 @@ impl CodeEditor {
             focus: cx.focus_handle().tab_stop(true),
             placeholder: placeholder.into(),
             tokens: Vec::new(),
+            plain: false,
             lexed: String::new(),
             goal_column: None,
             selecting: false,
@@ -412,13 +414,18 @@ impl CodeEditor {
         self.edit.selected_range()
     }
 
+    /// Multiline text without SQL highlighting or automatic text substitutions.
+    pub fn plain(cx: &mut Context<Self>) -> Self {
+        Self { plain: true, ..Self::new("", cx) }
+    }
+
     /// 1-based line and column of the caret, for the readout.
     pub fn position(&self) -> (usize, usize) {
         position(self.edit.text(), self.edit.cursor())
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.lexed != self.edit.text() {
+        if !self.plain && self.lexed != self.edit.text() {
             self.lexed = self.edit.text().to_string();
             self.tokens = lex(&self.lexed);
         }
@@ -502,7 +509,7 @@ impl CodeEditor {
         let indent = indentation(self.edit.text(), self.edit.cursor()).to_string();
         let (typing, _, _) = typing(cx);
         let cursor = self.edit.cursor();
-        let keyword = (typing.uppercase_keywords && self.edit.selected_range().is_empty())
+        let keyword = (!self.plain && typing.uppercase_keywords && self.edit.selected_range().is_empty())
             .then(|| keyword_before(self.edit.text(), cursor, "\n"))
             .flatten();
         self.edit(cx, |edit| match keyword {
@@ -786,6 +793,10 @@ impl EntityInputHandler for CodeEditor {
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16.map(|range| self.edit.range_from_utf16(&range));
+        if self.plain {
+            self.edit(cx, |edit| edit.replace(range, new_text));
+            return;
+        }
         let (typing, _, _) = typing(cx);
         self.edit(cx, |edit| type_text(edit, range, new_text, typing));
         // design.md §15: typing an identifier character or `.` opens the popup.

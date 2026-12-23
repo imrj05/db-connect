@@ -501,6 +501,9 @@ impl ExportSheet {
                 cx.notify();
             }))
         };
+        let query = self.use_current
+            && self.current.as_ref().is_some_and(|view| matches!(view.item, Item::Rows { .. }));
+        let can_create = !query && matches!(self.connection.engine(), db::Engine::Postgres | db::Engine::Sqlite);
         let column = div().flex().flex_col().gap_2();
         match self.format {
             Format::Csv => column
@@ -543,6 +546,15 @@ impl ExportSheet {
                     theme,
                 )),
             Format::Sql => column
+                .when(can_create, |column| {
+                    column.child(
+                        Checkbox::new("export-create", options.include_create_table, "Include CREATE TABLE")
+                            .on_click(cx.listener(|sheet, _, _, cx| {
+                                sheet.options.include_create_table = !sheet.options.include_create_table;
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(choice_row(
                     "Rows per INSERT",
                     [1usize, 100, 1_000].map(|count| {
@@ -558,7 +570,13 @@ impl ExportSheet {
                     theme,
                 ))
                 .child(note(
-                    "INSERT statements only, no CREATE TABLE. Query results are inserted into a table named after the tab; rename it before running.",
+                    if query {
+                        "INSERT only. The target is named after the query tab; rename it before running."
+                    } else if can_create && options.include_create_table {
+                        "Creates each table before its rows. Check dependencies and table order before running."
+                    } else {
+                        "INSERT only. The target tables must already exist."
+                    },
                     theme,
                 )),
             Format::Xlsx => column.child(header(cx)).child(note(

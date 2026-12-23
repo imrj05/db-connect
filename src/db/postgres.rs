@@ -542,6 +542,19 @@ impl Connection {
 /// A connection that never connects, for UI tests that send nothing to a server.
 #[cfg(test)]
 impl Connection {
+    pub(crate) fn unconnected_mysql() -> Self {
+        let _runtime = super::runtime::enter();
+        let options = sqlx::mysql::MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(9);
+        Self {
+            backend: Backend::MySql(MySqlPool::connect_lazy_with(options), Engine::MySql),
+            tunnel: None,
+            bootstrap: "".into(),
+            timeout: None,
+        }
+    }
+
     pub(crate) fn unconnected() -> Self {
         let _runtime = super::runtime::enter();
         let options = PgConnectOptions::new()

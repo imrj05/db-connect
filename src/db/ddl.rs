@@ -44,6 +44,19 @@ struct DdlSequence {
 }
 
 impl Connection {
+    pub(crate) async fn export_definition(&self, schema: &str, table: &str) -> Result<String, DbError> {
+        if let Some(pool) = self.sqlite() {
+            let sql = super::sqlite::table_definition(pool, table)
+                .await?
+                .ok_or_else(|| DbError::Failed("Expected a SQLite table".into()))?;
+            return Ok(format!("{};", sql.trim_end_matches(';')));
+        }
+        if self.mysql().is_some() {
+            return Err(DbError::Failed("MySQL and MariaDB schema export is not supported".into()));
+        }
+        Ok(self.table_ddl(schema, table).await?.script)
+    }
+
     /// Builds the SQL that recreates `table`.
     pub async fn table_ddl(&self, schema: &str, table: &str) -> Result<TableDdl, DbError> {
         if let Some(pool) = self.sqlite() {

@@ -149,18 +149,22 @@ async fn page_key(pool: &SqlitePool, table: &str) -> Result<Vec<String>, DbError
     if !key.is_empty() {
         return Ok(key);
     }
-    let definition: Option<String> = sqlx::query_scalar(
+    match table_definition(pool, table).await? {
+        Some(sql) if !sql.to_lowercase().contains("without rowid") => Ok(vec!["rowid".to_string()]),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Just the table, without triggers that would fire while reloading exported rows.
+pub(super) async fn table_definition(pool: &SqlitePool, table: &str) -> Result<Option<String>, DbError> {
+    Ok(sqlx::query_scalar(
         "select sql from sqlite_master where type = 'table' and name = ?1",
     )
     .bind(table)
     .fetch_optional(pool)
     .await
     .map_err(failed)?
-    .flatten();
-    match definition {
-        Some(sql) if !sql.to_lowercase().contains("without rowid") => Ok(vec!["rowid".to_string()]),
-        _ => Ok(Vec::new()),
-    }
+    .flatten())
 }
 
 /// A column's value as text: blobs as `x'…'`, so they read and stay apart
@@ -413,6 +417,7 @@ pub async fn table_structure(pool: &SqlitePool, table: &str) -> Result<Vec<Struc
             let not_null: i64 = row.try_get("notnull").map_err(failed)?;
             let key: i64 = row.try_get("pk").map_err(failed)?;
             Ok(StructureColumn {
+                mysql_attributes: None,
                 foreign_keys: keys
                     .iter()
                     .filter(|fk| fk.column == name)

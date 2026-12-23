@@ -112,7 +112,10 @@ impl Engine {
                 alter_structure: true,
                 ..sql_server
             },
-            Self::MySql | Self::MariaDb => sql_server,
+            Self::MySql | Self::MariaDb => Capabilities {
+                alter_structure: true,
+                ..sql_server
+            },
             Self::Sqlite => Capabilities {
                 databases: false,
                 create_database: false,
@@ -156,7 +159,8 @@ mod tests {
         assert!(sqlite.sql && sqlite.edit_rows && !sqlite.alter_structure);
         assert!(!sqlite.server && !sqlite.databases && !sqlite.sessions && !sqlite.ssh);
         let mysql = Engine::MySql.capabilities();
-        assert!(mysql.databases && !mysql.schemas);
+        assert!(mysql.databases && !mysql.schemas && mysql.alter_structure);
+        assert!(Engine::MariaDb.capabilities().alter_structure);
         assert!(!Engine::MongoDb.capabilities().sql);
         assert!(!Engine::Redis.capabilities().sql);
         assert_eq!(Engine::Sqlite.default_port(), None);

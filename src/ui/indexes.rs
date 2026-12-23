@@ -18,7 +18,9 @@ use super::metadata_grid::{self, Cell, Column};
 use super::structure::AlterHeld;
 use super::tabs::TableRef;
 use super::{Button, EmptyState, TextField};
-use crate::db::{self, create_index, drop_index, Connection, IndexDraft, TableIndex};
+use crate::db::{
+    self, create_index, drop_index, mysql_index, Connection, Engine, IndexDraft, TableIndex,
+};
 use crate::theme::Theme;
 
 /// The editor under the grid, for a new index.
@@ -71,6 +73,11 @@ const COLUMNS: [Column; 8] = [
         width: 120.0,
     },
 ];
+
+const MYSQL_COLUMNS: [Column; 5] = {
+    let [name, algorithm, unique, column, _, _, _, comment] = COLUMNS;
+    [name, algorithm, unique, column, comment]
+};
 
 pub(super) struct IndexView {
     table: TableRef,
@@ -138,6 +145,14 @@ impl IndexView {
         }
     }
 
+    fn is_mysql(&self) -> bool {
+        matches!(self.connection.engine(), Engine::MySql | Engine::MariaDb)
+    }
+
+    fn can_alter(&self) -> bool {
+        self.connection.capabilities().alter_structure && self.saving.is_none()
+    }
+
     /// Selects the index `name` for Drop Index….
     fn select(&mut self, name: String, cx: &mut Context<Self>) {
         self.selected = Some(name);
@@ -147,7 +162,7 @@ impl IndexView {
 
     /// + Index: opens the editor for a new index.
     pub(super) fn add_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving.is_some() {
+        if !self.can_alter() {
             return;
         }
         let field = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
@@ -219,6 +234,9 @@ impl IndexView {
 
     /// Commit… in the editor: checks the new index and asks to create it.
     pub(super) fn review_create(&mut self, cx: &mut Context<Self>) {
+        if !self.can_alter() {
+            return;
+        }
         let Some(draft) = self.draft(cx) else {
             return;
         };
@@ -227,16 +245,31 @@ impl IndexView {
             cx.notify();
             return;
         }
+        let statement = if self.is_mysql() {
+            match mysql_index::create_index(&self.table.schema, &self.table.name, &draft) {
+                Ok(statement) => statement,
+                Err(error) => {
+                    self.error = Some(error.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            create_index(&self.table.schema, &self.table.name, &draft)
+        };
         let name = draft.index_name(&self.table.name);
         self.hold(
             format!("Add index “{name}” to {}?", self.table.qualified()),
-            vec![create_index(&self.table.schema, &self.table.name, &draft)],
+            vec![statement],
             cx,
         );
     }
 
     /// Drop Index…: asks to drop the selected index, or says why it can't.
     pub(super) fn review_drop(&mut self, cx: &mut Context<Self>) {
+        if !self.can_alter() {
+            return;
+        }
         let Some(name) = self.selected.clone() else {
             return;
         };
@@ -250,9 +283,14 @@ impl IndexView {
             cx.notify();
             return;
         }
+        let statement = if self.is_mysql() {
+            mysql_index::drop_index(&self.table.schema, &self.table.name, &name)
+        } else {
+            drop_index(&self.table.schema, &name)
+        };
         self.hold(
             format!("Drop index “{name}” from {}?", self.table.qualified()),
-            vec![drop_index(&self.table.schema, &name)],
+            vec![statement],
             cx,
         );
     }
@@ -275,7 +313,7 @@ impl IndexView {
         let Some(held) = self.held.take() else {
             return;
         };
-        if self.saving.is_some() {
+        if !self.can_alter() {
             return;
         }
         let connection = self.connection.clone();
@@ -294,7 +332,12 @@ impl IndexView {
                             db::DbError::Failed(detail) => detail.clone(),
                             other => other.to_string(),
                         };
-                        view.error = Some(format!("Nothing was changed: {detail}").into());
+                        let message = if view.is_mysql() {
+                            format!("Index change failed: {detail}")
+                        } else {
+                            format!("Nothing was changed: {detail}")
+                        };
+                        view.error = Some(message.into());
                     }
                 }
                 cx.notify();
@@ -372,8 +415,10 @@ impl IndexView {
                                     )),
                                 ),
                         )
-                        .child(labelled("Method", &editor.method, 90.0))
-                        .child(labelled("Condition", &editor.condition, 180.0))
+                        .when(!self.is_mysql(), |row| {
+                            row.child(labelled("Method", &editor.method, 90.0))
+                                .child(labelled("Condition", &editor.condition, 180.0))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -408,7 +453,16 @@ impl Render for IndexView {
                 EmptyState::new("Couldn’t load Index").description(error.to_string())
             }
             Some(Ok(indexes)) => {
-                let rows = rows(indexes, self.search.read(cx).text());
+                let mut rows = rows(indexes, self.search.read(cx).text());
+                let columns: &'static [Column] = if self.is_mysql() {
+                    // MySQL reports a comment, but no predicate, INCLUDE or storage parameters.
+                    for row in &mut rows {
+                        row.drain(4..7);
+                    }
+                    &MYSQL_COLUMNS
+                } else {
+                    &COLUMNS
+                };
                 let theme = Theme::default();
                 let names: Vec<String> = rows
                     .iter()
@@ -483,7 +537,7 @@ impl Render for IndexView {
                     )
                     .child(metadata_grid::clickable_grid(
                         "index",
-                        &COLUMNS,
+                        columns,
                         rows,
                         empty,
                         theme,
@@ -685,6 +739,23 @@ mod tests {
                 .detach()
         });
         count
+    }
+
+    #[gpui::test]
+    fn mysql_previews_a_table_qualified_index_drop(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = orders(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.connection = Connection::unconnected_mysql();
+                view.select("orders_customer_idx".into(), cx);
+                view.review_drop(cx);
+                assert_eq!(
+                    view.held().unwrap().1,
+                    ["drop index `orders_customer_idx` on `public`.`orders`"]
+                );
+                assert!(view.saving.is_none());
+            })
+        });
     }
 
     #[gpui::test]

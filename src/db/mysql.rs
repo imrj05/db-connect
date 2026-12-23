@@ -32,7 +32,7 @@ pub fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-fn relation(schema: &str, table: &str) -> String {
+pub(super) fn relation(schema: &str, table: &str) -> String {
     format!("{}.{}", quote(schema), quote(table))
 }
 
@@ -539,7 +539,9 @@ pub async fn table_structure(
     let rows = sqlx::query(
         "select c.column_name as name, c.column_type as type_name, c.is_nullable as nullable,
                 c.column_default as column_default, c.extra as extra,
-                c.column_comment as column_comment,
+                c.column_comment as column_comment, c.data_type as data_type,
+                c.character_set_name as charset_name, c.collation_name as collation_name,
+                version() as server_version,
                 (select cast(s.seq_in_index as char) from information_schema.statistics s
                  where s.table_schema = c.table_schema and s.table_name = c.table_name
                    and s.index_name = 'PRIMARY' and s.column_name = c.column_name) as key_position
@@ -556,14 +558,26 @@ pub async fn table_structure(
         .map(|row| {
             let name = field(row, "name")?;
             let extra = field(row, "extra")?;
-            // A generated column's "default" is its expression; leave it out.
-            let default = if extra.contains("GENERATED") {
-                None
-            } else {
-                optional(row, "column_default")?
-            };
+            let version = field(row, "server_version")?;
+            let maria = version.to_ascii_lowercase().contains("mariadb");
+            let raw_default = optional(row, "column_default")?;
+            let ambiguous_default = maria
+                && raw_default.is_some()
+                && super::mysql_alter::ambiguous_maria_defaults(&version);
+            let default = super::mysql_alter::catalog_default(
+                raw_default,
+                &field(row, "data_type")?,
+                maria,
+                &extra,
+            );
             let comment = field(row, "column_comment")?;
             Ok(StructureColumn {
+                mysql_attributes: Some(super::mysql_alter::Attributes {
+                    charset: optional(row, "charset_name")?,
+                    collation: optional(row, "collation_name")?,
+                    extra,
+                    ambiguous_default,
+                }),
                 foreign_keys: keys
                     .iter()
                     .filter(|key| key.column == name)

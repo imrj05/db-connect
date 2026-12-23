@@ -2084,6 +2084,16 @@ impl ConnectionForm {
                                         }
                                     })),
                             )
+                            .child(
+                                Button::new("open-mongodb", "Browse MongoDB…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|_, _, _, cx| super::mongo_browser::open(cx))),
+                            )
+                            .child(
+                                Button::new("open-redis", "Browse Redis…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|_, _, _, cx| super::redis_browser::open(cx))),
+                            )
                             .when_some(recent, |actions, profile| {
                                 actions.child(
                                     div()

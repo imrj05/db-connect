@@ -166,8 +166,15 @@ fn literal(text: &str) -> String {
 }
 
 impl Connection {
-    /// Runs `statements` in one read-write transaction: all of them or none.
+    /// PostgreSQL DDL is transactional. MySQL and MariaDB implicitly commit,
+    /// so each confirmation must cover exactly one prepared statement.
     pub async fn run_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+        if let Some(pool) = self.mysql() {
+            let [statement] = statements else {
+                return Err(DbError::Failed("Confirm one schema change at a time.".into()));
+            };
+            return super::mysql::execute(pool, statement).await.map(|_| ());
+        }
         let statements = statements.to_vec();
         self.read_transaction(Access::ReadWrite, None, async |tx| {
             // Sent as one prepared statement each, so a type or default

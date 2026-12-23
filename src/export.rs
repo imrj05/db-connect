@@ -105,6 +105,8 @@ pub struct Options {
     pub null_as_word: bool,
     /// JSON: one key per line rather than one row per line.
     pub pretty: bool,
+    /// SQL: include the definition of each source table, never query results.
+    pub include_create_table: bool,
     /// SQL: rows per `INSERT` statement.
     pub rows_per_insert: usize,
 }
@@ -116,6 +118,7 @@ impl Default for Options {
             delimiter: Delimiter::Comma,
             null_as_word: false,
             pretty: false,
+            include_create_table: false,
             rows_per_insert: 100,
         }
     }
@@ -324,6 +327,7 @@ fn xlsx_error(error: rust_xlsxwriter::XlsxError) -> String {
 /// Writes tables in one format to a destination.
 pub struct Exporter {
     format: Format,
+    sqlite: bool,
     /// How many tables will be written; JSON nests several under their names.
     expected_tables: usize,
     options: Options,
@@ -351,6 +355,7 @@ impl Exporter {
     pub fn new(format: Format, options: Options, destination: Destination, tables: usize) -> Self {
         Self {
             format,
+            sqlite: false,
             expected_tables: tables,
             options,
             destination,
@@ -431,9 +436,10 @@ impl Exporter {
             }
             Format::Sql => {
                 if first {
-                    self.write(
-                        "-- Exported by DB Connect\nSET standard_conforming_strings = on;\n",
-                    )?;
+                    self.write("-- Exported by DB Connect\n")?;
+                    if !self.sqlite {
+                        self.write("SET standard_conforming_strings = on;\n")?;
+                    }
                 }
                 self.write(&format!("\n-- {}\n", source.qualified()))?;
             }
@@ -694,13 +700,19 @@ pub enum Failure {
 
 struct Sink<'a> {
     exporter: &'a mut Exporter,
+    definition: Option<String>,
     source: Source,
     progress: &'a Progress,
 }
 
 impl RowSink for Sink<'_> {
     fn columns(&mut self, columns: &[Column]) -> Result<(), String> {
-        self.exporter.begin(self.source.clone(), columns)
+        self.exporter.begin(self.source.clone(), columns)?;
+        if let Some(sql) = &self.definition {
+            self.exporter.write(sql)?;
+            self.exporter.write("\n")?;
+        }
+        Ok(())
     }
 
     fn row(&mut self, values: &[Option<String>]) -> Result<(), String> {
@@ -723,6 +735,7 @@ pub async fn run(
     progress: Arc<Progress>,
 ) -> Result<Report, Failure> {
     let mut exporter = Exporter::new(format, options, destination, items.len());
+    exporter.sqlite = connection.engine() == crate::db::Engine::Sqlite;
     let mut outcome = Ok(());
     for (index, (item, cancellation)) in items.into_iter().zip(cancellations).enumerate() {
         progress.table.store(index, Ordering::Relaxed);
@@ -732,8 +745,20 @@ pub async fn run(
                 conditions,
                 sort,
             } => {
+                let definition = if format == Format::Sql && options.include_create_table {
+                    match connection.export_definition(&source.schema, &source.table).await {
+                        Ok(sql) => Some(sql),
+                        Err(error) => {
+                            outcome = Err(Failure::Failed(format!("{}: {error}", source.qualified())));
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let mut sink = Sink {
                     exporter: &mut exporter,
+                    definition,
                     source: source.clone(),
                     progress: &progress,
                 };
@@ -759,6 +784,7 @@ pub async fn run(
             Item::Rows { source, rows } => {
                 let mut sink = Sink {
                     exporter: &mut exporter,
+                    definition: None,
                     source,
                     progress: &progress,
                 };

@@ -14,8 +14,8 @@ to [Progress log](#progress-log), and move anything newly blocked into
 
 DB Connect is a native **PostgreSQL, MySQL, MariaDB and SQLite** client.
 It browses tables, edits rows and runs SQL. Staging asks before writes and
-production opens locked. Column and index editing is PostgreSQL-only.
-MariaDB uses the MySQL driver and still needs a live test run.
+production opens locked. PostgreSQL, MySQL and MariaDB support column and
+index changes. SQLite schema editing is next.
 
 See [Remaining work](#remaining-work) for the current backlog.
 
@@ -302,22 +302,23 @@ See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packag
 
 ## Remaining work
 
-[Stories](docs/STORIES.md) marks M1–M7 and S-070–S-078 complete. The next
-story is **S-079**. Items below distinguish new work from verification.
+[Stories](docs/STORIES.md) marks M1–M7 and S-070–S-083 complete. The next
+engine task is SQLite column and index changes.
 
 ### Engines
 
-- [ ] S-079: agree on MongoDB and Redis browser designs in `docs/design-nosql.md`.
-- [ ] S-080–081: connect to MongoDB, filter and page collections, then add,
-  edit and delete documents with environment-based confirmation.
-- [ ] S-082–083: browse Redis keys by pattern, type and TTL, then edit
-  values and expiration or delete keys with the same safeguards.
-- [ ] Add column and index changes on MySQL and MariaDB.
+- [x] S-079: [MongoDB and Redis browser designs](docs/design-nosql.md).
+- [x] S-080: browse MongoDB from Welcome in a read-only window with Grid, JSON, filters and paging.
+- [x] S-081: add, edit and delete MongoDB documents with environment-based confirmation.
+- [x] S-082: browse Redis keys by pattern, type and TTL, with paged value previews.
+- [x] S-083: edit existing Redis text strings, hash fields and expiration or delete keys with environment safeguards.
+- [x] Add column and index changes on MySQL and MariaDB.
 - [ ] Add column and index changes on SQLite, rebuilding tables where required.
 
 ### Data, security and interface
 
-- [ ] Include `CREATE TABLE` in SQL exports.
+- [x] Optional `CREATE TABLE` for PostgreSQL and SQLite table exports. Query results remain INSERT-only.
+- [ ] Support MySQL and MariaDB syntax and table definitions in SQL exports.
 - [ ] Support exporting beyond the query's selected row limit. All fetched
   pages are already included; more rows require a new run with a higher limit.
 - [ ] Define how to redact secrets in exports and any future crash reports.
@@ -328,7 +329,7 @@ story is **S-079**. Items below distinguish new work from verification.
 
 ### Verification
 
-- [ ] Run the MySQL integration suite on a MariaDB server.
+- [x] Run the MySQL integration suite on a MariaDB server (13 tests passed on MariaDB 13.1.2).
 - [ ] Check explorer loading, empty and error states and expand/collapse by mouse.
 - [ ] Check Disconnect returning to Idle and the unreachable-host message.
 - [ ] Cancel a running query with ⌘. in the app (the Cancel button was verified).
@@ -350,7 +351,7 @@ story is **S-079**. Items below distinguish new work from verification.
 
 | Decision | Status | Note |
 |---|---|---|
-| PostgreSQL before other engines | decided | SQLite and MySQL/MariaDB followed; MongoDB and Redis are next. |
+| PostgreSQL before other engines | decided | SQLite and MySQL/MariaDB followed; MongoDB and Redis browsing and editing are available. |
 | Build UI directly on GPUI | decided | revisit if text input or large grids prove insufficient |
 | `sqlx` 0.8.6 on a dedicated Tokio runtime | decided | 0.9.1 requires exactly rustc 1.94.0 and is very new |
 | Explicit per-profile TLS | decided | Rustls with trusted roots for Verify full; Disable preserves older profiles' plaintext behavior |
@@ -431,6 +432,11 @@ DB_USER=db_connect DB_PASSWORD=db_connect \
 ```
 
 ## Progress log
+
+- **2026-12-23** — MySQL and MariaDB Structure and Index editors now preview
+  and run one DDL statement per confirmation. Unsupported column attributes
+  block edits rather than being lost. Verified column and index round trips
+  and the full MySQL suite on MySQL 26.10.0 and MariaDB 13.1.2.
 
 - **2026-12-13** — Protected pending grid edits on workspace Quit (⌘Q and the
   app menu) as well as tab close, workspace close and disconnect. The prompt

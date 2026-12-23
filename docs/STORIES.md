@@ -572,7 +572,7 @@ collection of documents, and a key list by pattern with each key's type.
 Depends: S-071
 Acceptance:
 - [manual] `docs/design-nosql.md` sketches both browsers, their words and keys, and is agreed.
-Status: todo
+Status: done
 
 ### S-080 Browse MongoDB collections
 As the user, I connect with a `mongodb://` URL, see databases and
@@ -581,7 +581,7 @@ filter.
 Depends: S-079
 Acceptance:
 - [live] A scratch collection pages; a `{"status": "paid"}` filter narrows it.
-Status: todo
+Status: done
 
 ### S-081 Edit MongoDB documents
 As the user, I edit a document as JSON, add one and delete one, with the
@@ -589,7 +589,7 @@ confirmation by environment.
 Depends: S-080
 Acceptance:
 - [live] An edited document is replaced by `_id`; invalid JSON is refused with its position.
-Status: todo
+Status: done
 
 ### S-082 Browse Redis keys
 As the user, I connect to Redis, list keys by pattern with their type and
@@ -597,7 +597,7 @@ TTL, and see a value by type (string, hash, list, set, sorted set).
 Depends: S-079
 Acceptance:
 - [live] `SCAN` pages through scratch keys; each type's value shows.
-Status: todo
+Status: done
 
 ### S-083 Edit Redis keys
 As the user, I set a string, change a hash field, set or clear a TTL, and
@@ -605,7 +605,7 @@ delete a key, with the confirmation by environment.
 Depends: S-082
 Acceptance:
 - [live] Each change shows on the next read; deleting asks first on staging.
-Status: todo
+Status: done
 
 ## Later
 

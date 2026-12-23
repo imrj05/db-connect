@@ -366,6 +366,72 @@ impl db_connect_gpui::db::RowSink for Collected {
 }
 
 #[tokio::test]
+async fn sql_export_can_recreate_populated_and_empty_tables() {
+    use db_connect_gpui::export::{self, Destination, Format, Item, Options, Source};
+
+    let (dir, connection) = shop().await;
+    connection
+        .execute("create table notes (body text)")
+        .await
+        .unwrap();
+    connection
+        .execute("insert into notes values ('it''s here')")
+        .await
+        .unwrap();
+    connection
+        .execute("create table empty (id integer)")
+        .await
+        .unwrap();
+    let path = dir.path().join("dump.sql");
+    for include_create_table in [false, true] {
+        let items = ["notes", "empty"].map(|name| Item::Table {
+            source: Source::new("main", name),
+            conditions: vec![],
+            sort: None,
+        });
+        let (_handles, cancellations): (Vec<_>, Vec<_>) =
+            items.iter().map(|_| cancellable_read()).unzip();
+        export::run(
+            connection.clone(),
+            items.into(),
+            cancellations,
+            Format::Sql,
+            Options {
+                include_create_table,
+                ..Options::default()
+            },
+            Destination::File(path.clone()),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let script = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            script.matches("CREATE TABLE").count(),
+            if include_create_table { 2 } else { 0 }
+        );
+    }
+    for table in ["notes", "empty"] {
+        connection
+            .execute(&format!("drop table {table}"))
+            .await
+            .unwrap();
+    }
+    connection
+        .execute(&std::fs::read_to_string(path).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        connection
+            .execute("delete from notes where body = 'it''s here'")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(connection.execute("delete from empty").await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn exports_every_row_without_the_rowid() {
     let (_dir, connection) = shop().await;
     connection.execute("create table lines (body text)").await.unwrap();

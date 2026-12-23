@@ -1154,7 +1154,10 @@ async fn exports_whole_tables_with_filters_sort_and_cancellation() {
                 items,
                 cancellations,
                 format,
-                Options::default(),
+                Options {
+                    include_create_table: true,
+                    ..Options::default()
+                },
                 destination,
                 Arc::new(Progress::default()),
             )
@@ -1235,14 +1238,11 @@ async fn exports_whole_tables_with_filters_sort_and_cancellation() {
     )
     .await
     .expect("sql export");
-    connection
-        .execute(&format!("create table {schema}.copy (like {schema}.items)"))
-        .await
-        .unwrap();
-    let script = std::fs::read_to_string(&sql).unwrap().replace(
-        &format!("\"{schema}\".\"items\""),
-        &format!("\"{schema}\".\"copy\""),
-    );
+    // Restore alongside the original, with a distinct primary key index name.
+    let script = std::fs::read_to_string(&sql)
+        .unwrap()
+        .replace(&format!("\"{schema}\".\"items\""), &format!("\"{schema}\".\"copy\""))
+        .replace("items_pkey", "copy_pkey");
     let pieces: Vec<String> = statements(&script)
         .into_iter()
         .map(|range| script[range].to_string())

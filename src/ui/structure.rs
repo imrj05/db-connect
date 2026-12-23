@@ -3,7 +3,7 @@
 //! Clicking a column opens an editor under the grid (name, type, nullable,
 //! default, comment), and **+ Column** opens it empty. **Commit…** turns the
 //! edit into `ALTER TABLE` statements and asks the workspace to confirm them
-//! ([`AlterHeld`]); confirming runs them in one transaction and reads the
+//! ([`AlterHeld`]); confirming runs the reviewed SQL and reads the
 //! columns again. Nothing changes on the server before that.
 
 use std::rc::Rc;
@@ -26,7 +26,8 @@ pub struct AlterHeld;
 /// The editor under the grid, for one column or a new one.
 struct ColumnEditor {
     /// The column as read; `None` for a new column.
-    original: Option<ColumnDraft>,
+    original: Option<StructureColumn>,
+    held: Option<(String, Vec<String>)>,
     name: Entity<TextField>,
     type_name: Entity<TextField>,
     default: Entity<TextField>,
@@ -144,13 +145,16 @@ impl StructureView {
                 let Some(column) = columns.iter().find(|column| column.name == name) else {
                     return;
                 };
-                Some(ColumnDraft::from(column))
+                Some(column.clone())
             }
         };
-        let draft = original.clone().unwrap_or(ColumnDraft {
-            nullable: true,
-            ..ColumnDraft::default()
-        });
+        let draft = original
+            .as_ref()
+            .map(ColumnDraft::from)
+            .unwrap_or(ColumnDraft {
+                nullable: true,
+                ..ColumnDraft::default()
+            });
         let field = |placeholder: &str, text: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 TextField::new(SharedString::from(placeholder.to_owned()), cx).with_text(text)
@@ -179,6 +183,7 @@ impl StructureView {
         self.error = None;
         self.editor = Some(ColumnEditor {
             original,
+            held: None,
             name,
             type_name,
             default,
@@ -215,16 +220,58 @@ impl StructureView {
     }
 
     /// The statements the editor's change runs; empty when nothing changed.
-    pub(super) fn statements(&self, cx: &gpui::App) -> Vec<String> {
+    fn statements(&self, cx: &gpui::App) -> Result<Vec<String>, String> {
         let (Some(editor), Some(draft)) = (&self.editor, self.draft(cx)) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        alter_column(
+        let before = editor.original.as_ref();
+        if self.is_mysql() {
+            return db::mysql_alter::alter_column(
+                &self.table.schema,
+                &self.table.name,
+                before,
+                &draft,
+            );
+        }
+        Ok(alter_column(
             &self.table.schema,
             &self.table.name,
-            editor.original.as_ref(),
+            before.map(ColumnDraft::from).as_ref(),
             &draft,
+        ))
+    }
+
+    fn is_mysql(&self) -> bool {
+        matches!(
+            self.connection.engine(),
+            db::Engine::MySql | db::Engine::MariaDb
         )
+    }
+
+    pub(super) fn held(&self) -> Option<(String, Vec<String>)> {
+        self.editor.as_ref()?.held.clone()
+    }
+
+    fn review_drop(&mut self, cx: &mut Context<Self>) {
+        if !self.is_mysql() || self.saving.is_some() {
+            return;
+        }
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let Some(column) = &editor.original else {
+            return;
+        };
+        let title = format!(
+            "Drop column “{}” and its data from {}?",
+            column.name,
+            self.table.qualified()
+        );
+        let sql = db::mysql_alter::drop_column(&self.table.schema, &self.table.name, &column.name);
+        editor.held = Some((title, vec![sql]));
+        self.error = None;
+        cx.emit(AlterHeld);
+        cx.notify();
     }
 
     /// The confirmation's title: what the statements do, and to which table.
@@ -246,18 +293,22 @@ impl StructureView {
         let Some(draft) = self.draft(cx) else {
             return;
         };
-        let problem = if draft.name.trim().is_empty() {
-            Some("Enter a column name")
+        if self.saving.is_some() || !self.connection.capabilities().alter_structure {
+            return;
+        }
+        let statements = if draft.name.trim().is_empty() {
+            Err("Enter a column name".into())
         } else if draft.type_name.trim().is_empty() {
-            Some("Enter a type")
-        } else if self.statements(cx).is_empty() {
-            Some("Nothing has changed")
+            Err("Enter a type".into())
         } else {
-            None
+            self.statements(cx)
         };
-        match problem {
-            Some(problem) => self.error = Some(problem.into()),
-            None => {
+        match statements {
+            Err(problem) => self.error = Some(problem.into()),
+            Ok(sql) if sql.is_empty() => self.error = Some("Nothing has changed".into()),
+            Ok(sql) => {
+                let title = self.alter_title(cx).expect("the editor has a draft");
+                self.editor.as_mut().unwrap().held = Some((title, sql));
                 self.error = None;
                 cx.emit(AlterHeld);
             }
@@ -265,33 +316,42 @@ impl StructureView {
         cx.notify();
     }
 
-    /// Runs the confirmed statements in one transaction; on success closes
+    /// Runs exactly the confirmed statements; on success closes
     /// the editor and reads the columns again, on failure keeps it open and
     /// says why.
     pub(super) fn alter(&mut self, cx: &mut Context<Self>) {
-        let statements = self.statements(cx);
-        if statements.is_empty() || self.saving.is_some() {
+        let Some((_, statements)) = self.editor.as_mut().and_then(|editor| editor.held.take())
+        else {
+            return;
+        };
+        if self.saving.is_some() {
             return;
         }
         let connection = self.connection.clone();
         self.error = None;
-        self.saving = Some(cx.spawn(async move |this, cx| {
-            let result = db::run(async move { connection.run_ddl(&statements).await }).await;
-            let _ = this.update(cx, |view, cx| {
-                view.saving = None;
-                match result {
-                    Ok(()) => {
-                        view.editor = None;
-                        view.reload(cx);
-                    }
-                    Err(error) => {
-                        view.error =
-                            Some(format!("Nothing was changed: {}", alter_error(&error)).into());
-                    }
-                }
-                cx.notify();
-            });
-        }));
+        self.saving =
+            Some(cx.spawn(async move |this, cx| {
+                let result = db::run(async move { connection.run_ddl(&statements).await }).await;
+                let _ =
+                    this.update(cx, |view, cx| {
+                        view.saving = None;
+                        match result {
+                            Ok(()) => {
+                                view.editor = None;
+                                view.reload(cx);
+                            }
+                            Err(error) => {
+                                let detail = alter_error(&error);
+                                view.error = Some(if view.is_mysql() {
+                            format!("Could not confirm the change. Refresh Structure: {detail}")
+                        } else {
+                            format!("Nothing was changed: {detail}")
+                        }.into());
+                            }
+                        }
+                        cx.notify();
+                    });
+            }));
         cx.notify();
     }
 
@@ -318,7 +378,7 @@ impl StructureView {
             None => "New column".to_string(),
             Some(original) => format!("Edit column “{}”", original.name),
         };
-        let changes = self.statements(cx).len();
+        let unchanged = self.statements(cx).is_ok_and(|sql| sql.is_empty());
         Some(
             div()
                 .flex_shrink_0()
@@ -389,13 +449,23 @@ impl StructureView {
                                             cx.listener(|view, _, _, cx| view.close_editor(cx)),
                                         ),
                                 )
+                                .when(self.is_mysql() && editor.original.is_some(), |row| {
+                                    row.child(
+                                        Button::new("column-drop", "Drop column…")
+                                            .danger()
+                                            .disabled(saving)
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| view.review_drop(cx)),
+                                            ),
+                                    )
+                                })
                                 .child(
                                     Button::new(
                                         "column-commit",
                                         if saving { "Committing…" } else { "Commit…" },
                                     )
                                     .primary()
-                                    .disabled(saving || changes == 0)
+                                    .disabled(saving || unchanged)
                                     .on_click(cx.listener(|view, _, _, cx| view.review(cx))),
                                 ),
                         ),
@@ -591,6 +661,7 @@ mod tests {
 
     fn column(name: &str, key_position: Option<i32>) -> StructureColumn {
         StructureColumn {
+            mysql_attributes: None,
             name: name.into(),
             type_name: "integer".into(),
             nullable: false,
@@ -678,6 +749,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mysql_previews_the_original_drop_target_not_an_unsaved_rename(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = orders(cx);
+        let requests = held(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.connection = Connection::unconnected_mysql();
+                view.edit_column(Some("total"), window, cx);
+                let editor = view.editor.as_ref().unwrap();
+                editor
+                    .name
+                    .update(cx, |field, cx| field.set_text("amount", cx));
+                view.review_drop(cx);
+                let (title, sql) = view.held().unwrap();
+                assert!(title.contains("total"));
+                assert_eq!(sql, ["alter table `public`.`orders` drop column `total`"]);
+                assert!(view.saving.is_none());
+            })
+        });
+        assert_eq!(requests.get(), 1);
+    }
+
+    #[gpui::test]
     fn editing_a_column_asks_with_its_alter_statements(cx: &mut gpui::TestAppContext) {
         let (view, cx) = orders(cx);
         let held = held(&view, cx);
@@ -712,7 +807,7 @@ mod tests {
         cx.update(|_, cx| {
             let view = view.read(cx);
             assert_eq!(
-                view.statements(cx),
+                view.held().unwrap().1,
                 [
                     "alter table \"public\".\"orders\" alter column \"total\" set default 0",
                     "alter table \"public\".\"orders\" rename column \"total\" to \"amount\"",
@@ -764,7 +859,7 @@ mod tests {
         cx.update(|_, cx| {
             let view = view.read(cx);
             assert_eq!(
-                view.statements(cx),
+                view.held().unwrap().1,
                 ["alter table \"public\".\"orders\" add column \"note\" text not null"]
             );
             assert_eq!(

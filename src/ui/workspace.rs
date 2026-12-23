@@ -2130,8 +2130,8 @@ impl Workspace {
     /// table always asks, wherever it is; a locked production window shows
     /// the statements without letting them run.
     fn alter_request(&self, view: &Entity<StructureView>, cx: &App) -> Option<Request> {
-        let view = view.read(cx);
-        self.ddl_request(view.alter_title(cx)?, view.statements(cx))
+        let (title, statements) = view.read(cx).held()?;
+        self.ddl_request(title, statements)
     }
 
     /// The confirmation for a change to a table's definition: `title`, and
@@ -2156,7 +2156,11 @@ impl Workspace {
         };
         Some(Request {
             title,
-            message: format!("{what} Nothing has changed yet. Committing runs {running}."),
+            message: if matches!(self.connection.engine(), db::Engine::MySql | db::Engine::MariaDb) {
+                format!("{what} This schema change commits immediately and cannot be rolled back.")
+            } else {
+                format!("{what} Nothing has changed yet. Committing runs {running}.")
+            },
             statements,
             verb: format!("Commit to {database}"),
             copy: true,

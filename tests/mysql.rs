@@ -34,7 +34,10 @@ fn config() -> ConnectionConfig {
         tls_mode: TlsMode::Disable,
         extras: Default::default(),
     };
-    config.extras.engine = Engine::MySql;
+    config.extras.engine = match std::env::var("MYSQL_ENGINE").as_deref() {
+        Ok("mariadb") => Engine::MariaDb,
+        _ => Engine::MySql,
+    };
     config
 }
 
@@ -84,7 +87,7 @@ async fn scratch_table(connection: &Connection, name: &str) {
 #[ignore = "requires a disposable MySQL server"]
 async fn connects_and_says_what_went_wrong() {
     let connection = connect().await;
-    assert_eq!(connection.engine(), Engine::MySql);
+    assert_eq!(connection.engine(), config().extras.engine);
     connection.close().await;
     assert!(connection.is_closed());
 
@@ -179,6 +182,69 @@ async fn sorts_filters_and_pages() {
 
     // A view has no key: a preview, not pages.
     assert!(!self::page(&connection, "big_orders", everything()).await.pageable);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL or MariaDB server"]
+async fn edits_columns_and_indexes_with_single_statement_ddl() {
+    use db_connect_gpui::db::{mysql_alter, mysql_index, ColumnDraft, IndexDraft};
+
+    let connection = connect().await;
+    let db = database();
+    let table = "ddl_roundtrip";
+    scratch_table(&connection, table).await;
+    assert!(connection.capabilities().alter_structure);
+    let draft = ColumnDraft {
+        name: "customer`name".into(),
+        type_name: "varchar(32) character set utf8mb4 collate utf8mb4_bin".into(),
+        nullable: false,
+        default: Some("'O''Brien'".into()),
+        comment: Some("customer's display name".into()),
+    };
+    let add = mysql_alter::alter_column(&db, table, None, &draft).unwrap();
+    assert!(connection.run_ddl(&[add[0].clone(), add[0].clone()]).await.is_err());
+    let bad = format!("{}; drop table ddl_roundtrip", add[0]);
+    assert!(connection.run_ddl(&[bad]).await.is_err());
+    connection.run_ddl(&add).await.unwrap();
+    let columns = connection.table_structure(&db, table).await.unwrap();
+    let before = columns.last().unwrap();
+    let changed = ColumnDraft {
+        name: "customer".into(),
+        type_name: "varchar(64)".into(),
+        nullable: true,
+        ..ColumnDraft::from(before)
+    };
+    let alter = mysql_alter::alter_column(&db, table, Some(before), &changed).unwrap();
+    assert_eq!(alter.len(), 1);
+    assert!(alter[0].contains("collate utf8mb4_bin"), "{alter:?}");
+    connection.run_ddl(&alter).await.unwrap();
+    let columns = connection.table_structure(&db, table).await.unwrap();
+    let after = columns.last().unwrap();
+    assert_eq!(ColumnDraft::from(after), changed);
+    assert_eq!(after.comment, draft.comment);
+    connection.execute("insert into ddl_roundtrip (body) values ('four')").await.unwrap();
+    let rows = page(&connection, table, everything()).await;
+    assert_eq!(rows.rows.rows.len(), 4);
+    assert!(rows.rows.rows.iter().all(|row| row[3].as_deref() == Some("O'Brien")));
+
+    let index = IndexDraft {
+        name: "by`customer".into(),
+        columns: vec!["customer".into(), "id".into()],
+        unique: true,
+        method: "btree".into(),
+        condition: None,
+    };
+    let create = mysql_index::create_index(&db, table, &index).unwrap();
+    connection.run_ddl(&[create]).await.unwrap();
+    let indexes = connection.table_indexes(&db, table).await.unwrap();
+    assert!(indexes.iter().any(|i| i.name == index.name && i.columns == index.columns && i.unique));
+    let drop_index = mysql_index::drop_index(&db, table, &index.name);
+    connection.run_ddl(&[drop_index]).await.unwrap();
+    assert_eq!(connection.table_indexes(&db, table).await.unwrap().len(), 1);
+    let drop_column = mysql_alter::drop_column(&db, table, &changed.name);
+    connection.run_ddl(&[drop_column]).await.unwrap();
+    assert_eq!(connection.table_structure(&db, table).await.unwrap().len(), 3);
+    connection.execute("drop table ddl_roundtrip").await.unwrap();
 }
 
 #[tokio::test]

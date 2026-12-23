@@ -23,6 +23,42 @@ cargo run
 
 If Cargo is not on your PATH, use `~/.cargo/bin/cargo run` instead. Check the project with `cargo fmt --check`, `cargo check`, and `cargo test`.
 
+## Browse Redis
+
+Choose **Browse Redis…** in Welcome. Enter a `redis://` URL, for example
+`redis://localhost:6379/0`. The browser masks the URL and does
+not save it. Use a trusted network: this connection does not use TLS.
+
+**Scan** starts a pattern search (for example, `session:*`). **Scan more**
+continues it, even if a batch had no matches. Select a key to see its
+type, TTL when fetched, and value. Use **Next batch** for larger values
+and **Refresh** to return to the first batch. Binary data appears as hex.
+
+Access defaults to **Read only**. Choose an environment before connecting
+to edit existing keys. Staging asks before each write. Production also
+requires **Unlock writes**. Deletion always asks for confirmation.
+
+Edit complete UTF-8 strings up to 16 KiB and existing text hash fields.
+Binary values and partial strings remain view-only. Value edits preserve
+the current expiry. **Set expiry** takes positive whole seconds; **Remove
+expiry** makes the key persistent. Value edits and removing expiry require
+Redis `EVAL` permission. String edits require Redis 6 or later (`KEEPTTL`).
+
+## Browse MongoDB
+
+Choose **Browse MongoDB…** in Welcome and paste a `mongodb://` URL. The
+window masks the URL and does not save it. Select a database and
+collection, then switch between **Grid** and **JSON**. Apply an Extended JSON
+filter such as `{"status":"paid"}` or clear it to see all documents. Pages
+show up to 50 documents in ascending `_id` order.
+
+Access defaults to **Read only**. To edit, select the correct environment
+before connecting. Local and Development save immediately. Staging asks
+before each write. Production also requires **Unlock writes**. Deleting a
+document always asks first. **Edit document** replaces the whole document
+by its original `_id`, so it can overwrite concurrent edits. Leave the
+canonical Extended JSON for `_id` unchanged. Escape cancels the edit.
+
 ## Opening a database
 
 The Welcome window lists saved connections. Search or select a profile, then
@@ -359,14 +395,22 @@ PostgreSQL. The connection's database is the one listed under Items; ⌘K
 opens another database on the same server. Browsing, the SQL editor, row
 edits, the DDL tab (`SHOW CREATE TABLE`) and the Process List work as for
 PostgreSQL. A read-only run makes the session read-only, so MySQL refuses
-writes itself; `SET GLOBAL` and `SET PERSIST` count as writes too. Column
-and index changes are PostgreSQL-only for now.
+writes itself; `SET GLOBAL` and `SET PERSIST` count as writes too.
+
+In **Structure**, add a column or select one to change or drop it. In
+**Index**, create a regular or unique BTREE index, or drop a non-primary
+index. Review the SQL before committing: each change runs as one statement
+and cannot be rolled back. The editor refuses changes it cannot safely
+reproduce, including generated columns and `ON UPDATE` clauses. Use the
+SQL editor for those definitions.
 
 The live MySQL tests need a disposable server seeded with
 [tests/mysql_seed.sql](tests/mysql_seed.sql):
 
 ```sh
 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 cargo test --test mysql -- --ignored
+# For a separately seeded MariaDB server:
+MYSQL_ENGINE=mariadb MYSQL_PORT=3307 cargo test --test mysql -- --ignored
 ```
 
 ## SQLite files
@@ -378,7 +422,7 @@ page, sort, filter and count as PostgreSQL tables do. Rows are edited in
 the grid as on PostgreSQL; a table without a primary key is edited by its
 `rowid`, shown as the first column. SQL runs in the editor under the same
 write guard: a read-only run uses `PRAGMA query_only`, so SQLite refuses
-writes itself. Column and index changes are PostgreSQL-only for now.
+writes itself. The SQLite Structure and Index panes are read-only for now.
 
 ## PostgreSQL connections and queries
 

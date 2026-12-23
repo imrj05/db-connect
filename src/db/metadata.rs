@@ -183,6 +183,8 @@ impl Connection {
 /// A visible column and its definitions for the Structure view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructureColumn {
+    /// Attributes that CHANGE COLUMN must restate on MySQL and MariaDB.
+    pub mysql_attributes: Option<super::mysql_alter::Attributes>,
     pub name: String,
     /// PostgreSQL's SQL type name, including any length or precision.
     pub type_name: String,
@@ -335,6 +337,7 @@ impl Connection {
             .bind(table)
             .try_map(|row: PgRow| {
                 Ok(StructureColumn {
+                    mysql_attributes: None,
                     name: row.try_get("name")?,
                     type_name: row.try_get("type_name")?,
                     nullable: row.try_get("nullable")?,
