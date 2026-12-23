@@ -145,13 +145,10 @@ impl RenderOnce for Sidebar {
             .border_color(theme.border)
             .text_color(theme.sidebar_text)
             .child(tabs)
-            .children(self.search.map(|search| {
-                div()
-                    .flex_shrink_0()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .child(search)
-            }))
+            .children(
+                self.search
+                    .map(|search| div().flex_shrink_0().px(px(8.0)).pt(px(8.0)).child(search)),
+            )
             .child(
                 // `min_h(0)` lets the body shrink below its content so it scrolls.
                 div()
@@ -185,8 +182,14 @@ mod tests {
         assert!(matches("", &["anything"]));
         assert!(matches("  ", &[]));
         assert!(matches("ORD", &["orders"]));
-        assert!(matches("monthly total", &["Monthly revenue", "select sum(total)"]));
-        assert!(!matches("monthly count", &["Monthly revenue", "select sum(total)"]));
+        assert!(matches(
+            "monthly total",
+            &["Monthly revenue", "select sum(total)"]
+        ));
+        assert!(!matches(
+            "monthly count",
+            &["Monthly revenue", "select sum(total)"]
+        ));
         assert!(!matches("x", &[]));
     }
 

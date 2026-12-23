@@ -265,7 +265,9 @@ impl fmt::Display for ConfigError {
             Self::CertificateWithoutKey => {
                 "A client certificate needs its key, and a key its certificate."
             }
-            Self::CertificateNeedsTls => "Certificates need TLS: choose a TLS mode other than Disable.",
+            Self::CertificateNeedsTls => {
+                "Certificates need TLS: choose a TLS mode other than Disable."
+            }
         };
         f.write_str(message)
     }
@@ -310,7 +312,8 @@ impl Connection {
             Engine::Postgres => {}
             Engine::Sqlite => {
                 let path = crate::profiles::expand_home(config.database.trim());
-                let pool = super::sqlite::connect(std::path::Path::new(&path), &bootstrap, timeout).await?;
+                let pool = super::sqlite::connect(std::path::Path::new(&path), &bootstrap, timeout)
+                    .await?;
                 return Ok(Self {
                     backend: Backend::Sqlite(pool),
                     tunnel: None,
@@ -376,7 +379,13 @@ impl Connection {
         }
         let options = (*self.pool()?.connect_options()).clone().database(database);
         // Through the same tunnel, which the new pool keeps open too.
-        Self::connect_with(options, self.tunnel.clone(), self.bootstrap.clone(), timeout).await
+        Self::connect_with(
+            options,
+            self.tunnel.clone(),
+            self.bootstrap.clone(),
+            timeout,
+        )
+        .await
     }
 
     async fn connect_with(

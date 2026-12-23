@@ -50,7 +50,11 @@ async fn write_documents_by_original_id() -> Result<(), String> {
             .await?;
         let missing_delete = mongo.write(&name, "items", Change::delete(&page, 0)?).await;
         let missing_replace = mongo
-            .write(&name, "items", Change::replace(&page, 0, &edited.to_string())?)
+            .write(
+                &name,
+                "items",
+                Change::replace(&page, 0, &edited.to_string())?,
+            )
             .await;
         let remaining = mongo.page(&name, "items", "", 0).await?;
         Ok::<_, String>((

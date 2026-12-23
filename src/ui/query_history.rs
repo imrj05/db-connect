@@ -6,11 +6,10 @@
 //! A click selects a run; a double click or Enter opens its SQL in a new query
 //! tab. Nothing re-runs until ⌘↵ there, so opening an old `delete` is safe.
 
-
 use gpui::{
-    actions, div, list, prelude::*, px, AnyElement, App, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, ListAlignment, ListState,
-    MouseButton, SharedString, StyledText, Subscription, Window,
+    actions, div, list, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton,
+    SharedString, StyledText, Subscription, Window,
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -252,7 +251,12 @@ impl QueryHistory {
         }
     }
 
-    fn render_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_line(
+        &mut self,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::default();
         let index = match self.lines.get(line) {
             Some(Line::Run(index)) => *index,
@@ -449,7 +453,10 @@ mod tests {
             record_detail(&record(Some(1), None), "09:05"),
             "09:05 · 1 row · 7 ms"
         );
-        assert_eq!(record_detail(&record(None, None), "00:00"), "00:00 · Ran · 7 ms");
+        assert_eq!(
+            record_detail(&record(None, None), "00:00"),
+            "00:00 · Ran · 7 ms"
+        );
         assert_eq!(
             record_detail(&record(None, Some("syntax error")), "23:59"),
             "23:59 · Failed · 7 ms"
@@ -470,8 +477,14 @@ mod tests {
     fn days_are_named_from_today() {
         let today = jiff::civil::date(2026, 12, 7);
         assert_eq!(day_label(today, today), "Today");
-        assert_eq!(day_label(jiff::civil::date(2026, 12, 6), today), "Yesterday");
-        assert_eq!(day_label(jiff::civil::date(2026, 12, 1), today), "Tuesday 1 December");
+        assert_eq!(
+            day_label(jiff::civil::date(2026, 12, 6), today),
+            "Yesterday"
+        );
+        assert_eq!(
+            day_label(jiff::civil::date(2026, 12, 1), today),
+            "Tuesday 1 December"
+        );
         assert_eq!(
             day_label(jiff::civil::date(2025, 11, 30), today),
             "Sunday 30 November 2025"

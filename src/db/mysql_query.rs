@@ -48,11 +48,15 @@ pub(super) async fn run(
         .map_err(DbError::from_sqlx)?;
     let session = super::mysql::text(&id_row, 0)?.unwrap_or_default();
     let (mode, begin) = if read_only {
-        ("set session transaction read only", "start transaction read only")
+        (
+            "set session transaction read only",
+            "start transaction read only",
+        )
     } else {
         ("set session transaction read write", "start transaction")
     };
-    (&mut *conn).execute(sqlx::raw_sql(mode))
+    (&mut *conn)
+        .execute(sqlx::raw_sql(mode))
         .await
         .map_err(DbError::from_sqlx)?;
     let begun = (&mut *conn).execute(sqlx::raw_sql(begin)).await;
@@ -97,7 +101,8 @@ pub(super) async fn run(
     };
     let ended = (&mut *conn).execute(sqlx::raw_sql(end)).await;
     // The session goes back to the pool as it came out.
-    let _ = (&mut *conn).execute(sqlx::raw_sql("set session transaction read write"))
+    let _ = (&mut *conn)
+        .execute(sqlx::raw_sql("set session transaction read write"))
         .await;
     // Stopped is stopped even when the statement says otherwise: an
     // interrupted SLEEP() returns 1 instead of failing.
@@ -136,7 +141,8 @@ async fn kill_query(pool: &MySqlPool, id: &str) {
     };
     let stop = async {
         let mut control = sqlx::MySqlConnection::connect_with(&pool.connect_options()).await?;
-        (&mut control).execute(sqlx::raw_sql(&format!("kill query {id}")))
+        (&mut control)
+            .execute(sqlx::raw_sql(&format!("kill query {id}")))
             .await?;
         control.close().await
     };
@@ -181,7 +187,9 @@ async fn read(
                             columns = Some(
                                 row.columns()
                                     .iter()
-                                    .map(|column| column_of(column.name(), column.type_info().name()))
+                                    .map(|column| {
+                                        column_of(column.name(), column.type_info().name())
+                                    })
                                     .collect(),
                             );
                         }
@@ -228,7 +236,11 @@ fn values(row: &MySqlRow, kinds: &[String]) -> Result<Vec<Option<String>>, DbErr
     (0..row.len())
         .map(|index| {
             let kind = kinds.get(index).map(String::as_str).unwrap_or("");
-            if !(kind.contains("BLOB") || kind.contains("BINARY") || kind == "BIT" || kind == "GEOMETRY") {
+            if !(kind.contains("BLOB")
+                || kind.contains("BINARY")
+                || kind == "BIT"
+                || kind == "GEOMETRY")
+            {
                 return super::mysql::text(row, index);
             }
             let value = row.try_get_raw(index).map_err(DbError::from_sqlx)?;
@@ -238,7 +250,10 @@ fn values(row: &MySqlRow, kinds: &[String]) -> Result<Vec<Option<String>>, DbErr
             let bytes = <&[u8] as sqlx::Decode<sqlx::MySql>>::decode(value)
                 .map_err(|error| DbError::Failed(error.to_string()))?;
             Ok(Some(if kind == "BIT" {
-                bytes.iter().fold(0u64, |n, byte| (n << 8) | u64::from(*byte)).to_string()
+                bytes
+                    .iter()
+                    .fold(0u64, |n, byte| (n << 8) | u64::from(*byte))
+                    .to_string()
             } else {
                 let mut text = String::from("x'");
                 for byte in bytes {

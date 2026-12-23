@@ -33,7 +33,9 @@ const CLAUSES: [&str; 15] = [
 ];
 
 /// Words before JOIN that belong on its line.
-const JOIN_WORDS: [&str; 7] = ["LEFT", "RIGHT", "INNER", "FULL", "CROSS", "NATURAL", "OUTER"];
+const JOIN_WORDS: [&str; 7] = [
+    "LEFT", "RIGHT", "INNER", "FULL", "CROSS", "NATURAL", "OUTER",
+];
 
 /// Keywords followed by a space before `(`; any other keyword is a function
 /// (`COALESCE(`, `LEFT(`).
@@ -173,11 +175,14 @@ pub fn format(text: &str) -> String {
             writer.newline(indent);
             frame.clause = Some(piece.text.clone());
             frame.between = false;
-            frame.list = matches!(piece.text.as_str(), "SELECT" | "SET")
-                && has_list(&pieces[index + 1..]);
+            frame.list =
+                matches!(piece.text.as_str(), "SELECT" | "SET") && has_list(&pieces[index + 1..]);
         } else if frame.block
             && (piece.is("AND") || piece.is("OR"))
-            && matches!(frame.clause.as_deref(), Some("WHERE" | "HAVING") | Some("JOIN"))
+            && matches!(
+                frame.clause.as_deref(),
+                Some("WHERE" | "HAVING") | Some("JOIN")
+            )
         {
             if piece.is("AND") && frame.between {
                 frame.between = false;
@@ -315,9 +320,7 @@ fn space_before(piece: &Piece, prev: Option<&Piece>, before_prev: Option<&Piece>
     if prev.is_operator()
         && (prev.text == "-" || prev.text == "+")
         && before_prev.is_none_or(|before| {
-            before.is_operator()
-                || other(before, &["(", ","])
-                || before.kind == TokenKind::Keyword
+            before.is_operator() || other(before, &["(", ","]) || before.kind == TokenKind::Keyword
         })
     {
         return false;

@@ -232,7 +232,11 @@ pub struct TableIndex {
 impl Connection {
     /// `table`'s one-column foreign keys, by column position. A column in
     /// several such keys gets the first by constraint name.
-    pub async fn foreign_keys(&self, schema: &str, table: &str) -> Result<Vec<ForeignKey>, DbError> {
+    pub async fn foreign_keys(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ForeignKey>, DbError> {
         if let Some(pool) = self.sqlite() {
             return super::sqlite::foreign_keys(pool, table).await;
         }

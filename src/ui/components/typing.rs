@@ -76,7 +76,10 @@ fn in_literal(text: &str, offset: usize) -> bool {
 /// When `typed` ends a word that is a keyword, the word's range and its
 /// uppercase form. A name after `.` (`t.order`) is left alone.
 pub fn keyword_before(text: &str, cursor: usize, typed: &str) -> Option<(Range<usize>, String)> {
-    let ends_word = typed.chars().next().is_some_and(|c| !is_word_char(c) && c != '.');
+    let ends_word = typed
+        .chars()
+        .next()
+        .is_some_and(|c| !is_word_char(c) && c != '.');
     if !ends_word {
         return None;
     }
@@ -133,8 +136,7 @@ pub fn type_text(edit: &mut EditState, range: Option<Range<usize>>, typed: &str,
                 && match c {
                     // Not in `don't` or `x'…`, and not before a word.
                     '\'' | '"' => {
-                        !before.is_some_and(is_word_char)
-                            && !next.is_some_and(is_word_char)
+                        !before.is_some_and(is_word_char) && !next.is_some_and(is_word_char)
                     }
                     _ => !next.is_some_and(is_word_char),
                 };
@@ -178,10 +180,19 @@ mod tests {
 
     #[test]
     fn an_open_bracket_brings_its_closer() {
-        assert_eq!(typed("select count", "(", ALL), ("select count()".into(), 13));
+        assert_eq!(
+            typed("select count", "(", ALL),
+            ("select count()".into(), 13)
+        );
         // Typing the closer steps over the one already there.
-        assert_eq!(typed("select count", "(*)", ALL), ("select count(*)".into(), 15));
-        assert_eq!(typed("where x = ", "'a'", ALL), ("where x = 'a'".into(), 13));
+        assert_eq!(
+            typed("select count", "(*)", ALL),
+            ("select count(*)".into(), 15)
+        );
+        assert_eq!(
+            typed("where x = ", "'a'", ALL),
+            ("where x = 'a'".into(), 13)
+        );
         // Off, it's just a bracket.
         assert_eq!(typed("f", "(", Typing::default()), ("f(".into(), 2));
     }

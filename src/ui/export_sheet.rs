@@ -502,8 +502,15 @@ impl ExportSheet {
             }))
         };
         let query = self.use_current
-            && self.current.as_ref().is_some_and(|view| matches!(view.item, Item::Rows { .. }));
-        let can_create = !query && matches!(self.connection.engine(), db::Engine::Postgres | db::Engine::Sqlite);
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|view| matches!(view.item, Item::Rows { .. }));
+        let can_create = !query
+            && matches!(
+                self.connection.engine(),
+                db::Engine::Postgres | db::Engine::Sqlite
+            );
         let column = div().flex().flex_col().gap_2();
         match self.format {
             Format::Csv => column

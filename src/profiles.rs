@@ -505,7 +505,10 @@ mod tests {
         let old: ProfileOptions = serde_json::from_str("{}").unwrap();
         assert_eq!(old.engine, crate::db::Engine::Postgres);
         assert!(!serde_json::to_string(&old).unwrap().contains("engine"));
-        let sqlite = ProfileOptions { engine: crate::db::Engine::Sqlite, ..Default::default() };
+        let sqlite = ProfileOptions {
+            engine: crate::db::Engine::Sqlite,
+            ..Default::default()
+        };
         let text = serde_json::to_string(&sqlite).unwrap();
         assert!(text.contains("\"engine\":\"sqlite\""), "{text}");
         let mut extras = crate::db::ConnectExtras::default();
@@ -611,8 +614,14 @@ mod tests {
         assert_eq!(
             names(&profiles),
             [
-                (Heading::Environment(Environment::Local), vec!["alpha", "zeta"]),
-                (Heading::Environment(Environment::Production), vec!["Billing"]),
+                (
+                    Heading::Environment(Environment::Local),
+                    vec!["alpha", "zeta"]
+                ),
+                (
+                    Heading::Environment(Environment::Production),
+                    vec!["Billing"]
+                ),
             ]
         );
     }
@@ -642,7 +651,10 @@ mod tests {
             names(&profiles),
             [
                 (Heading::Group("Accounts".into()), vec!["billing"]),
-                (Heading::Group("Shop".into()), vec!["orders dev", "orders prod"]),
+                (
+                    Heading::Group("Shop".into()),
+                    vec!["orders dev", "orders prod"]
+                ),
                 (
                     Heading::Environment(Environment::Local),
                     vec!["local app", "scratch"]
@@ -650,7 +662,10 @@ mod tests {
             ]
         );
         assert_eq!(Heading::Group("Shop".into()).title(), "Shop");
-        assert_eq!(Heading::Environment(Environment::Production).title(), "PROD");
+        assert_eq!(
+            Heading::Environment(Environment::Production).title(),
+            "PROD"
+        );
     }
 
     #[test]

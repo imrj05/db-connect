@@ -126,7 +126,10 @@ async fn a_client_certificate_signs_in_where_the_server_requires_one() {
     config.extras.ca_file = Some(dir.join("ca.pem"));
 
     // No certificate: refused.
-    let error = Connection::connect(config.clone(), TIMEOUT).await.err().unwrap();
+    let error = Connection::connect(config.clone(), TIMEOUT)
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("certificate"), "{error}");
 
     // The user's certificate: in, and the server saw it.

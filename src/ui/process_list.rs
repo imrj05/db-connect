@@ -311,8 +311,10 @@ mod tests {
         let seen = asked.clone();
         cx.update(|window, cx| {
             window.activate_window();
-            cx.subscribe(&list, move |_, event: &KillAsked, _| seen.set(Some(event.0.pid)))
-                .detach();
+            cx.subscribe(&list, move |_, event: &KillAsked, _| {
+                seen.set(Some(event.0.pid))
+            })
+            .detach();
             list.update(cx, |list, cx| list.show_test_sessions(set, cx));
         });
         cx.run_until_parked();
@@ -346,6 +348,8 @@ mod tests {
         assert_eq!(request.verb, "Kill session");
         assert_eq!(request.statements, ["select pg_terminate_backend(4242);"]);
         assert!(request.message.contains("rolled back"));
-        assert!(request.message.ends_with("ada on billing is running: select pg_sleep(30)"));
+        assert!(request
+            .message
+            .ends_with("ada on billing is running: select pg_sleep(30)"));
     }
 }

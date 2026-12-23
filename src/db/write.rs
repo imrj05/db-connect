@@ -120,8 +120,8 @@ impl TableChanges {
             .inserts
             .iter()
             .map(|insert| insert_in(dialect, schema, table, insert));
-        let deletes = (!self.deletes.is_empty())
-            .then(|| delete_in(dialect, schema, table, &self.deletes));
+        let deletes =
+            (!self.deletes.is_empty()).then(|| delete_in(dialect, schema, table, &self.deletes));
         updates.chain(deletes).chain(inserts).collect()
     }
 }
@@ -420,7 +420,11 @@ impl Connection {
             return Ok(statements.len() as u64);
         }
         if let Some(pool) = self.sqlite() {
-            if changes.updates.iter().any(|update| !update.defaults.is_empty()) {
+            if changes
+                .updates
+                .iter()
+                .any(|update| !update.defaults.is_empty())
+            {
                 return Err(DbError::Refused(
                     "SQLite can't set a column back to its default in an edit; type the value \
                      instead. Nothing was saved."
@@ -489,7 +493,10 @@ mod tests {
             }],
             deletes: vec![vec![cell("rowid", "", Some("8"))]],
             inserts: vec![RowInsert {
-                values: vec![cell("name", "text", Some("New")), cell("note", "blob", None)],
+                values: vec![
+                    cell("name", "text", Some("New")),
+                    cell("note", "blob", None),
+                ],
             }],
         };
         let statements = changes.statements_for(Engine::Sqlite, "main", "people");
@@ -497,7 +504,10 @@ mod tests {
             statements[0].sql,
             "update \"main\".\"people\" set \"name\" = ?1 where \"rowid\" = ?2"
         );
-        assert_eq!(statements[1].sql, "delete from \"main\".\"people\" where \"rowid\" in (?1)");
+        assert_eq!(
+            statements[1].sql,
+            "delete from \"main\".\"people\" where \"rowid\" in (?1)"
+        );
         assert_eq!(
             statements[2].sql,
             "insert into \"main\".\"people\" (\"name\", \"note\") values (?1, null)"
@@ -513,10 +523,16 @@ mod tests {
         let changes = TableChanges {
             updates: vec![RowUpdate {
                 key: vec![cell("id", "int", Some("2"))],
-                set: vec![cell("name", "varchar(100)", Some("It's")), cell("email", "", None)],
+                set: vec![
+                    cell("name", "varchar(100)", Some("It's")),
+                    cell("email", "", None),
+                ],
                 defaults: vec!["credit".into()],
             }],
-            deletes: vec![vec![cell("id", "int", Some("3"))], vec![cell("id", "int", Some("4"))]],
+            deletes: vec![
+                vec![cell("id", "int", Some("3"))],
+                vec![cell("id", "int", Some("4"))],
+            ],
             inserts: Vec::new(),
         };
         let statements = changes.statements_for(Engine::MySql, "shop", "customers");
@@ -528,7 +544,10 @@ mod tests {
             preview(&statements[0]),
             "update `shop`.`customers` set `name` = 'It''s', `email` = null, `credit` = default where `id` = '2';"
         );
-        assert_eq!(statements[1].sql, "delete from `shop`.`customers` where `id` in (?, ?)");
+        assert_eq!(
+            statements[1].sql,
+            "delete from `shop`.`customers` where `id` in (?, ?)"
+        );
         assert_eq!(
             preview(&statements[1]),
             "delete from `shop`.`customers` where `id` in ('3', '4');"

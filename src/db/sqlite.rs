@@ -18,8 +18,7 @@ use super::metadata::{
     Column, ForeignKey, StructureColumn, Table, TableColumns, TableIndex, TableKind,
 };
 use super::rows::{
-    escape_like, Condition, Operator, PageRequest, RowCount, RowSet, Sort, SortDirection,
-    TablePage,
+    escape_like, Condition, Operator, PageRequest, RowCount, RowSet, Sort, SortDirection, TablePage,
 };
 use super::{DbError, TableDdl};
 
@@ -40,7 +39,11 @@ fn failed(error: sqlx::Error) -> DbError {
 
 /// Opens the file at `path`, which must exist: a mistyped path should say
 /// so, not create an empty database.
-pub async fn connect(path: &Path, bootstrap: &str, timeout: Duration) -> Result<SqlitePool, DbError> {
+pub async fn connect(
+    path: &Path,
+    bootstrap: &str,
+    timeout: Duration,
+) -> Result<SqlitePool, DbError> {
     if !path.is_file() {
         return Err(DbError::Unreachable(format!(
             "There is no database file at {}.",
@@ -156,15 +159,18 @@ async fn page_key(pool: &SqlitePool, table: &str) -> Result<Vec<String>, DbError
 }
 
 /// Just the table, without triggers that would fire while reloading exported rows.
-pub(super) async fn table_definition(pool: &SqlitePool, table: &str) -> Result<Option<String>, DbError> {
-    Ok(sqlx::query_scalar(
-        "select sql from sqlite_master where type = 'table' and name = ?1",
+pub(super) async fn table_definition(
+    pool: &SqlitePool,
+    table: &str,
+) -> Result<Option<String>, DbError> {
+    Ok(
+        sqlx::query_scalar("select sql from sqlite_master where type = 'table' and name = ?1")
+            .bind(table)
+            .fetch_optional(pool)
+            .await
+            .map_err(failed)?
+            .flatten(),
     )
-    .bind(table)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?
-    .flatten())
 }
 
 /// A column's value as text: blobs as `x'…'`, so they read and stay apart
@@ -194,7 +200,10 @@ pub fn where_clause(
             continue;
         }
         if !columns.iter().any(|column| column.name == condition.column) {
-            return Err(format!("This table has no column named {}.", condition.column));
+            return Err(format!(
+                "This table has no column named {}.",
+                condition.column
+            ));
         }
         let name = quote(&condition.column);
         let text = format!("cast({name} as text)");
@@ -258,7 +267,11 @@ fn order_by(sort: Option<&Sort>, key: &[String], columns: &[Column]) -> Result<S
     for name in key {
         if sort.is_none_or(|sort| &sort.column != name) {
             // `rowid` is a keyword here, not a quoted name.
-            let term = if name == "rowid" { "rowid".to_string() } else { quote(name) };
+            let term = if name == "rowid" {
+                "rowid".to_string()
+            } else {
+                quote(name)
+            };
             order.push(format!("{term} asc"));
         }
     }
@@ -313,7 +326,11 @@ pub async fn table_page(
     }
     let statement = format!(
         "select {} from {}{filter}{order} limit ? offset ?",
-        if select.is_empty() { "null".to_string() } else { select.join(", ") },
+        if select.is_empty() {
+            "null".to_string()
+        } else {
+            select.join(", ")
+        },
         quote(table),
     );
     let mut query = sqlx::query(&statement);
@@ -349,7 +366,11 @@ pub async fn rows(
     let columns = columns(pool, table).await?;
     let (filter, values) = where_clause(conditions, &columns).map_err(DbError::Failed)?;
     let select: Vec<String> = columns.iter().map(|column| text_of(&column.name)).collect();
-    let statement = format!("select {} from {}{filter} limit ?", select.join(", "), quote(table));
+    let statement = format!(
+        "select {} from {}{filter} limit ?",
+        select.join(", "),
+        quote(table)
+    );
     let mut query = sqlx::query(&statement);
     for value in values {
         query = query.bind(value);
@@ -402,7 +423,10 @@ pub async fn foreign_keys(pool: &SqlitePool, table: &str) -> Result<Vec<ForeignK
     Ok(keys)
 }
 
-pub async fn table_structure(pool: &SqlitePool, table: &str) -> Result<Vec<StructureColumn>, DbError> {
+pub async fn table_structure(
+    pool: &SqlitePool,
+    table: &str,
+) -> Result<Vec<StructureColumn>, DbError> {
     let rows = sqlx::query(
         "select name, type, \"notnull\", dflt_value, pk from pragma_table_info(?1) order by cid",
     )
@@ -466,7 +490,9 @@ pub async fn table_indexes(pool: &SqlitePool, table: &str) -> Result<Vec<TableIn
             .flatten();
             sql.and_then(|sql| {
                 let lower = sql.to_lowercase();
-                lower.rfind(" where ").map(|at| sql[at + 7..].trim().to_string())
+                lower
+                    .rfind(" where ")
+                    .map(|at| sql[at + 7..].trim().to_string())
             })
         } else {
             None
@@ -531,10 +557,7 @@ pub async fn catalog(pool: &SqlitePool) -> Result<Vec<TableColumns>, DbError> {
 }
 
 pub async fn execute(pool: &SqlitePool, statement: &str) -> Result<u64, DbError> {
-    let result = sqlx::query(statement)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
+    let result = sqlx::query(statement).execute(pool).await.map_err(failed)?;
     Ok(result.rows_affected())
 }
 

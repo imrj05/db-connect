@@ -746,10 +746,14 @@ pub async fn run(
                 sort,
             } => {
                 let definition = if format == Format::Sql && options.include_create_table {
-                    match connection.export_definition(&source.schema, &source.table).await {
+                    match connection
+                        .export_definition(&source.schema, &source.table)
+                        .await
+                    {
                         Ok(sql) => Some(sql),
                         Err(error) => {
-                            outcome = Err(Failure::Failed(format!("{}: {error}", source.qualified())));
+                            outcome =
+                                Err(Failure::Failed(format!("{}: {error}", source.qualified())));
                             break;
                         }
                     }

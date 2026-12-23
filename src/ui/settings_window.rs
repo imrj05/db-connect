@@ -6,13 +6,13 @@
 //! at once and every window redraws with it.
 
 use gpui::{
-    actions, div, prelude::*, px, rgba, size, App, Bounds, Context, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, KeyBinding, SharedString, Subscription, TitlebarOptions,
-    Keystroke, StyledText, WeakEntity, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgba, size, App, Bounds, Context, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, KeyBinding, Keystroke, SharedString, StyledText, Subscription,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
 };
 
-use super::components::{Checkbox, ListRow, TextField};
 use super::components::sql_highlights;
+use super::components::{Checkbox, ListRow, TextField};
 use crate::keymap::{self, Command, COMMANDS};
 use crate::settings::{update_settings, Appearance, Settings, MONO_FONTS};
 use crate::theme::Theme;
@@ -111,7 +111,10 @@ struct Keys {
 }
 
 fn font_index(name: &str) -> usize {
-    MONO_FONTS.iter().position(|font| *font == name).unwrap_or(0)
+    MONO_FONTS
+        .iter()
+        .position(|font| *font == name)
+        .unwrap_or(0)
 }
 
 pub struct Item {
@@ -495,7 +498,8 @@ impl SettingsWindow {
                 let custom = crate::settings::current(cx).keymap;
                 match keymap::clash(&custom, id, &key) {
                     Some(other) => {
-                        self.notice = Some((id, format!("{} is already {other}.", keymap::label(&key))))
+                        self.notice =
+                            Some((id, format!("{} is already {other}.", keymap::label(&key))))
                     }
                     None => {
                         self.recording = None;
@@ -578,7 +582,11 @@ impl SettingsWindow {
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.surface)
-                        .text_color(if enabled { theme.text } else { theme.text_muted })
+                        .text_color(if enabled {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
                         .when(enabled, |button| {
                             button
                                 .cursor_pointer()
@@ -653,7 +661,9 @@ impl SettingsWindow {
                                 .text_color(theme.text)
                                 .hover(move |style| style.bg(theme.hover))
                         })
-                        .on_click(move |_, _, cx| update_settings(cx, |settings| set(settings, index)))
+                        .on_click(move |_, _, cx| {
+                            update_settings(cx, |settings| set(settings, index))
+                        })
                         .child(*option)
                 });
                 div()
@@ -739,7 +749,9 @@ impl SettingsWindow {
                     .child(shown);
                 let reset = custom.then(|| {
                     div()
-                        .id(ElementId::Name(format!("shortcut-{}-reset", command.id).into()))
+                        .id(ElementId::Name(
+                            format!("shortcut-{}-reset", command.id).into(),
+                        ))
                         .text_sm()
                         .text_color(theme.accent)
                         .cursor_pointer()
@@ -814,10 +826,13 @@ impl Render for SettingsWindow {
                 div()
                     .debug_selector(move || format!("settings-pane-{}", pane.id()))
                     .child(
-                        ListRow::new(ElementId::Name(format!("pane-{}", pane.id()).into()), pane.label())
-                            .on_sidebar()
-                            .selected(Some(pane) == shown)
-                            .on_click(cx.listener(move |view, _, _, cx| view.select(pane, cx))),
+                        ListRow::new(
+                            ElementId::Name(format!("pane-{}", pane.id()).into()),
+                            pane.label(),
+                        )
+                        .on_sidebar()
+                        .selected(Some(pane) == shown)
+                        .on_click(cx.listener(move |view, _, _, cx| view.select(pane, cx))),
                     )
             }));
 
@@ -832,7 +847,8 @@ impl Render for SettingsWindow {
                     .into_iter()
                     .filter(|item| {
                         item.pane == pane
-                            && (item.matches(&query) || pane.label().to_lowercase().contains(&query))
+                            && (item.matches(&query)
+                                || pane.label().to_lowercase().contains(&query))
                     })
                     .collect();
                 let empty = items.is_empty();
@@ -904,7 +920,9 @@ mod tests {
     use super::*;
     use crate::settings::SettingsFile;
 
-    fn window(cx: &mut gpui::TestAppContext) -> (Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
+    fn window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<SettingsWindow>, &mut gpui::VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             cx.set_global(Settings::default());
@@ -952,7 +970,10 @@ mod tests {
         cx.update(|_, cx| update_settings(cx, |settings| settings.query_timeout_secs = 12));
         let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
         assert_eq!(saved.query_timeout_secs, 12);
-        assert_eq!(cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs), 12);
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<Settings>().query_timeout_secs),
+            12
+        );
     }
 
     #[gpui::test]
@@ -979,7 +1000,10 @@ mod tests {
         let (view, cx) = window(cx);
         view.update(cx, |view, cx| view.select(Pane::Keymap, cx));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("setting-reload").is_some(), "Reload is listed");
+        assert!(
+            cx.debug_bounds("setting-reload").is_some(),
+            "Reload is listed"
+        );
 
         let key = |text: &str| Keystroke::parse(text).unwrap();
         view.update(cx, |view, cx| {
@@ -996,7 +1020,10 @@ mod tests {
             assert_eq!(view.recording, None);
         });
         let saved = cx.update(|_, cx| cx.global::<SettingsFile>().load());
-        assert_eq!(saved.keymap.get("reload").map(String::as_str), Some("alt-cmd-r"));
+        assert_eq!(
+            saved.keymap.get("reload").map(String::as_str),
+            Some("alt-cmd-r")
+        );
 
         view.update(cx, |view, cx| {
             view.start_recording("reload", cx);

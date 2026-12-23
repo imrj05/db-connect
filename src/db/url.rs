@@ -79,7 +79,10 @@ pub fn parse(text: &str) -> Result<UrlParts, String> {
         }
     };
     parts.host = non_empty(host);
-    parts.port = port.filter(|port| !port.is_empty()).map(read_port).transpose()?;
+    parts.port = port
+        .filter(|port| !port.is_empty())
+        .map(read_port)
+        .transpose()?;
     parts.database = non_empty(decode(path)?);
 
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
@@ -173,8 +176,14 @@ mod tests {
         assert_eq!(parts.database.as_deref(), Some("shop"));
         assert_eq!(parts.tls_mode, Some(TlsMode::VerifyFull));
         assert_eq!(parts.ca_file.as_deref(), Some("/ca.pem"));
-        assert_eq!(parse("MariaDB://me@h").unwrap().engine, Some(Engine::MariaDb));
-        assert_eq!(parse("postgres://h").unwrap().engine, Some(Engine::Postgres));
+        assert_eq!(
+            parse("MariaDB://me@h").unwrap().engine,
+            Some(Engine::MariaDb)
+        );
+        assert_eq!(
+            parse("postgres://h").unwrap().engine,
+            Some(Engine::Postgres)
+        );
         assert!(parse("mysql://h?ssl-mode=sometimes").is_err());
     }
 
@@ -212,7 +221,10 @@ mod tests {
         assert_eq!(parts.user.as_deref(), Some("me"));
         assert_eq!(parts.database.as_deref(), Some("app"));
         // An empty password is still one.
-        assert_eq!(parse("postgres://me:@h").unwrap().password.as_deref(), Some(""));
+        assert_eq!(
+            parse("postgres://me:@h").unwrap().password.as_deref(),
+            Some("")
+        );
     }
 
     #[test]
@@ -227,10 +239,16 @@ mod tests {
 
     #[test]
     fn mistakes_say_what_is_wrong() {
-        assert!(parse("mongodb://h/db").unwrap_err().contains("postgresql://"));
+        assert!(parse("mongodb://h/db")
+            .unwrap_err()
+            .contains("postgresql://"));
         assert!(parse("postgres://h:99999/db").unwrap_err().contains("port"));
-        assert!(parse("postgres://h/db?sslmode=maybe").unwrap_err().contains("sslmode"));
-        assert!(parse("postgres://h1,h2/db").unwrap_err().contains("one host"));
+        assert!(parse("postgres://h/db?sslmode=maybe")
+            .unwrap_err()
+            .contains("sslmode"));
+        assert!(parse("postgres://h1,h2/db")
+            .unwrap_err()
+            .contains("one host"));
         assert!(parse("postgres://h/%zz").unwrap_err().contains("% escape"));
     }
 }

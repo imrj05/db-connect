@@ -33,7 +33,10 @@ impl Chart {
     /// The lowest and highest value drawn. Bars start at zero, so zero is
     /// always inside; a flat series gets room around it.
     pub fn bounds(&self, kind: ChartKind) -> Option<(f64, f64)> {
-        let values = self.series.iter().flat_map(|series| series.values.iter().flatten());
+        let values = self
+            .series
+            .iter()
+            .flat_map(|series| series.values.iter().flatten());
         let (mut low, mut high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
             (lo.min(*v), hi.max(*v))
         });
@@ -155,8 +158,14 @@ mod tests {
         let chart = build(&rows, 0, &[1, 2]);
         assert_eq!(chart.labels, ["mon", "tue", "", "thu"]);
         assert_eq!(chart.series[0].name, "orders");
-        assert_eq!(chart.series[0].values, [Some(3.0), None, Some(5.0), Some(4.0)]);
-        assert_eq!(chart.series[1].values, [Some(7.25), None, None, Some(-1000.0)]);
+        assert_eq!(
+            chart.series[0].values,
+            [Some(3.0), None, Some(5.0), Some(4.0)]
+        );
+        assert_eq!(
+            chart.series[1].values,
+            [Some(7.25), None, None, Some(-1000.0)]
+        );
         // "n/a", NULL and NaN are left out and counted.
         assert_eq!(chart.skipped, 3);
         assert_eq!(chart.bounds(ChartKind::Line), Some((-1000.0, 7.25)));

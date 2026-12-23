@@ -23,14 +23,12 @@ use super::connections::{describe, environment_color, profile_config, Target, CO
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
-use super::process_list::{kill_request, KillAsked, ProcessList, ProcessListClosed};
 use super::grid::{ColumnsHidden, ColumnsResized, CommitHeld, FollowKey, ResultGrid, TableView};
 use super::history::History;
 use super::indexes::IndexView;
 use super::inspector::Inspector;
-use super::palette::{
-    Action, Command, CommandPalette, Group, Item, NewItem, Note, PaletteEvent,
-};
+use super::palette::{Action, Command, CommandPalette, Group, Item, NewItem, Note, PaletteEvent};
+use super::process_list::{kill_request, KillAsked, ProcessList, ProcessListClosed};
 use super::query::{
     QueryRan, QueryView, ResultsPane, RowLimit, RowLimitChosen, SaveRequest, Saved, WriteHeld,
 };
@@ -1104,7 +1102,10 @@ impl Workspace {
         });
         self.queries.insert(
             number,
-            (query.clone(), [observing, recording, saving, holding, limiting]),
+            (
+                query.clone(),
+                [observing, recording, saving, holding, limiting],
+            ),
         );
         self.tabs.open(Tab::Query(number));
         query
@@ -2156,7 +2157,10 @@ impl Workspace {
         };
         Some(Request {
             title,
-            message: if matches!(self.connection.engine(), db::Engine::MySql | db::Engine::MariaDb) {
+            message: if matches!(
+                self.connection.engine(),
+                db::Engine::MySql | db::Engine::MariaDb
+            ) {
                 format!("{what} This schema change commits immediately and cannot be rolled back.")
             } else {
                 format!("{what} Nothing has changed yet. Committing runs {running}.")
@@ -2614,9 +2618,7 @@ impl Workspace {
         let target = &self.target;
         let environment = target.environment;
         let production = environment == Environment::Production;
-        let mut parts = vec![
-            self.connection.engine().label().to_string(),
-        ];
+        let mut parts = vec![self.connection.engine().label().to_string()];
         if target.engine.capabilities().server {
             // A saved connection goes by its name.
             parts.push(target.name.clone().unwrap_or_else(|| target.server()));
@@ -4291,7 +4293,9 @@ mod window_tests {
         assert!(!actions.contains(&Action::Reload));
 
         cx.update(|_, cx| {
-            view.update(cx, |view, cx| view.preview(TableRef::new("public", "orders"), cx))
+            view.update(cx, |view, cx| {
+                view.preview(TableRef::new("public", "orders"), cx)
+            })
         });
         assert!(offered(&view, cx).contains(&Action::Reload));
 

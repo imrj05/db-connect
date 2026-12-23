@@ -23,7 +23,11 @@ pub fn unbounded_write(statement: &str) -> Option<UnboundedWrite> {
         .filter(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
     let text = |token: &Token| &statement[token.range.clone()];
-    let word = |index: usize| tokens.get(index).map(|token| text(token).to_ascii_lowercase());
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map(|token| text(token).to_ascii_lowercase())
+    };
 
     let verb = match word(0)?.as_str() {
         "update" => "UPDATE",
@@ -87,12 +91,15 @@ mod tests {
     fn updates_and_deletes_without_where_are_flagged() {
         assert_eq!(table("update t set x = 1"), Some("t".into()));
         assert_eq!(table("delete from t"), Some("t".into()));
-        assert_eq!(table("DELETE FROM public.orders;"), Some("public.orders".into()));
-        assert_eq!(table("update only \"Order Items\" set qty = 0"), Some("\"Order Items\"".into()));
         assert_eq!(
-            unbounded_write("delete from t").unwrap().verb,
-            "DELETE"
+            table("DELETE FROM public.orders;"),
+            Some("public.orders".into())
         );
+        assert_eq!(
+            table("update only \"Order Items\" set qty = 0"),
+            Some("\"Order Items\"".into())
+        );
+        assert_eq!(unbounded_write("delete from t").unwrap().verb, "DELETE");
     }
 
     #[test]
@@ -111,10 +118,7 @@ mod tests {
             table("update t set x = (select max(y) from u where u.id = 1)"),
             Some("t".into())
         );
-        assert_eq!(
-            table("delete from t using u where t.id = u.id"),
-            None
-        );
+        assert_eq!(table("delete from t using u where t.id = u.id"), None);
     }
 
     #[test]

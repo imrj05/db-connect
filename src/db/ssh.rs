@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
-use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::keys::PublicKeyOrCertificate;
+use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use tokio::net::TcpListener;
 
 /// How the SSH user signs in.
@@ -73,7 +73,10 @@ pub enum SshError {
         fingerprint: String,
     },
     /// The key differs from the one `known_hosts` records for this host.
-    HostKeyChanged { host: String, line: usize },
+    HostKeyChanged {
+        host: String,
+        line: usize,
+    },
     Authentication(String),
     Key(String),
     Unreachable(String),
@@ -96,7 +99,10 @@ impl fmt::Display for SshError {
                  if the server's key really changed, remove that line first."
             ),
             Self::Authentication(user) => {
-                write!(f, "The SSH server didn't accept these credentials for {user}.")
+                write!(
+                    f,
+                    "The SSH server didn't accept these credentials for {user}."
+                )
             }
             Self::Key(detail) => write!(f, "Couldn't read the SSH key: {detail}"),
             Self::Unreachable(detail) => write!(f, "Couldn't reach the SSH server: {detail}"),
@@ -167,11 +173,15 @@ impl Checker {
             });
         }
         let learned = match &self.known_hosts {
-            Some(path) => keys::known_hosts::learn_known_hosts_path(&self.host, self.port, key, path),
+            Some(path) => {
+                keys::known_hosts::learn_known_hosts_path(&self.host, self.port, key, path)
+            }
             None => keys::known_hosts::learn_known_hosts(&self.host, self.port, key),
         };
         learned.map_err(|error| {
-            SshError::Failed(format!("couldn't record the host key in known_hosts: {error}"))
+            SshError::Failed(format!(
+                "couldn't record the host key in known_hosts: {error}"
+            ))
         })?;
         Ok(true)
     }
@@ -229,10 +239,14 @@ pub async fn open(
             )))
         }
         Ok(Err(error)) => {
-            return Err(refused.lock().unwrap().take().unwrap_or_else(|| match error {
-                russh::Error::IO(error) => SshError::Unreachable(error.to_string()),
-                other => SshError::Failed(other.to_string()),
-            }))
+            return Err(refused
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| match error {
+                    russh::Error::IO(error) => SshError::Unreachable(error.to_string()),
+                    other => SshError::Failed(other.to_string()),
+                }))
         }
         Ok(Ok(handle)) => handle,
     };
@@ -289,10 +303,7 @@ async fn sign_in(handle: &mut Handle<Checker>, ssh: &SshConfig) -> Result<(), Ss
                 .map_err(failed)?
                 .flatten();
             handle
-                .authenticate_publickey(
-                    &ssh.user,
-                    PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-                )
+                .authenticate_publickey(&ssh.user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                 .await
                 .map_err(failed)?
         }

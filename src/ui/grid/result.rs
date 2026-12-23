@@ -1579,9 +1579,7 @@ impl ResultGrid {
                                 })
                                 // The press is the arrow's, not the cell's: it
                                 // neither selects nor starts an edit.
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(follow.clone());
                                 }))
@@ -1988,7 +1986,9 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(gutter(&grid, cx), model::MARK_GUTTER);
-        cx.update(|_, cx| crate::settings::update_settings(cx, |settings| settings.row_numbers = true));
+        cx.update(|_, cx| {
+            crate::settings::update_settings(cx, |settings| settings.row_numbers = true)
+        });
         cx.run_until_parked();
         assert_eq!(gutter(&grid, cx), model::gutter_width(10_900));
     }
@@ -2052,9 +2052,7 @@ mod tests {
         });
         // A column that isn't there changes nothing.
         cx.update(|_, cx| grid.update(cx, |grid, cx| grid.jump_to_column(9, cx)));
-        cx.update(|_, cx| {
-            assert_eq!(grid.read(cx).selected, Some(Cell { row: 5, column: 0 }))
-        });
+        cx.update(|_, cx| assert_eq!(grid.read(cx).selected, Some(Cell { row: 5, column: 0 })));
     }
 
     fn customer_key() -> ForeignKey {
@@ -2119,7 +2117,10 @@ mod tests {
 
         // Only the key column's non-NULL cell has one.
         assert!(cx.debug_bounds("follow-0-0").is_none());
-        assert!(cx.debug_bounds("follow-1-1").is_none(), "NULL refers to nothing");
+        assert!(
+            cx.debug_bounds("follow-1-1").is_none(),
+            "NULL refers to nothing"
+        );
         let arrow = cx.debug_bounds("follow-0-1").unwrap();
         cx.simulate_click(arrow.center(), gpui::Modifiers::default());
         assert_eq!(

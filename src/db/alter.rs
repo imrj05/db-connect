@@ -184,7 +184,9 @@ impl Connection {
         }
         if let Some(pool) = self.mysql() {
             let [statement] = statements else {
-                return Err(DbError::Failed("Confirm one schema change at a time.".into()));
+                return Err(DbError::Failed(
+                    "Confirm one schema change at a time.".into(),
+                ));
             };
             return super::mysql::execute(pool, statement).await.map(|_| ());
         }

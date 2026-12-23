@@ -14,8 +14,8 @@ use gpui::{
 };
 
 use super::components::{Button, EmptyState};
-use super::sidebar::matches;
 use super::confirm::Request;
+use super::sidebar::matches;
 use crate::saved_queries::{SavedQueries, SavedQuery};
 use crate::theme::Theme;
 
@@ -433,7 +433,12 @@ mod tests {
         });
         // Another database's query never shows.
         store.update(cx, |store, _| {
-            store.add("Monthly elsewhere", "select 1", "me@localhost:5432", "other")
+            store.add(
+                "Monthly elsewhere",
+                "select 1",
+                "me@localhost:5432",
+                "other",
+            )
         });
 
         let shown = |query: &str, cx: &mut gpui::TestAppContext| {
@@ -445,8 +450,11 @@ mod tests {
         assert_eq!(shown("", cx), [monthly, unpaid]);
         assert_eq!(shown("MONTHLY", cx), [monthly], "by name, ignoring case");
         assert_eq!(shown("invoices", cx), [unpaid], "by SQL");
-        assert_eq!(shown("monthly orders", cx), [monthly], "name and SQL together");
+        assert_eq!(
+            shown("monthly orders", cx),
+            [monthly],
+            "name and SQL together"
+        );
         assert!(shown("monthly invoices", cx).is_empty());
     }
-
 }

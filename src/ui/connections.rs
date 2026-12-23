@@ -15,9 +15,9 @@ use gpui::{
 use super::components::{Button, Cancelled, FocusNext, FocusPrevious, Submitted, TextField};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
+use crate::db::ssh::SshError;
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, Engine, TlsMode};
 use crate::icons::{IconKind, IconTone, APP_ICON};
-use crate::db::ssh::SshError;
 use crate::profiles::{
     ssh_secret_account, Draft, Environment, Heading, Profile, ProfileOptions, Profiles,
     SshSettings, Swatch,
@@ -227,9 +227,7 @@ fn saved_ssh_secret(profile: &Profile, secrets: &dyn Secrets) -> Result<String, 
     secrets
         .get(&ssh_secret_account(profile.id))
         .map(Option::unwrap_or_default)
-        .map_err(|error| {
-            format!("Couldn't read the saved SSH password from {STORE_NAME}: {error}")
-        })
+        .map_err(|error| format!("Couldn't read the saved SSH password from {STORE_NAME}: {error}"))
 }
 
 /// A pool not yet handed to the workspace must close on the DB runtime, even
@@ -353,7 +351,9 @@ impl ConnectionForm {
                     form.fill_from_url(false, cx);
                 }
             }),
-            cx.subscribe(&url, |form, _, _: &Submitted, cx| form.fill_from_url(true, cx)),
+            cx.subscribe(&url, |form, _, _: &Submitted, cx| {
+                form.fill_from_url(true, cx)
+            }),
             cx.subscribe(&url, |form, _, _: &Cancelled, cx| form.dismiss_sheet(cx)),
         ];
         for field in [
@@ -533,7 +533,9 @@ impl ConnectionForm {
             .update(cx, |field, cx| field.set_text(bootstrap, cx));
         self.url_length = 0;
         self.url.update(cx, |field, cx| field.set_text("", cx));
-        let options = profile.map(|profile| profile.options.clone()).unwrap_or_default();
+        let options = profile
+            .map(|profile| profile.options.clone())
+            .unwrap_or_default();
         self.engine = options.engine;
         show_placeholders(self.engine, &self.name, &self.database, cx);
         for (field, value) in [
@@ -541,7 +543,9 @@ impl ConnectionForm {
             (&self.cert_file, options.cert_file),
             (&self.key_file, options.key_file),
         ] {
-            field.update(cx, |field, cx| field.set_text(value.unwrap_or_default(), cx));
+            field.update(cx, |field, cx| {
+                field.set_text(value.unwrap_or_default(), cx)
+            });
         }
         let ssh = ssh.unwrap_or(SshSettings {
             host: String::new(),
@@ -800,7 +804,11 @@ impl ConnectionForm {
                 color: self.color,
                 group: Some(self.group.read(cx).text().trim().to_string())
                     .filter(|group| !group.is_empty()),
-                ssh: config.extras.ssh.as_ref().and(self.ssh_settings(cx).ok().flatten()),
+                ssh: config
+                    .extras
+                    .ssh
+                    .as_ref()
+                    .and(self.ssh_settings(cx).ok().flatten()),
                 ..self.profile_options(cx)
             },
         };
@@ -891,7 +899,13 @@ impl ConnectionForm {
         self.open_ask(request, what, window, cx);
     }
 
-    fn open_ask(&mut self, request: Request, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_ask(
+        &mut self,
+        request: Request,
+        what: Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let modal = cx.new(|cx| Confirmation::new(request, cx));
         let subscription = cx.subscribe_in(
             &modal,
@@ -1032,8 +1046,11 @@ impl ConnectionForm {
                         && profile.options.bootstrap == config.extras.bootstrap
                         && {
                             let typed = self.profile_options(cx);
-                            (&profile.options.ca_file, &profile.options.cert_file, &profile.options.key_file)
-                                == (&typed.ca_file, &typed.cert_file, &typed.key_file)
+                            (
+                                &profile.options.ca_file,
+                                &profile.options.cert_file,
+                                &profile.options.key_file,
+                            ) == (&typed.ca_file, &typed.cert_file, &typed.key_file)
                         }
                         && self
                             .saved_password(profile)
@@ -1473,7 +1490,10 @@ impl ConnectionForm {
                                 .size(px(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(profile.options.color.map_or(color, |swatch| gpui::rgb(swatch.rgb()))),
+                                .bg(profile
+                                    .options
+                                    .color
+                                    .map_or(color, |swatch| gpui::rgb(swatch.rgb()))),
                         )
                         .child(
                             div()
@@ -1610,7 +1630,8 @@ impl ConnectionForm {
         if engine.capabilities().server != self.engine.capabilities().server {
             // A server's database name isn't a path, and a path isn't a
             // database name: start the field over.
-            self.database.update(cx, |field, cx| field.set_text(String::new(), cx));
+            self.database
+                .update(cx, |field, cx| field.set_text(String::new(), cx));
         }
         self.engine = engine;
         show_placeholders(self.engine, &self.name, &self.database, cx);
@@ -1635,7 +1656,8 @@ impl ConnectionForm {
             };
             let _ = form.update(cx, |form, cx| {
                 let text = path.display().to_string();
-                form.database.update(cx, |field, cx| field.set_text(text, cx));
+                form.database
+                    .update(cx, |field, cx| field.set_text(text, cx));
                 cx.notify();
             });
         })
@@ -1657,39 +1679,44 @@ impl ConnectionForm {
                     .bg(theme.surface_muted)
                     .border_1()
                     .border_color(theme.border)
-                    .children(Engine::ALL.into_iter().filter(|engine| engine.connects()).map(
-                        |engine| {
-                            let chosen = engine == self.engine;
-                            div()
-                                .id(ElementId::Name(format!("engine-{}", engine.badge()).into()))
-                                .flex_1()
-                                .h(px(26.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .border_2()
-                                .border_color(rgba(0x00000000))
-                                .tab_index(0)
-                                .focus(move |style| style.border_color(theme.focus_ring))
-                                .text_size(px(12.0))
-                                .when(chosen, |segment| {
-                                    segment
-                                        .bg(theme.surface)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                })
-                                .when(!chosen, |segment| {
-                                    segment
-                                        .text_color(theme.text_muted)
-                                        .hover(move |style| style.text_color(theme.text))
-                                })
-                                .on_click(cx.listener(move |form, _, _, cx| {
-                                    form.select_engine(engine, cx)
-                                }))
-                                .child(engine.label())
-                        },
-                    )),
+                    .children(
+                        Engine::ALL
+                            .into_iter()
+                            .filter(|engine| engine.connects())
+                            .map(|engine| {
+                                let chosen = engine == self.engine;
+                                div()
+                                    .id(ElementId::Name(
+                                        format!("engine-{}", engine.badge()).into(),
+                                    ))
+                                    .flex_1()
+                                    .h(px(26.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .border_2()
+                                    .border_color(rgba(0x00000000))
+                                    .tab_index(0)
+                                    .focus(move |style| style.border_color(theme.focus_ring))
+                                    .text_size(px(12.0))
+                                    .when(chosen, |segment| {
+                                        segment
+                                            .bg(theme.surface)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                    })
+                                    .when(!chosen, |segment| {
+                                        segment
+                                            .text_color(theme.text_muted)
+                                            .hover(move |style| style.text_color(theme.text))
+                                    })
+                                    .on_click(cx.listener(move |form, _, _, cx| {
+                                        form.select_engine(engine, cx)
+                                    }))
+                                    .child(engine.label())
+                            }),
+                    ),
             )
     }
 
@@ -1941,24 +1968,34 @@ impl ConnectionForm {
 
     fn save_password_checkbox(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let label = format!("Save passwords in {STORE_NAME}");
-        Self::checkbox("save-password", label, self.save_password, theme)
-            .on_click(cx.listener(|form, _, _, cx| {
+        Self::checkbox("save-password", label, self.save_password, theme).on_click(cx.listener(
+            |form, _, _, cx| {
                 form.save_password = !form.save_password;
                 cx.notify();
-            }))
+            },
+        ))
     }
 
     fn ssh_checkbox(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        Self::checkbox("over-ssh", "Connect over SSH".to_string(), self.ssh_on, theme).on_click(
-            cx.listener(|form, _, _, cx| {
-                form.ssh_on = !form.ssh_on;
-                form.notice = None;
-                cx.notify();
-            }),
+        Self::checkbox(
+            "over-ssh",
+            "Connect over SSH".to_string(),
+            self.ssh_on,
+            theme,
         )
+        .on_click(cx.listener(|form, _, _, cx| {
+            form.ssh_on = !form.ssh_on;
+            form.notice = None;
+            cx.notify();
+        }))
     }
 
-    fn checkbox(id: &'static str, label: String, checked: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    fn checkbox(
+        id: &'static str,
+        label: String,
+        checked: bool,
+        theme: Theme,
+    ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
             .debug_selector(move || id.to_string())
@@ -1991,12 +2028,7 @@ impl ConnectionForm {
                         )
                     }),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.text)
-                    .child(label),
-            )
+            .child(div().text_sm().text_color(theme.text).child(label))
     }
 }
 
@@ -2087,12 +2119,16 @@ impl ConnectionForm {
                             .child(
                                 Button::new("open-mongodb", "Browse MongoDB…")
                                     .disabled(busy)
-                                    .on_click(cx.listener(|_, _, _, cx| super::mongo_browser::open(cx))),
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| super::mongo_browser::open(cx)),
+                                    ),
                             )
                             .child(
                                 Button::new("open-redis", "Browse Redis…")
                                     .disabled(busy)
-                                    .on_click(cx.listener(|_, _, _, cx| super::redis_browser::open(cx))),
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| super::redis_browser::open(cx)),
+                                    ),
                             )
                             .when_some(recent, |actions, profile| {
                                 actions.child(
@@ -2186,9 +2222,9 @@ impl ConnectionForm {
                                 .gap_2()
                                 .child(div().flex_1().child(field("Database file", &self.database)))
                                 .child(
-                                    Button::new("choose-file", "Choose…").on_click(cx.listener(
-                                        |form, _, _, cx| form.choose_file(cx),
-                                    )),
+                                    Button::new("choose-file", "Choose…").on_click(
+                                        cx.listener(|form, _, _, cx| form.choose_file(cx)),
+                                    ),
                                 ),
                         )
                     }),
@@ -2199,42 +2235,54 @@ impl ConnectionForm {
                     .child(self.environment_picker(theme, cx))
                     .child(div().pt_1().child(field("Group", &self.group))),
             )
-            .when(server, |fields| fields.child(
-                row(2)
-                    .gap_3()
-                    .child(field("Host", &self.host))
-                    .child(div().w(px(96.0)).child(field("Port", &self.port))),
-            ))
-            .when(server, |fields| fields.child(
-                row(3)
-                    .gap_3()
-                    .child(field("User", &self.user))
-                    .child(field("Password", &self.password)),
-            ))
-            .when(server, |fields| fields.child(
-                row(4)
-                    .flex_col()
-                    .gap_1()
-                    .child(self.tls_select(theme, cx))
-                    .when(self.tls_mode != TlsMode::Disable, |row| {
-                        row.debug_selector(|| "tls-files".to_string())
-                            .child(field("CA certificate", &self.ca_file))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .child(field("Client certificate", &self.cert_file))
-                                    .child(field("Client key", &self.key_file)),
-                            )
-                    }),
-            ))
-            .when(server, |fields| fields.child(row(5).child(self.save_password_checkbox(theme, cx))))
-            .when(server, |fields| fields.child(row(6).child(self.ssh_checkbox(theme, cx))))
+            .when(server, |fields| {
+                fields.child(
+                    row(2)
+                        .gap_3()
+                        .child(field("Host", &self.host))
+                        .child(div().w(px(96.0)).child(field("Port", &self.port))),
+                )
+            })
+            .when(server, |fields| {
+                fields.child(
+                    row(3)
+                        .gap_3()
+                        .child(field("User", &self.user))
+                        .child(field("Password", &self.password)),
+                )
+            })
+            .when(server, |fields| {
+                fields.child(
+                    row(4)
+                        .flex_col()
+                        .gap_1()
+                        .child(self.tls_select(theme, cx))
+                        .when(self.tls_mode != TlsMode::Disable, |row| {
+                            row.debug_selector(|| "tls-files".to_string())
+                                .child(field("CA certificate", &self.ca_file))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .child(field("Client certificate", &self.cert_file))
+                                        .child(field("Client key", &self.key_file)),
+                                )
+                        }),
+                )
+            })
+            .when(server, |fields| {
+                fields.child(row(5).child(self.save_password_checkbox(theme, cx)))
+            })
+            .when(server, |fields| {
+                fields.child(row(6).child(self.ssh_checkbox(theme, cx)))
+            })
             .child(
                 row(7)
                     .flex_col()
                     .gap_1()
-                    .when(!self.ssh_on || !server, |row| row.h(px(0.0)).overflow_hidden())
+                    .when(!self.ssh_on || !server, |row| {
+                        row.h(px(0.0)).overflow_hidden()
+                    })
                     .when(self.ssh_on && server, |row| {
                         row.debug_selector(|| "ssh-section".to_string())
                             .child(
@@ -2242,7 +2290,9 @@ impl ConnectionForm {
                                     .flex()
                                     .gap_3()
                                     .child(field("SSH server", &self.ssh_host))
-                                    .child(div().w(px(96.0)).child(field("SSH port", &self.ssh_port))),
+                                    .child(
+                                        div().w(px(96.0)).child(field("SSH port", &self.ssh_port)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -2394,8 +2444,7 @@ impl Render for ConnectionForm {
                 };
                 window.focus(&focus);
             }
-        } else if self.asking.is_none() && !self.sheet_focus.contains_focused(window, cx)
-        {
+        } else if self.asking.is_none() && !self.sheet_focus.contains_focused(window, cx) {
             window.focus(&self.name.focus_handle(cx));
         }
         let theme = Theme::default();
@@ -2514,10 +2563,24 @@ fn show_placeholders(
 ) {
     let file = !engine.capabilities().server;
     name.update(cx, |field, cx| {
-        field.set_placeholder(if file { "file name" } else { "database on host" }, cx)
+        field.set_placeholder(
+            if file {
+                "file name"
+            } else {
+                "database on host"
+            },
+            cx,
+        )
     });
     database.update(cx, |field, cx| {
-        field.set_placeholder(if file { "~/path/to/file.db" } else { "database" }, cx)
+        field.set_placeholder(
+            if file {
+                "~/path/to/file.db"
+            } else {
+                "database"
+            },
+            cx,
+        )
     });
 }
 
@@ -2630,9 +2693,7 @@ mod tests {
             ConnectionForm::with_stores(Profiles::default(), Rc::new(MemorySecrets::default()), cx)
         });
         cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(560.0)));
-        cx.update(|window, cx| {
-            form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx))
-        });
+        cx.update(|window, cx| form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx)));
         cx.run_until_parked();
         // The swatch row is drawn; "None" is chosen for a new connection.
         let purple = cx
@@ -2664,9 +2725,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_ssh_section_validates_saves_and_keeps_its_secret_apart(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn the_ssh_section_validates_saves_and_keeps_its_secret_apart(cx: &mut gpui::TestAppContext) {
         use super::{
             profile_config, trust_request, ConnectionForm, Notice, Profiles, Retry, Sheet,
             SshSettings, TrustAsk,
@@ -2683,7 +2742,10 @@ mod tests {
         cx.update(|window, cx| form.update(cx, |form, cx| form.show_sheet(Sheet::New, window, cx)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("ssh-section").is_none());
-        assert!(cx.debug_bounds("over-ssh").is_some(), "the SSH toggle shows");
+        assert!(
+            cx.debug_bounds("over-ssh").is_some(),
+            "the SSH toggle shows"
+        );
         // The toggle sits below the sheet's scrolled fold; flip it as its click does.
         cx.update(|_, cx| {
             form.update(cx, |form, cx| {
@@ -2692,7 +2754,10 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("ssh-section").is_some(), "the SSH fields show");
+        assert!(
+            cx.debug_bounds("ssh-section").is_some(),
+            "the SSH fields show"
+        );
 
         cx.update(|_, cx| {
             form.update(cx, |form, cx| {
@@ -2758,9 +2823,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tls_files_show_with_tls_and_need_a_key_beside_a_certificate(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn tls_files_show_with_tls_and_need_a_key_beside_a_certificate(cx: &mut gpui::TestAppContext) {
         use super::{ConnectionForm, Notice, Profiles, Sheet};
         use crate::secrets::MemorySecrets;
         use std::rc::Rc;
@@ -2884,7 +2947,10 @@ mod tests {
         assert!(!saved.contains("s3cr"), "{saved}");
         let id = cx.update(|_, cx| form.read(cx).profiles.grouped()[0].1[0].id);
         assert_eq!(
-            secrets.get(&crate::profiles::secret_account(id)).unwrap().as_deref(),
+            secrets
+                .get(&crate::profiles::secret_account(id))
+                .unwrap()
+                .as_deref(),
             Some("s3cr@t")
         );
     }

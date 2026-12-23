@@ -178,12 +178,15 @@ pub fn find_matches(rows: &[Vec<Option<String>>], query: &str) -> Vec<Cell> {
         .enumerate()
         .flat_map(|(row, values)| {
             let query = &query;
-            values.iter().enumerate().filter_map(move |(column, value)| {
-                value
-                    .as_ref()
-                    .filter(|value| value.to_lowercase().contains(query.as_str()))
-                    .map(|_| Cell { row, column })
-            })
+            values
+                .iter()
+                .enumerate()
+                .filter_map(move |(column, value)| {
+                    value
+                        .as_ref()
+                        .filter(|value| value.to_lowercase().contains(query.as_str()))
+                        .map(|_| Cell { row, column })
+                })
         })
         .collect()
 }
@@ -315,7 +318,11 @@ mod tests {
         let rows = vec![
             vec![Some("Ada".to_string()), None, Some("x".to_string())],
             vec![Some("grace".to_string()), Some("ADAM".to_string()), None],
-            vec![Some("lovelace".to_string()), Some("bada".to_string()), Some("ad a".to_string())],
+            vec![
+                Some("lovelace".to_string()),
+                Some("bada".to_string()),
+                Some("ad a".to_string()),
+            ],
         ];
         let cells: Vec<(usize, usize)> = find_matches(&rows, "  aDa ")
             .into_iter()

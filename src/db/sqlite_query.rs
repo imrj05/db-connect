@@ -96,7 +96,9 @@ pub(super) async fn run(
     };
 
     // The connection goes back to the pool as it came out.
-    let _ = sqlx::query("pragma query_only = off").execute(&mut *conn).await;
+    let _ = sqlx::query("pragma query_only = off")
+        .execute(&mut *conn)
+        .await;
     if let Ok(mut handle) = conn.lock_handle().await {
         handle.remove_progress_handler();
     }

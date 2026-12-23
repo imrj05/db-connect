@@ -112,15 +112,20 @@ impl DdlView {
                     }
                 }))
                 // Only PostgreSQL keeps a planner estimate.
-                .when(self.connection.engine() == crate::db::Engine::Postgres, |bar| bar.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(match ddl.estimated_rows {
-                            Some(rows) => format!("Estimated rows {rows}"),
-                            None => "Estimated rows — (not analyzed)".to_string(),
-                        }),
-                )),
+                .when(
+                    self.connection.engine() == crate::db::Engine::Postgres,
+                    |bar| {
+                        bar.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(match ddl.estimated_rows {
+                                    Some(rows) => format!("Estimated rows {rows}"),
+                                    None => "Estimated rows — (not analyzed)".to_string(),
+                                }),
+                        )
+                    },
+                ),
         )
     }
 }

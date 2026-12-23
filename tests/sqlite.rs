@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use db_connect_gpui::db::{
-    cancellable_read, Access, CellValue, ConfigError, RowInsert, RowUpdate, TableChanges, Connection, ConnectionConfig, Engine, Operator, Condition,
-    PageRequest, RowCount, Sort, SortDirection, TableKind, TlsMode,
+    cancellable_read, Access, CellValue, Condition, ConfigError, Connection, ConnectionConfig,
+    Engine, Operator, PageRequest, RowCount, RowInsert, RowUpdate, Sort, SortDirection,
+    TableChanges, TableKind, TlsMode,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,10 +67,16 @@ fn a_file_is_all_it_needs() {
 async fn lists_tables_and_views_in_main() {
     let (_dir, connection) = shop().await;
     assert_eq!(connection.engine(), Engine::Sqlite);
-    assert_eq!(connection.schemas().await.unwrap(), vec!["main".to_string()]);
+    assert_eq!(
+        connection.schemas().await.unwrap(),
+        vec!["main".to_string()]
+    );
     let tables = connection.tables("main").await.unwrap();
     let names: Vec<_> = tables.iter().map(|t| (t.name.as_str(), t.kind)).collect();
-    assert!(names.contains(&("customers", TableKind::BaseTable)), "{names:?}");
+    assert!(
+        names.contains(&("customers", TableKind::BaseTable)),
+        "{names:?}"
+    );
     assert!(names.contains(&("orders", TableKind::BaseTable)));
     assert!(names.contains(&("big_orders", TableKind::View)));
     connection.close().await;
@@ -78,7 +85,10 @@ async fn lists_tables_and_views_in_main() {
 #[tokio::test]
 async fn reads_a_sorted_filtered_page() {
     let (_dir, connection) = shop().await;
-    let sort = Sort { column: "total".into(), direction: SortDirection::Descending };
+    let sort = Sort {
+        column: "total".into(),
+        direction: SortDirection::Descending,
+    };
     let conditions = [Condition {
         column: "total".into(),
         operator: Operator::Greater,
@@ -89,7 +99,13 @@ async fn reads_a_sorted_filtered_page() {
         .table_page_showing(
             "main",
             "orders",
-            PageRequest { conditions: &conditions, sort: Some(&sort), offset: 0, limit: 2, hidden: &[] },
+            PageRequest {
+                conditions: &conditions,
+                sort: Some(&sort),
+                offset: 0,
+                limit: 2,
+                hidden: &[],
+            },
             cancellation,
         )
         .await
@@ -117,12 +133,23 @@ async fn shows_blobs_as_hex_and_contains_matches_text() {
         .table_page_showing(
             "main",
             "customers",
-            PageRequest { conditions: &conditions, sort: None, offset: 0, limit: 10, hidden: &[] },
+            PageRequest {
+                conditions: &conditions,
+                sort: None,
+                offset: 0,
+                limit: 10,
+                hidden: &[],
+            },
             cancellation,
         )
         .await
         .unwrap();
-    let names: Vec<_> = page.rows.rows.iter().map(|row| row[1].clone().unwrap()).collect();
+    let names: Vec<_> = page
+        .rows
+        .rows
+        .iter()
+        .map(|row| row[1].clone().unwrap())
+        .collect();
     assert_eq!(names, vec!["Ada", "Grace"]);
     assert_eq!(page.rows.rows[0][2].as_deref(), Some("x'CAFE'"));
     assert_eq!(page.rows.rows[1][2], None);
@@ -394,9 +421,16 @@ async fn describes_structure_keys_and_ddl() {
     let keys = connection.foreign_keys("main", "orders").await.unwrap();
     assert_eq!(keys.len(), 1, "{keys:?}");
     let indexes = connection.table_indexes("main", "orders").await.unwrap();
-    assert!(format!("{indexes:?}").contains("orders_by_customer"), "{indexes:?}");
+    assert!(
+        format!("{indexes:?}").contains("orders_by_customer"),
+        "{indexes:?}"
+    );
     let ddl = connection.table_ddl("main", "orders").await.unwrap();
-    assert!(ddl.script.to_lowercase().contains("create table orders"), "{}", ddl.script);
+    assert!(
+        ddl.script.to_lowercase().contains("create table orders"),
+        "{}",
+        ddl.script
+    );
     assert!(ddl.script.contains("orders_by_customer"));
     let catalog = connection.catalog().await.unwrap();
     assert!(catalog.len() >= 3);
@@ -450,7 +484,15 @@ async fn editor_results_have_columns_types_and_text() {
     let rows = outcome.result.unwrap();
     let names: Vec<_> = rows.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["id", "name", "note", "total"]);
-    assert_eq!(rows.rows[0], vec![Some("1".into()), Some("Ada".into()), Some("x'CAFE'".into()), Some("10.5".into())]);
+    assert_eq!(
+        rows.rows[0],
+        vec![
+            Some("1".into()),
+            Some("Ada".into()),
+            Some("x'CAFE'".into()),
+            Some("10.5".into())
+        ]
+    );
     assert_eq!(rows.rows[1][3].as_deref(), Some("99.0"));
     assert!(rows.truncated, "four orders, two read");
     // No rows still has columns.
@@ -465,18 +507,30 @@ async fn editor_results_have_columns_types_and_text() {
 }
 
 /// A query that keeps SQLite busy for a long time.
-const SLOW: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n";
+const SLOW: &str =
+    "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n";
 
 #[tokio::test]
 async fn a_slow_statement_stops_at_the_timeout() {
     let (_dir, connection) = shop().await;
     let connection = connection.with_statement_timeout(Duration::from_millis(200));
     let started = std::time::Instant::now();
-    let error = connection.run_statements(&sql(SLOW), 10).await.err().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    let error = connection
+        .run_statements(&sql(SLOW), 10)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(error.message.contains("timed out"), "{error}");
     // The connection still works.
-    assert!(connection.run_statements(&sql("select 1"), 10).await.is_ok());
+    assert!(connection
+        .run_statements(&sql("select 1"), 10)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -503,7 +557,11 @@ async fn cancel_stops_a_running_statement() {
 }
 
 fn cell(column: &str, value: Option<&str>) -> CellValue {
-    CellValue { column: column.into(), sql_type: String::new(), value: value.map(str::to_string) }
+    CellValue {
+        column: column.into(),
+        sql_type: String::new(),
+        value: value.map(str::to_string),
+    }
 }
 
 async fn page(connection: &Connection, table: &str) -> db_connect_gpui::db::TablePage {
@@ -512,7 +570,13 @@ async fn page(connection: &Connection, table: &str) -> db_connect_gpui::db::Tabl
         .table_page_showing(
             "main",
             table,
-            PageRequest { conditions: &[], sort: None, offset: 0, limit: 50, hidden: &[] },
+            PageRequest {
+                conditions: &[],
+                sort: None,
+                offset: 0,
+                limit: 50,
+                hidden: &[],
+            },
             cancellation,
         )
         .await
@@ -523,10 +587,20 @@ async fn page(connection: &Connection, table: &str) -> db_connect_gpui::db::Tabl
 async fn edits_commit_by_primary_key() {
     let (_dir, connection) = shop().await;
     // Foreign keys are on: Linus has an order, so he stays.
-    let linus = TableChanges { deletes: vec![vec![cell("id", Some("3"))]], ..Default::default() };
-    let error = connection.write_changes("main", "customers", &linus).await.err().unwrap();
+    let linus = TableChanges {
+        deletes: vec![vec![cell("id", Some("3"))]],
+        ..Default::default()
+    };
+    let error = connection
+        .write_changes("main", "customers", &linus)
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
-    connection.execute("insert into customers (name) values ('Temp')").await.unwrap();
+    connection
+        .execute("insert into customers (name) values ('Temp')")
+        .await
+        .unwrap();
     let changes = TableChanges {
         updates: vec![RowUpdate {
             key: vec![cell("id", Some("2"))],
@@ -534,9 +608,17 @@ async fn edits_commit_by_primary_key() {
             defaults: Vec::new(),
         }],
         deletes: vec![vec![cell("id", Some("4"))]],
-        inserts: vec![RowInsert { values: vec![cell("name", Some("Barbara"))] }],
+        inserts: vec![RowInsert {
+            values: vec![cell("name", Some("Barbara"))],
+        }],
     };
-    assert_eq!(connection.write_changes("main", "customers", &changes).await.unwrap(), 3);
+    assert_eq!(
+        connection
+            .write_changes("main", "customers", &changes)
+            .await
+            .unwrap(),
+        3
+    );
     let rows = page(&connection, "customers").await.rows.rows;
     let names: Vec<_> = rows.iter().map(|row| row[1].clone().unwrap()).collect();
     assert_eq!(names, ["Ada", "Grace H.", "Linus", "Barbara"]);
@@ -545,13 +627,22 @@ async fn edits_commit_by_primary_key() {
 #[tokio::test]
 async fn a_table_without_a_key_is_edited_by_rowid() {
     let (_dir, connection) = shop().await;
-    connection.execute("create table notes (body text)").await.unwrap();
-    connection.execute("insert into notes values ('one'), ('two'), ('two')").await.unwrap();
+    connection
+        .execute("create table notes (body text)")
+        .await
+        .unwrap();
+    connection
+        .execute("insert into notes values ('one'), ('two'), ('two')")
+        .await
+        .unwrap();
     let before = page(&connection, "notes").await;
     assert!(before.pageable);
     assert_eq!(before.rows.columns[0].name, "rowid");
     assert!(before.rows.columns[0].primary_key);
-    assert_eq!(before.rows.rows[1], vec![Some("2".into()), Some("two".into())]);
+    assert_eq!(
+        before.rows.rows[1],
+        vec![Some("2".into()), Some("two".into())]
+    );
 
     let changes = TableChanges {
         updates: vec![RowUpdate {
@@ -562,9 +653,22 @@ async fn a_table_without_a_key_is_edited_by_rowid() {
         deletes: vec![vec![cell("rowid", Some("3"))]],
         inserts: Vec::new(),
     };
-    connection.write_changes("main", "notes", &changes).await.unwrap();
-    let after: Vec<_> = page(&connection, "notes").await.rows.rows.iter().map(|row| row[1].clone().unwrap()).collect();
-    assert_eq!(after, ["one", "deux"], "only the duplicate that was picked changed");
+    connection
+        .write_changes("main", "notes", &changes)
+        .await
+        .unwrap();
+    let after: Vec<_> = page(&connection, "notes")
+        .await
+        .rows
+        .rows
+        .iter()
+        .map(|row| row[1].clone().unwrap())
+        .collect();
+    assert_eq!(
+        after,
+        ["one", "deux"],
+        "only the duplicate that was picked changed"
+    );
 }
 
 #[tokio::test]
@@ -572,20 +676,44 @@ async fn a_missing_row_or_a_default_saves_nothing() {
     let (_dir, connection) = shop().await;
     let gone = TableChanges {
         updates: vec![
-            RowUpdate { key: vec![cell("id", Some("1"))], set: vec![cell("name", Some("Changed"))], defaults: Vec::new() },
-            RowUpdate { key: vec![cell("id", Some("99"))], set: vec![cell("name", Some("Nobody"))], defaults: Vec::new() },
+            RowUpdate {
+                key: vec![cell("id", Some("1"))],
+                set: vec![cell("name", Some("Changed"))],
+                defaults: Vec::new(),
+            },
+            RowUpdate {
+                key: vec![cell("id", Some("99"))],
+                set: vec![cell("name", Some("Nobody"))],
+                defaults: Vec::new(),
+            },
         ],
         ..Default::default()
     };
-    let error = connection.write_changes("main", "customers", &gone).await.err().unwrap();
+    let error = connection
+        .write_changes("main", "customers", &gone)
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("no longer exists"), "{error}");
-    assert_eq!(page(&connection, "customers").await.rows.rows[0][1].as_deref(), Some("Ada"), "rolled back");
+    assert_eq!(
+        page(&connection, "customers").await.rows.rows[0][1].as_deref(),
+        Some("Ada"),
+        "rolled back"
+    );
 
     let default = TableChanges {
-        updates: vec![RowUpdate { key: vec![cell("id", Some("1"))], set: Vec::new(), defaults: vec!["note".into()] }],
+        updates: vec![RowUpdate {
+            key: vec![cell("id", Some("1"))],
+            set: Vec::new(),
+            defaults: vec!["note".into()],
+        }],
         ..Default::default()
     };
-    let error = connection.write_changes("main", "customers", &default).await.err().unwrap();
+    let error = connection
+        .write_changes("main", "customers", &default)
+        .await
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("default"), "{error}");
 }
 
@@ -594,13 +722,23 @@ async fn values_are_bound_never_pasted() {
     let (_dir, connection) = shop().await;
     let sneaky = "x'); drop table orders; --";
     let changes = TableChanges {
-        inserts: vec![RowInsert { values: vec![cell("name", Some(sneaky))] }],
+        inserts: vec![RowInsert {
+            values: vec![cell("name", Some(sneaky))],
+        }],
         ..Default::default()
     };
-    connection.write_changes("main", "customers", &changes).await.unwrap();
+    connection
+        .write_changes("main", "customers", &changes)
+        .await
+        .unwrap();
     let rows = page(&connection, "customers").await.rows.rows;
     assert_eq!(rows.last().unwrap()[1].as_deref(), Some(sneaky));
-    assert!(connection.tables("main").await.unwrap().iter().any(|t| t.name == "orders"));
+    assert!(connection
+        .tables("main")
+        .await
+        .unwrap()
+        .iter()
+        .any(|t| t.name == "orders"));
 }
 
 /// Collects what an export writes.
@@ -691,7 +829,10 @@ async fn sql_export_can_recreate_populated_and_empty_tables() {
 #[tokio::test]
 async fn exports_every_row_without_the_rowid() {
     let (_dir, connection) = shop().await;
-    connection.execute("create table lines (body text)").await.unwrap();
+    connection
+        .execute("create table lines (body text)")
+        .await
+        .unwrap();
     connection
         .execute("with recursive n(i) as (select 1 union all select i + 1 from n where i < 12000) insert into lines select 'line ' || i from n")
         .await

@@ -32,9 +32,21 @@ pub const COMMANDS: &[Command] = &[
     command("export", "Export", "secondary-shift-e"),
     command("filters", "Show filters", "secondary-f"),
     command("jump-to-column", "Jump to a column", "secondary-l"),
-    command("toggle-sidebar", "Show or hide the sidebar", "alt-secondary-s"),
-    command("toggle-inspector", "Show or hide the inspector", "alt-secondary-i"),
-    command("run-current", "Run the current statement", "secondary-enter"),
+    command(
+        "toggle-sidebar",
+        "Show or hide the sidebar",
+        "alt-secondary-s",
+    ),
+    command(
+        "toggle-inspector",
+        "Show or hide the inspector",
+        "alt-secondary-i",
+    ),
+    command(
+        "run-current",
+        "Run the current statement",
+        "secondary-enter",
+    ),
     command("run-all", "Run all statements", "secondary-shift-enter"),
     command("format-sql", "Format SQL", "secondary-i"),
     command("cancel-run", "Cancel a run", "secondary-."),
@@ -66,8 +78,8 @@ pub fn keystroke_for(cx: &gpui::App, id: &str) -> String {
 /// `text` as GPUI writes it back (`secondary-t` becomes `cmd-t` on macOS),
 /// when it is one keystroke a command can use.
 pub fn normalize(text: &str) -> Result<String, String> {
-    let keystroke = Keystroke::parse(text.trim())
-        .map_err(|_| format!("“{text}” isn't a shortcut."))?;
+    let keystroke =
+        Keystroke::parse(text.trim()).map_err(|_| format!("“{text}” isn't a shortcut."))?;
     let modifiers = keystroke.modifiers;
     let function_key = keystroke.key.len() > 1
         && keystroke.key.starts_with('f')
@@ -87,7 +99,11 @@ pub fn binding(custom: &BTreeMap<String, String>, command: &Command) -> String {
 }
 
 /// What already has `keystroke`, other than the command `for_id`.
-pub fn clash(custom: &BTreeMap<String, String>, for_id: &str, keystroke: &str) -> Option<&'static str> {
+pub fn clash(
+    custom: &BTreeMap<String, String>,
+    for_id: &str,
+    keystroke: &str,
+) -> Option<&'static str> {
     let wanted = normalize(keystroke).ok()?;
     let command = COMMANDS
         .iter()
@@ -163,9 +179,15 @@ mod tests {
     #[test]
     fn a_custom_binding_overrides_the_default() {
         let reload = find("reload").unwrap();
-        assert_eq!(binding(&BTreeMap::new(), reload), normalize("secondary-r").unwrap());
+        assert_eq!(
+            binding(&BTreeMap::new(), reload),
+            normalize("secondary-r").unwrap()
+        );
         let mine = custom(&[("reload", "alt-secondary-r")]);
-        assert_eq!(binding(&mine, reload), normalize("alt-secondary-r").unwrap());
+        assert_eq!(
+            binding(&mine, reload),
+            normalize("alt-secondary-r").unwrap()
+        );
         // A broken entry falls back to the default.
         let broken = custom(&[("reload", "not a key!")]);
         assert_eq!(binding(&broken, reload), normalize("secondary-r").unwrap());
@@ -176,12 +198,19 @@ mod tests {
         let none = BTreeMap::new();
         assert_eq!(clash(&none, "reload", "secondary-t"), Some("New query tab"));
         assert_eq!(clash(&none, "reload", "secondary-q"), Some("Quit"));
-        assert_eq!(clash(&none, "reload", "secondary-r"), None, "its own shortcut");
+        assert_eq!(
+            clash(&none, "reload", "secondary-r"),
+            None,
+            "its own shortcut"
+        );
         assert_eq!(clash(&none, "reload", "alt-secondary-r"), None);
         // Moving New query off ⌘T frees it.
         let moved = custom(&[("new-query", "alt-secondary-t")]);
         assert_eq!(clash(&moved, "reload", "secondary-t"), None);
-        assert_eq!(clash(&moved, "reload", "alt-secondary-t"), Some("New query tab"));
+        assert_eq!(
+            clash(&moved, "reload", "alt-secondary-t"),
+            Some("New query tab")
+        );
     }
 
     #[test]
@@ -220,7 +249,12 @@ mod tests {
         let none = BTreeMap::new();
         for command in COMMANDS {
             assert!(normalize(command.default).is_ok(), "{}", command.id);
-            assert_eq!(clash(&none, command.id, command.default), None, "{}", command.id);
+            assert_eq!(
+                clash(&none, command.id, command.default),
+                None,
+                "{}",
+                command.id
+            );
         }
     }
 }

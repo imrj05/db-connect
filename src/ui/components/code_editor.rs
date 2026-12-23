@@ -21,8 +21,8 @@ use gpui::{
 };
 
 use super::code_lines::{
-    drawn_columns, expand_tabs, indentation, line_end, line_of, line_range, line_start, line_starts, move_vertically,
-    offset_at_column, position,
+    drawn_columns, expand_tabs, indentation, line_end, line_of, line_range, line_start,
+    line_starts, move_vertically, offset_at_column, position,
 };
 use super::text_edit::EditState;
 use super::typing::{indent_unit, keyword_before, type_text, Typing};
@@ -92,7 +92,11 @@ fn typing(cx: &App) -> (Typing, String, usize) {
         uppercase_keywords: settings.uppercase_keywords,
     };
     let width = settings.tab_width.clamp(1, 8) as usize;
-    (typing, indent_unit(settings.indent_with_tabs, settings.tab_width), width)
+    (
+        typing,
+        indent_unit(settings.indent_with_tabs, settings.tab_width),
+        width,
+    )
 }
 
 /// Registers the editor's keys. `secondary` is ⌘ on macOS and Ctrl elsewhere.
@@ -416,7 +420,10 @@ impl CodeEditor {
 
     /// Multiline text without SQL highlighting or automatic text substitutions.
     pub fn plain(cx: &mut Context<Self>) -> Self {
-        Self { plain: true, ..Self::new("", cx) }
+        Self {
+            plain: true,
+            ..Self::new("", cx)
+        }
     }
 
     /// 1-based line and column of the caret, for the readout.
@@ -509,9 +516,10 @@ impl CodeEditor {
         let indent = indentation(self.edit.text(), self.edit.cursor()).to_string();
         let (typing, _, _) = typing(cx);
         let cursor = self.edit.cursor();
-        let keyword = (!self.plain && typing.uppercase_keywords && self.edit.selected_range().is_empty())
-            .then(|| keyword_before(self.edit.text(), cursor, "\n"))
-            .flatten();
+        let keyword =
+            (!self.plain && typing.uppercase_keywords && self.edit.selected_range().is_empty())
+                .then(|| keyword_before(self.edit.text(), cursor, "\n"))
+                .flatten();
         self.edit(cx, |edit| match keyword {
             Some((word, upper)) => {
                 edit.replace(Some(word.start..cursor), &format!("{upper}\n{indent}"))

@@ -14,26 +14,24 @@
 //! view asks with [`SaveRequest`] and is told the result with `set_saved`.
 
 use gpui::{
-    actions, anchored, deferred, div, prelude::*, svg, px, relative, App, Context, Entity, EventEmitter,
-    Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
+    actions, anchored, deferred, div, prelude::*, px, relative, svg, App, Context, Entity,
+    EventEmitter, Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
 };
 
 use std::rc::Rc;
 
-use super::components::{
-    Button, Cancelled, CodeEditor, IconButton, Join, Submitted, TextField,
-};
+use super::chart_view::{series_color, ChartPlot};
+use super::components::{Button, Cancelled, CodeEditor, IconButton, Join, Submitted, TextField};
 use super::confirm::Request;
 use super::grid::ResultGrid;
+use crate::chart::{self, ChartKind};
 use crate::db::{self, Access, Connection};
 use crate::icons::{IconKind, IconTone};
 use crate::profiles::{Environment, WriteGuard};
-use crate::sql::{unbounded_write, UnboundedWrite};
+use crate::result_pages;
 use crate::saved_queries::suggested_name;
 use crate::sql::{complete, statement_at, statement_span, statements, Catalog};
-use super::chart_view::{series_color, ChartPlot};
-use crate::chart::{self, ChartKind};
-use crate::result_pages;
+use crate::sql::{unbounded_write, UnboundedWrite};
 use crate::theme::Theme;
 
 actions!(query, [RunCurrent, RunAll, CancelRun, Save, FormatSql]);
@@ -590,18 +588,14 @@ impl QueryView {
                     .cursor_pointer()
                     .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
                     .on_click(cx.listener(move |view, _, _, cx| view.choose_limit(limit, cx)))
-                    .child(
-                        div()
-                            .w(px(12.0))
-                            .when(chosen, |mark| {
-                                mark.child(
-                                    svg()
-                                        .path(IconKind::Check.path(IconTone::Primary))
-                                        .size(px(12.0))
-                                        .text_color(theme.text),
-                                )
-                            }),
-                    )
+                    .child(div().w(px(12.0)).when(chosen, |mark| {
+                        mark.child(
+                            svg()
+                                .path(IconKind::Check.path(IconTone::Primary))
+                                .size(px(12.0))
+                                .text_color(theme.text),
+                        )
+                    }))
                     .child(label)
             }));
         div().absolute().top(px(32.0)).right_0().child(
@@ -625,8 +619,12 @@ impl QueryView {
         // Other columns: pick the chart's axes again. The x-axis starts on the
         // first column that isn't a number, such as a date or a name.
         let names = |set: &Option<db::RowSet>| {
-            set.as_ref()
-                .map(|set| set.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+            set.as_ref().map(|set| {
+                set.columns
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>()
+            })
         };
         if names(&result) != names(&self.result) {
             self.chart_ys.clear();
@@ -659,7 +657,9 @@ impl QueryView {
         let _subscriptions = [
             // Each keystroke finds again.
             cx.observe(&field, |view, _, cx| view.find(cx)),
-            cx.subscribe(&field, |view, _, _: &Submitted, cx| view.step_match(true, cx)),
+            cx.subscribe(&field, |view, _, _: &Submitted, cx| {
+                view.step_match(true, cx)
+            }),
             cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
                 view.toggle_search(window, cx)
             }),
@@ -744,11 +744,15 @@ impl QueryView {
         let theme = Theme::default();
         let toggle = {
             let view = view.downgrade();
-            IconButton::new("results-search", IconKind::MagnifyingGlass, "Search results")
-                .active(query.search.is_some())
-                .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |query, cx| query.toggle_search(window, cx));
-                })
+            IconButton::new(
+                "results-search",
+                IconKind::MagnifyingGlass,
+                "Search results",
+            )
+            .active(query.search.is_some())
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |query, cx| query.toggle_search(window, cx));
+            })
         };
         let step = |id: &'static str, icon, label: &'static str, forward: bool| {
             let view = view.downgrade();
@@ -769,10 +773,27 @@ impl QueryView {
                         .text_color(theme.text_muted)
                         .child(query.match_label().unwrap_or_default()),
                 )
-                .child(step("results-search-prev", IconKind::ChevronLeft, "Previous match", false))
-                .child(step("results-search-next", IconKind::ChevronRight, "Next match", true))
+                .child(step(
+                    "results-search-prev",
+                    IconKind::ChevronLeft,
+                    "Previous match",
+                    false,
+                ))
+                .child(step(
+                    "results-search-next",
+                    IconKind::ChevronRight,
+                    "Next match",
+                    true,
+                ))
         });
-        Some(div().flex().items_center().gap_1().children(open).child(toggle))
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(open)
+                .child(toggle),
+        )
     }
 
     /// Hands the grid the rows of the current page.
@@ -901,7 +922,11 @@ impl QueryView {
                 .rounded(px(11.0))
                 .border_1()
                 .border_color(if on { theme.accent } else { theme.border })
-                .bg(if on { theme.selection_muted } else { theme.surface })
+                .bg(if on {
+                    theme.selection_muted
+                } else {
+                    theme.surface
+                })
                 .text_size(px(12.0))
                 .text_color(theme.text)
                 .cursor_pointer()
@@ -997,12 +1022,10 @@ impl QueryView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div().flex_1().min_h(px(0.0)).child(ChartPlot {
-                        chart: data,
-                        kind: self.chart_kind,
-                    }),
-                )
+                .child(div().flex_1().min_h(px(0.0)).child(ChartPlot {
+                    chart: data,
+                    kind: self.chart_kind,
+                }))
                 .when(skipped > 0, |body| {
                     body.child(
                         div()
@@ -1582,7 +1605,9 @@ impl QueryView {
     ) {
         self.show_result(None, cx);
         if self.guard() == WriteGuard::Locked {
-            let skipped = sent[statement - first..].iter().map(|sql| MessageLine::not_run(sql));
+            let skipped = sent[statement - first..]
+                .iter()
+                .map(|sql| MessageLine::not_run(sql));
             self.messages.extend(skipped);
         }
         self.status = match self.guard() {
@@ -1894,13 +1919,23 @@ mod tests {
         let steps = [
             step("select 1", Some(1), 0, None),
             step("update t set a = 1", None, 2, None),
-            step("selec 3", None, 0, Some("syntax error at or near \"selec\"")),
+            step(
+                "selec 3",
+                None,
+                0,
+                Some("syntax error at or near \"selec\""),
+            ),
         ];
         let lines = message_lines(&steps, &sent);
         let statuses: Vec<String> = lines.iter().map(MessageLine::status).collect();
         assert_eq!(
             statuses,
-            ["1 row", "2 rows changed", "syntax error at or near \"selec\"", "Not run"]
+            [
+                "1 row",
+                "2 rows changed",
+                "syntax error at or near \"selec\"",
+                "Not run"
+            ]
         );
         assert_eq!(lines[2].elapsed_ms, Some(3));
         assert_eq!(lines[3].elapsed_ms, None);
@@ -1941,14 +1976,18 @@ mod tests {
         let seen = chosen.clone();
         cx.update(|window, cx| {
             window.activate_window();
-            cx.subscribe(&view, move |_, event: &RowLimitChosen, _| seen.set(Some(event.0)))
-                .detach();
+            cx.subscribe(&view, move |_, event: &RowLimitChosen, _| {
+                seen.set(Some(event.0))
+            })
+            .detach();
         });
         cx.run_until_parked();
         let button = cx.debug_bounds("row-limit").expect("the limit button");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        let hundred = cx.debug_bounds("limit 100 rows").expect("the 100 rows choice");
+        let hundred = cx
+            .debug_bounds("limit 100 rows")
+            .expect("the 100 rows choice");
         assert!(cx.debug_bounds("limit No limit").is_some());
         cx.simulate_click(hundred.center(), gpui::Modifiers::none());
         assert_eq!(chosen.get(), Some(RowLimit::Hundred));
@@ -1999,12 +2038,18 @@ mod tests {
         };
         assert_eq!(state(cx), ("Rows 1–300 of 1,500".into(), Some("1".into())));
         cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(true, cx)));
-        assert_eq!(state(cx), ("Rows 301–600 of 1,500".into(), Some("301".into())));
+        assert_eq!(
+            state(cx),
+            ("Rows 301–600 of 1,500".into(), Some("301".into()))
+        );
         for _ in 0..5 {
             cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(true, cx)));
         }
         // Next stops at the last page; Prev goes back.
-        assert_eq!(state(cx), ("Rows 1,201–1,500 of 1,500".into(), Some("1201".into())));
+        assert_eq!(
+            state(cx),
+            ("Rows 1,201–1,500 of 1,500".into(), Some("1201".into()))
+        );
         cx.update(|_, cx| view.update(cx, |view, cx| view.turn_page(false, cx)));
         assert_eq!(state(cx).0, "Rows 901–1,200 of 1,500");
     }
@@ -2083,11 +2128,18 @@ mod tests {
         // until a y-axis is picked.
         cx.update(|_, cx| assert_eq!(view.read(cx).chart_x, 1));
         assert!(cx.debug_bounds("chart-empty").is_some());
-        assert!(cx.debug_bounds("chart-y day").is_none(), "day isn't a number");
+        assert!(
+            cx.debug_bounds("chart-y day").is_none(),
+            "day isn't a number"
+        );
 
-        let total = cx.debug_bounds("chart-y total").expect("total can be a y-axis");
+        let total = cx
+            .debug_bounds("chart-y total")
+            .expect("total can be a y-axis");
         cx.simulate_click(total.center(), gpui::Modifiers::none());
-        let orders = cx.debug_bounds("chart-y orders").expect("orders can be a y-axis");
+        let orders = cx
+            .debug_bounds("chart-y orders")
+            .expect("orders can be a y-axis");
         cx.simulate_click(orders.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).chart_ys, [0, 2]));
@@ -2269,8 +2321,16 @@ mod tests {
         let request = write_request(Environment::Local, "shop", &pending);
         assert_eq!(request.title, "This deletes every row of orders");
         assert_eq!(request.verb, "Delete every row");
-        assert!(request.message.contains("no WHERE clause"), "{}", request.message);
-        assert!(request.message.contains("a local database"), "{}", request.message);
+        assert!(
+            request.message.contains("no WHERE clause"),
+            "{}",
+            request.message
+        );
+        assert!(
+            request.message.contains("a local database"),
+            "{}",
+            request.message
+        );
     }
 
     #[test]

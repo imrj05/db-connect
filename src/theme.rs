@@ -295,8 +295,16 @@ mod tests {
             ("keywords", theme.code_keyword, theme.surface),
             ("strings", theme.code_string, theme.surface),
             ("sidebar text", theme.sidebar_text, theme.sidebar),
-            ("sidebar text on hover", theme.sidebar_text, theme.sidebar_hover),
-            ("muted sidebar text", theme.sidebar_text_muted, theme.sidebar),
+            (
+                "sidebar text on hover",
+                theme.sidebar_text,
+                theme.sidebar_hover,
+            ),
+            (
+                "muted sidebar text",
+                theme.sidebar_text_muted,
+                theme.sidebar,
+            ),
         ];
         for (what, fg, bg) in pairs {
             let ratio = contrast(fg, bg);

@@ -11,12 +11,12 @@
 
 use std::time::Duration;
 
+use db_connect_gpui::db::ssh::{SshAuth, SshConfig, SshError};
 use db_connect_gpui::db::{
     cancellable_read, Access, CellValue, Column, Condition, ConfigError, Connection,
     ConnectionConfig, DbError, ForeignKey, Operator, PageRequest, QueryError, RowInsert, RowUpdate,
     Sort, SortDirection, TableChanges, TableKind, TablePage, TlsMode,
 };
-use db_connect_gpui::db::ssh::{SshAuth, SshConfig, SshError};
 use db_connect_gpui::sql::{complete, statements, Catalog};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -1241,7 +1241,10 @@ async fn exports_whole_tables_with_filters_sort_and_cancellation() {
     // Restore alongside the original, with a distinct primary key index name.
     let script = std::fs::read_to_string(&sql)
         .unwrap()
-        .replace(&format!("\"{schema}\".\"items\""), &format!("\"{schema}\".\"copy\""))
+        .replace(
+            &format!("\"{schema}\".\"items\""),
+            &format!("\"{schema}\".\"copy\""),
+        )
         .replace("items_pkey", "copy_pkey");
     let pieces: Vec<String> = statements(&script)
         .into_iter()
@@ -2531,11 +2534,17 @@ async fn each_statement_reports_its_own_outcome() {
         .is_some_and(|message| message.contains("no_such_table_here")));
 
     let outcome = connection
-        .run_statements(&["select 1".to_string(), "show server_version".to_string()], 100)
+        .run_statements(
+            &["select 1".to_string(), "show server_version".to_string()],
+            100,
+        )
         .await
         .expect("both run");
     assert_eq!(outcome.steps.len(), 2);
-    assert!(outcome.steps.iter().all(|step| step.rows == Some(1) && step.error.is_none()));
+    assert!(outcome
+        .steps
+        .iter()
+        .all(|step| step.rows == Some(1) && step.error.is_none()));
 }
 
 #[tokio::test]
@@ -2570,7 +2579,10 @@ async fn a_long_result_reads_whole_and_pages_in_three_hundreds() {
     use db_connect_gpui::result_pages::{page_count, page_range, range_label};
     let connection = connect_fixture().await;
     let outcome = connection
-        .run_statements(&["select n from generate_series(1, 1500) n".to_string()], 10_000)
+        .run_statements(
+            &["select n from generate_series(1, 1500) n".to_string()],
+            10_000,
+        )
         .await
         .unwrap();
     let set = outcome.result.expect("rows");
@@ -2583,8 +2595,14 @@ async fn a_long_result_reads_whole_and_pages_in_three_hundreds() {
         assert_eq!(first, Some((page * 300 + 1).to_string()), "page {page}");
         assert_eq!(range.len(), 300);
     }
-    assert_eq!(range_label(set.rows.len(), 1, set.truncated), "Rows 301–600 of 1,500");
-    assert_eq!(range_label(set.rows.len(), 4, set.truncated), "Rows 1,201–1,500 of 1,500");
+    assert_eq!(
+        range_label(set.rows.len(), 1, set.truncated),
+        "Rows 301–600 of 1,500"
+    );
+    assert_eq!(
+        range_label(set.rows.len(), 4, set.truncated),
+        "Rows 1,201–1,500 of 1,500"
+    );
 }
 
 #[tokio::test]
@@ -2608,7 +2626,12 @@ async fn typed_and_raw_sql_filters_join_with_and() {
         .table_page("public", "orders", &conditions, None, 0, 4, cancellation)
         .await
         .expect("filtered page");
-    let ids: Vec<_> = page.rows.rows.iter().map(|row| row[0].clone().unwrap()).collect();
+    let ids: Vec<_> = page
+        .rows
+        .rows
+        .iter()
+        .map(|row| row[0].clone().unwrap())
+        .collect();
     // `id > 3 and (id % 2 = 0 or id = 5)`: the raw SQL keeps its own `or`.
     assert_eq!(ids, ["4", "5", "6", "8"]);
 
@@ -2640,7 +2663,10 @@ async fn a_sleeping_session_shows_up_and_kill_ends_it() {
     let sleeper = connect_fixture().await;
     let sleeping = tokio::spawn(async move {
         sleeper
-            .run_statements(&["select pg_sleep(30), 'db_connect_sleeper'".to_string()], 1)
+            .run_statements(
+                &["select pg_sleep(30), 'db_connect_sleeper'".to_string()],
+                1,
+            )
             .await
     });
     // Wait for the sleep to reach the server.
@@ -2687,7 +2713,12 @@ async fn creates_a_database_that_then_opens() {
         .await
         .unwrap();
     connection.create_database(name).await.expect("create");
-    assert!(connection.databases().await.unwrap().iter().any(|db| db == name));
+    assert!(connection
+        .databases()
+        .await
+        .unwrap()
+        .iter()
+        .any(|db| db == name));
     let opened = connection
         .connect_to(name, TIMEOUT)
         .await
@@ -2796,11 +2827,8 @@ async fn connects_through_an_ssh_tunnel_after_trusting_its_key() {
     again.close().await;
 
     // A different key for the same host is refused, trust or not.
-    let other_key = std::fs::read_to_string(format!(
-        "{}.pub",
-        std::env::var("SSH_KEY").unwrap()
-    ))
-    .unwrap();
+    let other_key =
+        std::fs::read_to_string(format!("{}.pub", std::env::var("SSH_KEY").unwrap())).unwrap();
     let port = std::env::var("SSH_PORT").unwrap();
     std::fs::write(
         &known_hosts,
@@ -2867,12 +2895,23 @@ async fn a_one_second_query_timeout_stops_a_long_sleep() {
         .await
         .err()
         .expect("the timeout stops it");
-    assert!(error.message.contains("statement timeout"), "{}", error.message);
-    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    assert!(
+        error.message.contains("statement timeout"),
+        "{}",
+        error.message
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
 
     // The default every other connection uses follows Settings, read when
     // each read starts.
-    assert_eq!(db_connect_gpui::db::statement_timeout(), Duration::from_secs(30));
+    assert_eq!(
+        db_connect_gpui::db::statement_timeout(),
+        Duration::from_secs(30)
+    );
     connection.close().await;
 }
 
@@ -2881,13 +2920,18 @@ async fn a_one_second_query_timeout_stops_a_long_sleep() {
 async fn a_table_is_counted_until_its_estimate_passes_the_threshold() {
     use db_connect_gpui::db::RowCount;
     let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "db_connect".to_string());
-    let connection = Connection::connect(from_env(&password), TIMEOUT).await.unwrap();
+    let connection = Connection::connect(from_env(&password), TIMEOUT)
+        .await
+        .unwrap();
     let schema = "db_connect_counting";
     connection
         .execute(&format!("drop schema if exists {schema} cascade"))
         .await
         .unwrap();
-    connection.execute(&format!("create schema {schema}")).await.unwrap();
+    connection
+        .execute(&format!("create schema {schema}"))
+        .await
+        .unwrap();
     connection
         .execute(&format!(
             "create table {schema}.items as select n from generate_series(1, 2500) n"
@@ -2900,9 +2944,15 @@ async fn a_table_is_counted_until_its_estimate_passes_the_threshold() {
         connection.row_count(schema, "items", 0).await.unwrap(),
         RowCount::Exact(2500)
     );
-    connection.execute(&format!("analyze {schema}.items")).await.unwrap();
+    connection
+        .execute(&format!("analyze {schema}.items"))
+        .await
+        .unwrap();
     assert_eq!(
-        connection.row_count(schema, "items", 100_000).await.unwrap(),
+        connection
+            .row_count(schema, "items", 100_000)
+            .await
+            .unwrap(),
         RowCount::Exact(2500)
     );
     match connection.row_count(schema, "items", 1_000).await.unwrap() {

@@ -12,7 +12,9 @@
 
 use std::time::Duration;
 
-use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow, MySqlSslMode};
+use sqlx::mysql::{
+    MySql, MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow, MySqlSslMode,
+};
 use sqlx::{Decode, Row, ValueRef};
 
 use super::constraints::{Check, Trigger};
@@ -308,7 +310,10 @@ pub fn where_clause(
             continue;
         }
         if !columns.iter().any(|column| column.name == condition.column) {
-            return Err(format!("This table has no column named {}.", condition.column));
+            return Err(format!(
+                "This table has no column named {}.",
+                condition.column
+            ));
         }
         let name = quote(&condition.column);
         let text = format!("cast({name} as char)");
@@ -405,7 +410,11 @@ pub async fn table_page(
     let select: Vec<String> = shown.iter().map(text_of).collect();
     let statement = format!(
         "select {} from {}{filter}{order} limit ? offset ?",
-        if select.is_empty() { "null".to_string() } else { select.join(", ") },
+        if select.is_empty() {
+            "null".to_string()
+        } else {
+            select.join(", ")
+        },
         relation(schema, table),
     );
     let mut query = sqlx::query(&statement);
@@ -694,7 +703,11 @@ pub async fn checks(pool: &MySqlPool, schema: &str, table: &str) -> Result<Vec<C
         .collect()
 }
 
-pub async fn triggers(pool: &MySqlPool, schema: &str, table: &str) -> Result<Vec<Trigger>, DbError> {
+pub async fn triggers(
+    pool: &MySqlPool,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Trigger>, DbError> {
     let rows = sqlx::query(
         "select trigger_name as name, event_manipulation as event, action_timing as timing,
                 action_statement as statement
@@ -766,10 +779,7 @@ pub async fn catalog(pool: &MySqlPool, schema: &str) -> Result<Vec<TableColumns>
 }
 
 pub async fn execute(pool: &MySqlPool, statement: &str) -> Result<u64, DbError> {
-    let result = sqlx::query(statement)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
+    let result = sqlx::query(statement).execute(pool).await.map_err(failed)?;
     Ok(result.rows_affected())
 }
 
@@ -801,17 +811,34 @@ mod tests {
 
     #[test]
     fn binary_and_bit_columns_read_as_text() {
-        assert_eq!(text_of(&column("avatar", "blob")), "concat('x''', hex(`avatar`), '''')");
-        assert_eq!(text_of(&column("active", "bit")), "cast(`active` + 0 as char)");
-        assert_eq!(text_of(&column("total", "decimal")), "cast(`total` as char)");
+        assert_eq!(
+            text_of(&column("avatar", "blob")),
+            "concat('x''', hex(`avatar`), '''')"
+        );
+        assert_eq!(
+            text_of(&column("active", "bit")),
+            "cast(`active` + 0 as char)"
+        );
+        assert_eq!(
+            text_of(&column("total", "decimal")),
+            "cast(`total` as char)"
+        );
     }
 
     #[test]
     fn filters_bind_their_values() {
         let columns = [column("name", "varchar"), column("id", "int")];
         let conditions = [
-            Condition { column: "name".into(), operator: Operator::Contains, value: "50%_off".into() },
-            Condition { column: "id".into(), operator: Operator::Greater, value: "9".into() },
+            Condition {
+                column: "name".into(),
+                operator: Operator::Contains,
+                value: "50%_off".into(),
+            },
+            Condition {
+                column: "id".into(),
+                operator: Operator::Greater,
+                value: "9".into(),
+            },
         ];
         let (sql, values) = where_clause(&conditions, &columns).unwrap();
         assert_eq!(sql, " where cast(`name` as char) like ? and `id` > ?");
@@ -821,7 +848,10 @@ mod tests {
     #[test]
     fn nulls_sort_last_and_the_key_breaks_ties() {
         let columns = [column("id", "int"), column("total", "decimal")];
-        let sort = Sort { column: "total".into(), direction: SortDirection::Descending };
+        let sort = Sort {
+            column: "total".into(),
+            direction: SortDirection::Descending,
+        };
         assert_eq!(
             order_by(Some(&sort), &["id".into()], &columns).unwrap(),
             " order by `total` is null, `total` desc, `id` asc"

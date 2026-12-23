@@ -129,7 +129,11 @@ fn paint(
                     let Some(value) = value else { continue };
                     let x = left + slot * row as f32 + slot * 0.1 + bar * index as f32;
                     let y = y_of(*value);
-                    let (y, h) = if y < zero { (y, zero - y) } else { (zero, y - zero) };
+                    let (y, h) = if y < zero {
+                        (y, zero - y)
+                    } else {
+                        (zero, y - zero)
+                    };
                     window.paint_quad(fill(
                         Bounds::new(point(px(x), px(y)), size(px(bar), px(h.max(1.0)))),
                         series_color(index),

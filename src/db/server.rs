@@ -87,7 +87,10 @@ mod tests {
 
     #[test]
     fn the_new_database_name_is_quoted() {
-        assert_eq!(create_database_statement("reports"), r#"create database "reports""#);
+        assert_eq!(
+            create_database_statement("reports"),
+            r#"create database "reports""#
+        );
         assert_eq!(
             create_database_statement(r#"Q4 "draft""#),
             r#"create database "Q4 ""draft""""#

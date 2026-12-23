@@ -1460,7 +1460,10 @@ mod tests {
             .build()
             .unwrap();
         let connection = runtime
-            .block_on(Connection::connect(config, std::time::Duration::from_secs(5)))
+            .block_on(Connection::connect(
+                config,
+                std::time::Duration::from_secs(5),
+            ))
             .unwrap();
         assert!(connection.capabilities().edit_rows);
 

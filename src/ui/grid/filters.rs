@@ -23,7 +23,10 @@ pub struct ApplyFilters(pub Vec<Condition>);
 
 const CONTEXT: &str = "FilterBar";
 
-actions!(filter_bar, [AddFilterRow, ToggleFilterRow, ApplyEveryFilter]);
+actions!(
+    filter_bar,
+    [AddFilterRow, ToggleFilterRow, ApplyEveryFilter]
+);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -179,7 +182,9 @@ impl FilterBar {
 
     /// ⌘I: a new row after the focused one, on the same column.
     fn add_after_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.focused_row(window, cx).map_or(self.rows.len(), |row| row + 1);
+        let at = self
+            .focused_row(window, cx)
+            .map_or(self.rows.len(), |row| row + 1);
         let column = at
             .checked_sub(1)
             .and_then(|row| self.rows.get(row))
@@ -503,12 +508,12 @@ impl Render for FilterBar {
 
         div()
             .key_context(CONTEXT)
-            .on_action(cx.listener(|bar, _: &AddFilterRow, window, cx| {
-                bar.add_after_focused(window, cx)
-            }))
-            .on_action(cx.listener(|bar, _: &ToggleFilterRow, window, cx| {
-                bar.toggle_focused(window, cx)
-            }))
+            .on_action(
+                cx.listener(|bar, _: &AddFilterRow, window, cx| bar.add_after_focused(window, cx)),
+            )
+            .on_action(
+                cx.listener(|bar, _: &ToggleFilterRow, window, cx| bar.toggle_focused(window, cx)),
+            )
             .on_action(cx.listener(|bar, _: &ApplyEveryFilter, _, cx| bar.apply(cx)))
             .flex_shrink_0()
             .flex()
@@ -553,7 +558,11 @@ mod tests {
             bar.set_columns(vec![column("name"), column("id")], cx)
         });
         bar.read_with(cx, |bar, cx| {
-            assert_eq!(bar.conditions(cx), [by_id], "the missing column is left out");
+            assert_eq!(
+                bar.conditions(cx),
+                [by_id],
+                "the missing column is left out"
+            );
             assert_eq!(bar.rows[0].column, 1);
         });
     }

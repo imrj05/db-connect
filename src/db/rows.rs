@@ -958,7 +958,11 @@ mod tests {
         let clause = where_clause(
             &[
                 condition("id", Operator::Greater, "9"),
-                condition("ignored", Operator::RawSql, " total > 2 * discount or note ~ '^x' "),
+                condition(
+                    "ignored",
+                    Operator::RawSql,
+                    " total > 2 * discount or note ~ '^x' ",
+                ),
                 condition("note", Operator::Contains, "a"),
                 condition("id", Operator::RawSql, "  "),
             ],
