@@ -17,7 +17,7 @@ use super::components::{Cancelled, Submitted};
 use super::metadata_grid::{self, Cell, Column};
 use super::structure::AlterHeld;
 use super::tabs::TableRef;
-use super::{Button, EmptyState, TextField};
+use super::{Button, EmptyState, SearchField, TextField};
 use crate::db::{
     self, create_index, drop_index, mysql_index, sqlite_index, Connection, Engine, IndexDraft,
     TableIndex,
@@ -83,7 +83,7 @@ const MYSQL_COLUMNS: [Column; 5] = {
 pub(super) struct IndexView {
     table: TableRef,
     connection: Connection,
-    search: Entity<TextField>,
+    search: Entity<SearchField>,
     result: Option<Result<Vec<TableIndex>, db::DbError>>,
     load: Option<Task<()>>,
     /// The index clicked, by name, for Drop Index….
@@ -99,7 +99,7 @@ impl EventEmitter<AlterHeld> for IndexView {}
 
 impl IndexView {
     pub(super) fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Search index", cx));
+        let search = cx.new(|cx| SearchField::new("Search index", cx));
         let mut view = Self {
             table,
             connection,
@@ -459,7 +459,7 @@ impl Render for IndexView {
                 EmptyState::new("Couldn’t load Index").description(error.to_string())
             }
             Some(Ok(indexes)) => {
-                let mut rows = rows(indexes, self.search.read(cx).text());
+                let mut rows = rows(indexes, self.search.read(cx).text(cx));
                 let columns: &'static [Column] = if self.is_mysql() {
                     // MySQL reports a comment, but no predicate, INCLUDE or storage parameters.
                     for row in &mut rows {

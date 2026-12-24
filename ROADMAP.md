@@ -322,8 +322,11 @@ data task is defining redaction for future crash reports.
   beyond the editor's row limit. Fetched rows remain the default.
 - [x] Offer opt-in credential-column redaction across CSV, JSON, SQL and XLSX exports.
 - [ ] Define how to redact secrets in any future crash reports.
-- [ ] Share `SearchField`, `Select`, `SegmentedControl`, `Badge`, `Modal` and
-  `Sheet` instead of per-screen implementations.
+- [x] Share `SearchField` instead of a box per screen: one icon, one padding and
+  one matching rule for the sidebar, inspector, table columns, indexes, Settings
+  and Welcome.
+- [ ] Share `Select`, `SegmentedControl`, `Badge`, `Modal` and `Sheet` instead
+  of per-screen implementations.
 - [ ] Name font, spacing and radius tokens. Resolve fonts, grid density and
   the monospace tree decision in [design.md](design.md) §16.
 

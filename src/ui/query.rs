@@ -21,7 +21,9 @@ use gpui::{
 use std::rc::Rc;
 
 use super::chart_view::{series_color, ChartPlot};
-use super::components::{Button, Cancelled, CodeEditor, IconButton, Join, Submitted, TextField};
+use super::components::{
+    Button, Cancelled, CodeEditor, IconButton, Join, SearchField, Submitted, TextField,
+};
 use super::confirm::Request;
 use super::grid::ResultGrid;
 use crate::chart::{self, ChartKind};
@@ -294,7 +296,7 @@ enum Naming {
 /// The footer's search: the field, and where its text was found among every
 /// row read.
 struct ResultSearch {
-    field: Entity<TextField>,
+    field: Entity<SearchField>,
     /// The text the matches were found for.
     query: String,
     /// (row, column) across all pages, in reading order.
@@ -655,7 +657,7 @@ impl QueryView {
             cx.notify();
             return;
         }
-        let field = cx.new(|cx| TextField::new("Search results", cx));
+        let field = cx.new(|cx| SearchField::new("Search results", cx));
         window.focus(&field.focus_handle(cx));
         let _subscriptions = [
             // Each keystroke finds again.
@@ -682,7 +684,7 @@ impl QueryView {
         let Some(search) = &mut self.search else {
             return;
         };
-        let query = search.field.read(cx).text().to_string();
+        let query = search.field.read(cx).text(cx).to_string();
         if query == search.query && !search.matches.is_empty() {
             return;
         }

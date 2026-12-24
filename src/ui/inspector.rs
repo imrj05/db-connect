@@ -17,7 +17,7 @@ use gpui::{
     div, prelude::*, px, svg, AnyElement, App, ElementId, Entity, FontWeight, SharedString, Window,
 };
 
-use super::components::{EmptyState, TextField};
+use super::components::{EmptyState, SearchField, TextField};
 use super::grid::{Field, RowDetails};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
@@ -76,7 +76,7 @@ type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct Inspector {
     details: Option<RowDetails>,
-    search: Entity<TextField>,
+    search: Entity<SearchField>,
     on_pick: OnPick,
     on_edit: Option<OnPick>,
     /// The open editor: the field it edits, by column.
@@ -87,7 +87,7 @@ impl Inspector {
     /// `on_pick` gets a field's column index when it is clicked.
     pub fn new(
         details: Option<RowDetails>,
-        search: Entity<TextField>,
+        search: Entity<SearchField>,
         on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
@@ -269,7 +269,7 @@ impl RenderOnce for Inspector {
                     )
                     .into_any_element(),
                 Some(details) => {
-                    let query = self.search.read(cx).text().to_string();
+                    let query = self.search.read(cx).text(cx).to_string();
                     let matches = matching_fields(&details.fields, &query);
 
                     if matches.is_empty() {

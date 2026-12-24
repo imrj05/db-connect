@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::components::sql_highlights;
-use super::components::{Checkbox, ListRow, TextField};
+use super::components::{matches, Checkbox, ListRow, SearchField};
 use crate::keymap::{self, Command, COMMANDS};
 use crate::settings::{update_settings, Appearance, Settings, MONO_FONTS};
 use crate::theme::Theme;
@@ -127,10 +127,7 @@ pub struct Item {
 
 impl Item {
     fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || [self.label, self.help, self.pane.label()]
-                .iter()
-                .any(|text| text.to_lowercase().contains(query))
+        matches(query, &[self.label, self.help, self.pane.label()])
     }
 }
 
@@ -390,7 +387,7 @@ pub fn items() -> Vec<Item> {
 
 pub struct SettingsWindow {
     pane: Pane,
-    search: Entity<TextField>,
+    search: Entity<SearchField>,
     focus: FocusHandle,
     /// The command whose new shortcut the next key press records.
     recording: Option<&'static str>,
@@ -443,7 +440,7 @@ pub fn open_settings(cx: &mut App) {
 
 impl SettingsWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Search settings", cx));
+        let search = cx.new(|cx| SearchField::new("Search settings", cx));
         let search_changed = cx.observe(&search, |_, _, cx| cx.notify());
         // While recording, the key press is the new shortcut: it is taken
         // before any binding sees it, so ⌘W can be recorded, not obeyed.
@@ -513,7 +510,7 @@ impl SettingsWindow {
     }
 
     fn query(&self, cx: &App) -> String {
-        self.search.read(cx).text().trim().to_lowercase()
+        self.search.read(cx).text(cx).trim().to_lowercase()
     }
 
     /// The panes to list: all of them, or those with a setting that matches.

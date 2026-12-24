@@ -7,6 +7,7 @@ mod empty_state;
 mod icon_button;
 mod list_row;
 mod panel;
+mod search_field;
 mod text_edit;
 mod text_field;
 mod typing;
@@ -20,6 +21,7 @@ pub use empty_state::EmptyState;
 pub use icon_button::{IconButton, Tooltip};
 pub use list_row::ListRow;
 pub use panel::Panel;
+pub use search_field::{matches, SearchField};
 pub use text_field::{
     bind_keys as bind_text_field_keys, Cancelled, FocusNext, FocusPrevious, MenuDown, MenuUp,
     Submitted, TextField,

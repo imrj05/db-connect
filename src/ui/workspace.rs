@@ -38,7 +38,7 @@ use super::sidebar::{Sidebar, SidebarTab};
 use super::structure::{AlterHeld, StructureView};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::triggers::TriggersView;
-use super::{Button, Explorer, FocusNext, FocusPrevious, TextField};
+use super::{Button, Explorer, FocusNext, FocusPrevious, SearchField, TextField};
 use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
 use crate::export;
@@ -453,9 +453,9 @@ pub struct Workspace {
     window: gpui::AnyWindowHandle,
     palette_return: Option<gpui::FocusHandle>,
     /// The inspector's field search; kept across rows and tabs.
-    field_search: Entity<TextField>,
+    field_search: Entity<SearchField>,
     /// Each sidebar tab's search field: Items, Queries, History.
-    sidebar_search: [Entity<TextField>; 3],
+    sidebar_search: [Entity<SearchField>; 3],
     /// A field being edited in the inspector.
     field_editor: Option<FieldEditor>,
     /// design.md §10: a production window opens read-only; the toolbar lock
@@ -485,11 +485,11 @@ impl Workspace {
             .schema(&target.server(), &target.database)
             .map(str::to_string);
         explorer.update(cx, |explorer, cx| explorer.show_only(only, cx));
-        let field_search = cx.new(|cx| TextField::new("Search fields", cx));
+        let field_search = cx.new(|cx| SearchField::new("Search fields", cx));
         let sidebar_search = [
-            cx.new(|cx| TextField::new("Search tables and functions", cx)),
-            cx.new(|cx| TextField::new("Search saved queries", cx)),
-            cx.new(|cx| TextField::new("Search history", cx)),
+            cx.new(|cx| SearchField::new("Search tables and functions", cx)),
+            cx.new(|cx| SearchField::new("Search saved queries", cx)),
+            cx.new(|cx| SearchField::new("Search history", cx)),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus);
@@ -518,19 +518,19 @@ impl Workspace {
             cx.observe(&explorer, |_, _, cx| cx.notify()),
             // Each tab's list narrows as its search is typed.
             cx.observe(&sidebar_search[0], |workspace, field, cx| {
-                let query = field.read(cx).text().to_string();
+                let query = field.read(cx).text(cx).to_string();
                 workspace
                     .explorer
                     .update(cx, |explorer, cx| explorer.set_query(&query, cx));
             }),
             cx.observe(&sidebar_search[1], |workspace, field, cx| {
-                let query = field.read(cx).text().to_string();
+                let query = field.read(cx).text(cx).to_string();
                 workspace
                     .saved_list
                     .update(cx, |list, cx| list.set_query(&query, cx));
             }),
             cx.observe(&sidebar_search[2], |workspace, field, cx| {
-                let query = field.read(cx).text().to_string();
+                let query = field.read(cx).text(cx).to_string();
                 workspace
                     .query_history
                     .update(cx, |history, cx| history.set_query(&query, cx));

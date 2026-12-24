@@ -16,7 +16,7 @@ use gpui::{
 use super::components::{Cancelled, Submitted};
 use super::metadata_grid::{self, Cell, Column};
 use super::tabs::TableRef;
-use super::{Button, EmptyState, TextField};
+use super::{Button, EmptyState, SearchField, TextField};
 use crate::db::{self, alter_column, ColumnDraft, Connection, StructureColumn};
 use crate::theme::Theme;
 
@@ -77,7 +77,7 @@ const MONO: &str = "Menlo";
 pub(super) struct StructureView {
     table: TableRef,
     connection: Connection,
-    search: Entity<TextField>,
+    search: Entity<SearchField>,
     result: Option<Result<Vec<StructureColumn>, db::DbError>>,
     load: Option<Task<()>>,
     editor: Option<ColumnEditor>,
@@ -92,7 +92,7 @@ impl EventEmitter<AlterHeld> for StructureView {}
 
 impl StructureView {
     pub(super) fn new(table: TableRef, connection: Connection, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new("Search columns", cx));
+        let search = cx.new(|cx| SearchField::new("Search columns", cx));
         let mut view = Self {
             table,
             connection,
@@ -668,7 +668,7 @@ impl Render for StructureView {
             }
             Some(Ok(columns)) => {
                 let columns = columns.clone();
-                let query = self.search.read(cx).text().to_string();
+                let query = self.search.read(cx).text(cx).to_string();
                 return self
                     .grid(&columns, &query, Theme::default(), cx)
                     .into_any_element();

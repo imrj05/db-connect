@@ -7,6 +7,12 @@ use gpui::{div, prelude::*, px, AnyElement, App, ElementId, FontWeight, Window};
 
 use crate::theme::Theme;
 
+/// Whether a sidebar search matches an item: every word of `query` appears,
+/// ignoring case, in one of `fields` (a name, its SQL). A blank query matches
+/// everything. The rule lives beside the field that supplies the query, in
+/// [`super::components::matches`].
+pub use super::components::matches;
+
 /// Which list the sidebar shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -17,17 +23,6 @@ pub enum SidebarTab {
     Queries,
     /// Queries that ran.
     History,
-}
-
-/// Whether a sidebar search matches an item: every word of `query` appears,
-/// ignoring case, in one of `fields` (a name, its SQL). A blank query matches
-/// everything.
-pub fn matches(query: &str, fields: &[&str]) -> bool {
-    let fields: Vec<String> = fields.iter().map(|field| field.to_lowercase()).collect();
-    query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .all(|word| fields.iter().any(|field| field.contains(&word)))
 }
 
 impl SidebarTab {
@@ -176,22 +171,6 @@ impl RenderOnce for Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn search_needs_every_word_in_some_field_ignoring_case() {
-        assert!(matches("", &["anything"]));
-        assert!(matches("  ", &[]));
-        assert!(matches("ORD", &["orders"]));
-        assert!(matches(
-            "monthly total",
-            &["Monthly revenue", "select sum(total)"]
-        ));
-        assert!(!matches(
-            "monthly count",
-            &["Monthly revenue", "select sum(total)"]
-        ));
-        assert!(!matches("x", &[]));
-    }
 
     #[test]
     fn sidebar_tabs_round_trip_through_their_keys() {

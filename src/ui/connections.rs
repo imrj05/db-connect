@@ -12,7 +12,9 @@ use gpui::{
     ScrollHandle, Subscription, Window,
 };
 
-use super::components::{Button, Cancelled, FocusNext, FocusPrevious, Submitted, TextField};
+use super::components::{
+    matches, Button, Cancelled, FocusNext, FocusPrevious, SearchField, Submitted, TextField,
+};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::ssh::SshError;
@@ -243,7 +245,7 @@ impl Drop for UnclaimedConnection {
 }
 
 pub struct ConnectionForm {
-    search: Entity<TextField>,
+    search: Entity<SearchField>,
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
     sheet: Option<Sheet>,
@@ -314,7 +316,7 @@ impl ConnectionForm {
         secrets: Rc<dyn Secrets>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextField::new("Search connections", cx));
+        let search = cx.new(|cx| SearchField::new("Search connections", cx));
         let name = cx.new(|cx| TextField::new("database on host", cx));
         let group = cx.new(|cx| TextField::new("none: listed under its environment", cx));
         let bootstrap = cx.new(|cx| TextField::new("SET search_path TO app, public;", cx));
@@ -1297,24 +1299,25 @@ fn field(label: &'static str, input: &Entity<TextField>) -> impl IntoElement {
 }
 
 fn matches_search(profile: &Profile, query: &str) -> bool {
-    [
-        profile.name.as_str(),
-        &profile.host,
-        &profile.database,
-        &profile.user,
-        profile.environment.label(),
-        profile.environment.word(),
-        profile.group().unwrap_or_default(),
-        profile.options.engine.label(),
-        profile.options.engine.badge(),
-    ]
-    .into_iter()
-    .any(|part| part.to_lowercase().contains(query))
+    matches(
+        query,
+        &[
+            profile.name.as_str(),
+            &profile.host,
+            &profile.database,
+            &profile.user,
+            profile.environment.label(),
+            profile.environment.word(),
+            profile.group().unwrap_or_default(),
+            profile.options.engine.label(),
+            profile.options.engine.badge(),
+        ],
+    )
 }
 
 impl ConnectionForm {
     fn visible_groups(&self, cx: &App) -> Vec<(Heading, Vec<&Profile>)> {
-        let query = self.search.read(cx).text().trim().to_lowercase();
+        let query = self.search.read(cx).text(cx).trim().to_string();
         self.profiles
             .grouped()
             .into_iter()
@@ -1571,21 +1574,7 @@ impl ConnectionForm {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .p_2()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        svg()
-                            .path(IconKind::MagnifyingGlass.path(IconTone::Muted))
-                            .size(px(16.0))
-                            .flex_shrink_0(),
-                    )
-                    .child(div().flex_1().min_w(px(0.0)).child(self.search.clone())),
-            )
+            .child(div().p_2().flex_shrink_0().child(self.search.clone()))
             .child(list)
             .child(
                 div()
