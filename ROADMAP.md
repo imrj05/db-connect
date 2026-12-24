@@ -325,8 +325,12 @@ data task is defining redaction for future crash reports.
 - [x] Share `SearchField` instead of a box per screen: one icon, one padding and
   one matching rule for the sidebar, inspector, table columns, indexes, Settings
   and Welcome.
-- [ ] Share `Select`, `SegmentedControl`, `Badge`, `Modal` and `Sheet` instead
-  of per-screen implementations.
+- [x] Share `Select`: one box, row height, hover and tick for the row limit,
+  the Run menu, a filter's column and operator, and the schema picker.
+- [ ] Share `Select` with the connection sheet's TLS picker, which also moves a
+  highlight with the arrow keys.
+- [ ] Share `SegmentedControl`, `Badge`, `Modal` and `Sheet` instead of
+  per-screen implementations.
 - [ ] Name font, spacing and radius tokens. Resolve fonts, grid density and
   the monospace tree decision in [design.md](design.md) §16.
 

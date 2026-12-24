@@ -29,7 +29,7 @@ mod workspace;
 
 pub use components::{
     bind_code_editor_keys, bind_text_field_keys, Button, EmptyState, FocusNext, FocusPrevious,
-    IconButton, ListRow, Panel, SearchField, TextField,
+    IconButton, ListRow, Panel, SearchField, Select, SelectItem, TextField,
 };
 pub use confirm::bind_keys as bind_confirm_keys;
 pub(crate) use connections::bind_keys as bind_welcome_keys;

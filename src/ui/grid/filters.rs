@@ -10,13 +10,13 @@
 
 use gpui::{
     actions, anchored, deferred, div, prelude::*, px, svg, App, Context, ElementId, Entity,
-    EventEmitter, Focusable, FontWeight, KeyBinding, Subscription, Window,
+    EventEmitter, Focusable, KeyBinding, Subscription, Window,
 };
 
 use crate::db::{Column, Condition, Operator};
 use crate::icons::{IconKind, IconTone};
 use crate::theme::Theme;
-use crate::ui::components::{Button, IconButton, Submitted, TextField};
+use crate::ui::components::{Button, IconButton, Select, SelectItem, Submitted, TextField};
 
 /// Read the table again with these filters. They become applied on success.
 pub struct ApplyFilters(pub Vec<Condition>);
@@ -278,45 +278,27 @@ impl FilterBar {
         };
 
         let menu = open.then(|| {
-            let list = div()
-                .id(ElementId::Name(format!("filter-{row}-{kind}-list").into()))
-                .w(px(width.max(160.0)))
+            let list = Select::new(ElementId::Name(format!("filter-{row}-{kind}-list").into()))
+                .width(width.max(160.0))
                 // Every operator fits: 13 rows of 24px and the padding.
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .py(px(4.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
-                .rounded(px(6.0))
-                .occlude()
-                .on_mouse_down_out(cx.listener(|bar, _, _, cx| {
+                .max_height(320.0)
+                .on_dismiss(cx.listener(|bar, _, _, cx| {
                     bar.picker = None;
                     cx.notify();
                 }))
-                .children(
+                .items(
                     items
                         .into_iter()
                         .enumerate()
                         .map(|(index, (text, current))| {
-                            div()
-                                .id(ElementId::Name(
-                                    format!("filter-{row}-{kind}-{index}").into(),
-                                ))
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.0))
-                                .text_color(theme.text)
-                                .when(current, |item| item.font_weight(FontWeight::SEMIBOLD))
-                                .hover(move |style| {
-                                    style.bg(theme.accent).text_color(theme.accent_text)
-                                })
-                                .on_click(cx.listener(move |bar, _, _, cx| {
-                                    bar.pick(row, picker, index, cx)
-                                }))
-                                .child(text)
+                            SelectItem::new(
+                                ElementId::Name(format!("filter-{row}-{kind}-{index}").into()),
+                                text,
+                            )
+                            .current(current)
+                            .on_click(
+                                cx.listener(move |bar, _, _, cx| bar.pick(row, picker, index, cx)),
+                            )
                         }),
                 );
 

@@ -140,7 +140,7 @@ is already open in; the palette says if it can't connect.
 - `src/ui/connections.rs` — the profile picker and connection sheet.
 - `src/ui/workspace.rs` — one connected database's sidebar, tabs, and inspector.
 - `src/ui/components/` — reusable primitives: `Panel`, `Button`, `EmptyState`, `ListRow`,
-  `TextField`, `SearchField`.
+  `TextField`, `SearchField`, `Select`.
 - `src/db/` — PostgreSQL access; SQLx futures run on the Tokio runtime in `src/db/runtime.rs`, never on the UI thread.
 - `src/theme.rs` — color tokens; components never hardcode colors.
 

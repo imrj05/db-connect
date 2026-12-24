@@ -14,21 +14,22 @@
 //! view asks with [`SaveRequest`] and is told the result with `set_saved`.
 
 use gpui::{
-    actions, anchored, deferred, div, prelude::*, px, relative, svg, App, Context, Entity,
-    EventEmitter, Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
+    actions, anchored, deferred, div, prelude::*, px, relative, App, Context, Entity, EventEmitter,
+    Focusable, FontWeight, KeyBinding, SharedString, Subscription, Task, Window,
 };
 
 use std::rc::Rc;
 
 use super::chart_view::{series_color, ChartPlot};
 use super::components::{
-    Button, Cancelled, CodeEditor, IconButton, Join, SearchField, Submitted, TextField,
+    Button, Cancelled, CodeEditor, IconButton, Join, SearchField, Select, SelectItem, Submitted,
+    TextField,
 };
 use super::confirm::Request;
 use super::grid::ResultGrid;
 use crate::chart::{self, ChartKind};
 use crate::db::{self, Access, Connection};
-use crate::icons::{IconKind, IconTone};
+use crate::icons::IconKind;
 use crate::profiles::{Environment, WriteGuard};
 use crate::result_pages;
 use crate::saved_queries::suggested_name;
@@ -560,47 +561,19 @@ impl QueryView {
     }
 
     /// The limit pop-up: each choice, the current one ticked.
-    fn limit_menu(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let menu = div()
-            .id("limit-menu")
-            .min_w(px(140.0))
-            .p(px(4.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(6.0))
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+    fn limit_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = Select::new("limit-menu")
+            .min_width(140.0)
+            .on_dismiss(cx.listener(|view, _, _, cx| {
                 view.limit_menu = false;
                 cx.notify();
             }))
-            .children(RowLimit::ALL.into_iter().map(|limit| {
-                let chosen = limit == self.limit;
+            .items(RowLimit::ALL.into_iter().map(|limit| {
                 let label = limit.label();
-                div()
-                    .id(label)
-                    .debug_selector(move || format!("limit {label}"))
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                SelectItem::new(label, label)
+                    .current(limit == self.limit)
+                    .debug(format!("limit {label}"))
                     .on_click(cx.listener(move |view, _, _, cx| view.choose_limit(limit, cx)))
-                    .child(div().w(px(12.0)).when(chosen, |mark| {
-                        mark.child(
-                            svg()
-                                .path(IconKind::Check.path(IconTone::Primary))
-                                .size(px(12.0))
-                                .text_color(theme.text),
-                        )
-                    }))
-                    .child(label)
             }));
         div().absolute().top(px(32.0)).right_0().child(
             deferred(
@@ -1155,52 +1128,33 @@ impl QueryView {
     }
 
     /// The Run menu: each way to run, with its key, below the chevron.
-    fn run_menu(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn run_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, label: &'static str, keys: &'static str, all: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .h(px(26.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(theme.text)
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+            SelectItem::new(id, label)
+                .keys(keys)
+                .debug(id)
                 .on_click(cx.listener(move |view, _, _, cx| view.run_from_menu(all, cx)))
-                .child(label)
-                .child(div().text_color(theme.text_muted).child(keys))
         };
-        let menu = div()
-            .id("run-menu")
-            .min_w(px(220.0))
-            .p(px(4.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(6.0))
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+        let menu = Select::new("run-menu")
+            .min_width(220.0)
+            .on_dismiss(cx.listener(|view, _, _, cx| {
                 view.run_menu = false;
                 cx.notify();
             }))
-            .child(item(
-                "run-menu-current",
-                "Run Current Statement",
-                shortcut("⌘↵", "Ctrl+Enter"),
-                false,
-            ))
-            .child(item(
-                "run-menu-all",
-                "Run All Statements",
-                shortcut("⇧⌘↵", "Ctrl+Shift+Enter"),
-                true,
-            ));
+            .items([
+                item(
+                    "run-menu-current",
+                    "Run Current Statement",
+                    shortcut("⌘↵", "Ctrl+Enter"),
+                    false,
+                ),
+                item(
+                    "run-menu-all",
+                    "Run All Statements",
+                    shortcut("⇧⌘↵", "Ctrl+Shift+Enter"),
+                    true,
+                ),
+            ]);
         div().absolute().top(px(34.0)).left_0().child(
             deferred(anchored().snap_to_window_with_margin(px(8.0)).child(menu)).with_priority(1),
         )
@@ -1706,8 +1660,8 @@ impl Render for QueryView {
             Status::NotRun => Some(("Not run".to_string(), theme.text_muted)),
         };
 
-        let menu = (self.run_menu && !running).then(|| self.run_menu(theme, cx));
-        let limit_menu = self.limit_menu.then(|| self.limit_menu(theme, cx));
+        let menu = (self.run_menu && !running).then(|| self.run_menu(cx));
+        let limit_menu = self.limit_menu.then(|| self.limit_menu(cx));
         let bar = div()
             .h(px(40.0))
             .flex_shrink_0()

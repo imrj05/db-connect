@@ -38,7 +38,9 @@ use super::sidebar::{Sidebar, SidebarTab};
 use super::structure::{AlterHeld, StructureView};
 use super::tabs::{OpenTabs, Tab, TableRef};
 use super::triggers::TriggersView;
-use super::{Button, Explorer, FocusNext, FocusPrevious, SearchField, TextField};
+use super::{
+    Button, Explorer, FocusNext, FocusPrevious, SearchField, Select, SelectItem, TextField,
+};
 use crate::db::{self, Connection};
 use crate::drafts::{Draft, Drafts};
 use crate::export;
@@ -3641,42 +3643,24 @@ impl Workspace {
             .flatten()
             .map(|schemas| {
                 let choices = std::iter::once(None).chain(schemas.into_iter().map(Some));
-                let list = div()
-                    .id("schema-menu")
-                    .min_w(px(160.0))
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .py(px(4.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(6.0))
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|workspace, _, _, cx| {
+                let list = Select::new("schema-menu")
+                    .min_width(160.0)
+                    .max_height(320.0)
+                    .on_dismiss(cx.listener(|workspace, _, _, cx| {
                         workspace.schema_menu = false;
                         cx.notify();
                     }))
-                    .children(choices.enumerate().map(|(index, schema)| {
-                        let chosen = schema == current;
+                    .items(choices.enumerate().map(|(index, schema)| {
                         let text = schema.clone().unwrap_or_else(|| ALL_SCHEMAS.to_string());
-                        let selector = text.clone();
-                        div()
-                            .id(ElementId::Name(format!("schema-choice-{index}").into()))
-                            .debug_selector(move || format!("schema-choice {selector}"))
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.0))
-                            .text_color(theme.text)
-                            .when(chosen, |item| item.font_weight(FontWeight::SEMIBOLD))
-                            .hover(move |style| {
-                                style.bg(theme.accent).text_color(theme.accent_text)
-                            })
-                            .on_click(cx.listener(move |workspace, _, _, cx| {
-                                workspace.choose_schema(schema.clone(), cx)
-                            }))
-                            .child(text)
+                        SelectItem::new(
+                            ElementId::Name(format!("schema-choice-{index}").into()),
+                            text.clone(),
+                        )
+                        .current(schema == current)
+                        .debug(format!("schema-choice {text}"))
+                        .on_click(cx.listener(
+                            move |workspace, _, _, cx| workspace.choose_schema(schema.clone(), cx),
+                        ))
                     }));
                 // Opens upward from the footer, kept inside the window.
                 div().absolute().bottom(px(28.0)).right_0().child(
