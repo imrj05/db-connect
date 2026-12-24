@@ -814,6 +814,72 @@ async fn cancelling_a_streaming_query_export_preserves_the_previous_file() {
 }
 
 #[tokio::test]
+async fn redacted_exports_mask_each_source_and_skip_schema_defaults() {
+    use db_connect_gpui::export::{self, Destination, Format, Item, Options, Source};
+    let (dir, db) = shop().await;
+    db.execute("create table logins (name text, password text default 'hidden-default')")
+        .await
+        .unwrap();
+    db.execute("insert into logins values ('Ada', 'hidden-value')")
+        .await
+        .unwrap();
+    let sql = "select password as api_key, name from logins";
+    let rows = db
+        .run_statements(&[sql.into()], 10)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let items = vec![
+        Item::Table {
+            source: Source::new("main", "logins"),
+            conditions: vec![],
+            sort: None,
+        },
+        Item::Rows {
+            source: Source::rows("snapshot"),
+            rows,
+        },
+        Item::Query {
+            source: Source::rows("rerun"),
+            sql: sql.into(),
+        },
+    ];
+    let path = dir.path().join("logins.sql");
+    for redact_credentials in [false, true] {
+        let (_handles, cancellations): (Vec<_>, Vec<_>) =
+            items.iter().map(|_| cancellable_read()).unzip();
+        let report = export::run(
+            db.clone(),
+            items.clone(),
+            cancellations,
+            Format::Sql,
+            Options {
+                redact_credentials,
+                include_create_table: true,
+                ..Options::default()
+            },
+            Destination::File(path.clone()),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let script = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(script.matches("'Ada'").count(), 3);
+        if redact_credentials {
+            assert_eq!(report.redacted_columns, 3);
+            assert!(!script.contains("hidden-"));
+            assert!(!script.contains("CREATE TABLE"));
+            assert_eq!(script.matches("NULL").count(), 3);
+        } else {
+            assert_eq!(report.redacted_columns, 0);
+            assert!(script.contains("hidden-default"));
+            assert_eq!(script.matches("hidden-value").count(), 3);
+        }
+    }
+}
+
+#[tokio::test]
 async fn sql_export_can_recreate_populated_and_empty_tables() {
     use db_connect_gpui::export::{self, Destination, Format, Item, Options, Source};
 

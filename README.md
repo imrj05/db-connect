@@ -292,6 +292,19 @@ include the server's `SHOW CREATE TABLE` definition without triggers, and
 recompute generated columns. Non-NULL spatial values aren't supported in
 MySQL or MariaDB SQL exports.
 
+**Redact credential columns** is off by default. When enabled, it replaces
+matching columns with NULL (blank cells in XLSX and the chosen NULL format
+in CSV) and reports how many columns matched. Matching uses output names,
+including query aliases, ignoring case and separators. It looks for
+`password`, `passwd`, `secret`, `token`, `api_key`, `private_key`, `access_key`,
+`credential`, `session_id`, `authorization`, or the exact name `pwd`.
+SQL definitions are omitted because defaults and comments may contain
+secrets. NULLs may prevent restoring into a NOT NULL column.
+
+Review the file before sharing. This is not anonymization: names and headers
+remain visible, unrelated columns can match, and secrets in other columns,
+free text or nested JSON can be missed. The database and grid are unchanged.
+
 The arrow keys move the selected cell, and the grid scrolls sideways as well as
 up and down to keep it in view.
 

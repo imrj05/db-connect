@@ -98,6 +98,8 @@ impl Delimiter {
 /// The choices the sheet offers. Each format reads the ones that apply to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
+    /// Replace credential-like columns with NULL and omit SQL definitions.
+    pub redact_credentials: bool,
     /// CSV and XLSX: a first row of column names.
     pub header: bool,
     /// CSV.
@@ -115,6 +117,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            redact_credentials: false,
             header: true,
             delimiter: Delimiter::Comma,
             null_as_word: false,
@@ -171,6 +174,8 @@ impl Source {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub tables: Vec<TableReport>,
+    /// Matching columns across all sources, including empty tables.
+    pub redacted_columns: usize,
     /// The files written, in order.
     pub files: Vec<PathBuf>,
 }
@@ -391,7 +396,32 @@ pub struct Exporter {
     current: Option<Current>,
 }
 
+// Match output names (including aliases), never scan or log cell contents.
+fn credential_column(name: &str) -> bool {
+    let compact = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "privatekey",
+        "accesskey",
+        "credential",
+        "sessionid",
+        "authorization",
+    ]
+    .iter()
+    .any(|part| compact.contains(part))
+        || compact == "pwd"
+}
+
 struct Current {
+    redacted: Vec<bool>,
     source: Source,
     columns: Vec<Column>,
     rows: u64,
@@ -521,7 +551,13 @@ impl Exporter {
             }
         }
 
+        let redacted: Vec<_> = columns
+            .iter()
+            .map(|column| self.options.redact_credentials && credential_column(&column.name))
+            .collect();
+        self.report.redacted_columns += redacted.iter().filter(|&&masked| masked).count();
         self.current = Some(Current {
+            redacted,
             source,
             columns: columns.to_vec(),
             rows: 0,
@@ -542,7 +578,7 @@ impl Exporter {
         self.generated = connection
             .mysql_generated_columns(&source.schema, &source.table)
             .await?;
-        if self.options.include_create_table {
+        if self.options.include_create_table && !self.options.redact_credentials {
             return connection
                 .export_definition(&source.schema, &source.table)
                 .await
@@ -570,14 +606,21 @@ impl Exporter {
         values: &[Option<String>],
     ) -> Result<(), String> {
         let options = self.options;
+        let values =
+            values.iter().zip(&current.redacted).map(
+                |(value, &masked)| {
+                    if masked {
+                        None
+                    } else {
+                        value.as_deref()
+                    }
+                },
+            );
         match self.format {
             Format::Csv => {
                 let delimiter = (options.delimiter.byte() as char).to_string();
                 let line = values
-                    .iter()
-                    .map(|value| {
-                        csv_field(value.as_deref(), options.delimiter, options.null_as_word)
-                    })
+                    .map(|value| csv_field(value, options.delimiter, options.null_as_word))
                     .collect::<Vec<_>>()
                     .join(&delimiter);
                 self.write(&format!("{line}\n"))?;
@@ -592,7 +635,7 @@ impl Exporter {
                         format!(
                             "{}: {}",
                             json_string(&column.name),
-                            json_value(value.as_deref(), column)
+                            json_value(value, column)
                         )
                     })
                     .collect::<Vec<_>>();
@@ -615,11 +658,11 @@ impl Exporter {
                         .zip(values)
                         .map(|(column, value)| {
                             if !mysql {
-                                Ok(sql_literal(value.as_deref(), column))
+                                Ok(sql_literal(value, column))
                             } else if self.generated.contains(&column.name) {
                                 Ok("DEFAULT".into())
                             } else {
-                                mysql_literal(value.as_deref(), column)
+                                mysql_literal(value, column)
                             }
                         })
                         .collect::<Result<Vec<_>, String>>()?
@@ -1195,6 +1238,71 @@ mod tests {
                 serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             assert!(parsed.is_array() || parsed["public.b"].as_array().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn credential_redaction_is_opt_in_and_precedes_every_encoder() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let columns = [
+            column("id", "int4"),
+            column("password_hash", "text"),
+            column("accessToken", "json"),
+            column("API-Key", "text"),
+            column("client secret", "text"),
+            column("private_key", "text"),
+            column("public_key", "text"),
+        ];
+        let values = [
+            "7",
+            "secret-one",
+            "\"secret-two\"",
+            "secret-three",
+            "secret-four",
+            "secret-five",
+            "visible",
+        ]
+        .map(|s| Some(s.to_string()));
+        assert!(!Options::default().redact_credentials);
+        for format in [Format::Csv, Format::Json, Format::Sql, Format::Xlsx] {
+            let path = dir.path().join(format!("dump.{}", format.extension()));
+            let options = Options {
+                redact_credentials: true,
+                ..Options::default()
+            };
+            let mut writer = Exporter::new(format, options, Destination::File(path.clone()), 1);
+            writer.begin(Source::rows("result"), &columns).unwrap();
+            writer.row(&values).unwrap();
+            writer.end().unwrap();
+            assert_eq!(writer.finish().unwrap().redacted_columns, 5);
+            let text = if format == Format::Xlsx {
+                let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+                let mut xml = String::new();
+                for i in 0..archive.len() {
+                    let mut entry = archive.by_index(i).unwrap();
+                    if entry.name().unwrap().ends_with(".xml") {
+                        entry.read_to_string(&mut xml).unwrap();
+                    }
+                }
+                xml
+            } else {
+                fs::read_to_string(path).unwrap()
+            };
+            assert!(!text.contains("secret-"), "{format:?}");
+            assert!(text.contains("visible"));
+            match format {
+                Format::Csv => assert!(text.contains("7,,,,,,visible")),
+                Format::Json => assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap()[0]["accessToken"],
+                    serde_json::Value::Null
+                ),
+                Format::Sql => {
+                    assert!(text.contains("(7, NULL, NULL, NULL, NULL, NULL, 'visible')"))
+                }
+                Format::Xlsx => assert!(!text.contains("r=\"B2\"")),
+            }
+        }
+        assert_eq!(values[1].as_deref(), Some("secret-one"));
     }
 
     #[test]

@@ -579,7 +579,8 @@ impl ExportSheet {
             Format::Sql => column
                 .when(!query, |column| {
                     column.child(
-                        Checkbox::new("export-create", options.include_create_table, "Include CREATE TABLE")
+                        Checkbox::new("export-create", options.include_create_table && !options.redact_credentials, "Include CREATE TABLE")
+                            .disabled(options.redact_credentials)
                             .on_click(cx.listener(|sheet, _, _, cx| {
                                 sheet.options.include_create_table = !sheet.options.include_create_table;
                                 cx.notify();
@@ -601,7 +602,9 @@ impl ExportSheet {
                     theme,
                 ))
                 .child(note(
-                    if query {
+                    if options.redact_credentials {
+                        "INSERT only. Redacted values become NULL, which may violate NOT NULL constraints."
+                    } else if query {
                         "INSERT only. The target is named after the query tab; rename it before running."
                     } else if options.include_create_table {
                         "Creates each table before its rows. Check dependencies and table order before running."
@@ -663,7 +666,16 @@ impl ExportSheet {
                     .flex_col()
                     .gap_4()
                     .child(self.format_tabs(theme, cx))
-                    .child(self.options(theme, cx)),
+                    .child(self.options(theme, cx))
+                    .child(div().flex().flex_col().gap_1()
+                        .child(div().debug_selector(|| "export-redact".to_owned()).child(
+                            Checkbox::new("redact-credentials", self.options.redact_credentials, "Redact credential columns")
+                                .on_click(cx.listener(|sheet, _, _, cx| {
+                                    sheet.options.redact_credentials = !sheet.options.redact_credentials;
+                                    cx.notify();
+                                }))
+                        ))
+                        .child(note("Writes NULL or blanks for names like password, token and API key. Other columns and nested values aren’t scanned.", theme))),
             );
 
         let footer = div()
@@ -742,6 +754,15 @@ impl ExportSheet {
                             .unwrap_or_default()
                     ),
                 };
+                if self.options.redact_credentials {
+                    match report.redacted_columns {
+                        0 => detail.push_str(
+                            ". No credential column names matched. Review before sharing.",
+                        ),
+                        1 => detail.push_str(". Redacted 1 column."),
+                        count => detail.push_str(&format!(". Redacted {count} columns.")),
+                    }
+                }
                 let skipped = report.skipped();
                 if skipped > 0 {
                     detail.push_str(&format!(
@@ -973,6 +994,30 @@ fn default_folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn credential_redaction_is_opt_in(cx: &mut gpui::TestAppContext) {
+        let (sheet, cx) = cx.add_window_view(|_, cx| {
+            ExportSheet::new(
+                Connection::unconnected(),
+                "app".into(),
+                None,
+                vec![],
+                false,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            assert!(!sheet.read(cx).options.redact_credentials);
+        });
+        cx.run_until_parked();
+        let toggle = cx
+            .debug_bounds("export-redact")
+            .expect("redaction checkbox");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.update(|_, cx| assert!(sheet.read(cx).options.redact_credentials));
+    }
 
     #[gpui::test]
     fn full_query_export_is_opt_in(cx: &mut gpui::TestAppContext) {

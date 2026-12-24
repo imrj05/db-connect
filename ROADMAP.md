@@ -302,7 +302,7 @@ See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packag
 ## Remaining work
 
 [Stories](docs/STORIES.md) marks M1–M7 and S-070–S-083 complete. The next
-data task is defining redaction for exports and crash reports.
+data task is defining redaction for future crash reports.
 
 ### Engines
 
@@ -320,7 +320,8 @@ data task is defining redaction for exports and crash reports.
 - [x] Support MySQL and MariaDB syntax and optional table definitions in SQL exports. Query results remain INSERT-only.
 - [x] Offer a read-only rerun of a truncated single SELECT to stream results
   beyond the editor's row limit. Fetched rows remain the default.
-- [ ] Define how to redact secrets in exports and any future crash reports.
+- [x] Offer opt-in credential-column redaction across CSV, JSON, SQL and XLSX exports.
+- [ ] Define how to redact secrets in any future crash reports.
 - [ ] Share `SearchField`, `Select`, `SegmentedControl`, `Badge`, `Modal` and
   `Sheet` instead of per-screen implementations.
 - [ ] Name font, spacing and radius tokens. Resolve fonts, grid density and
