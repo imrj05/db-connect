@@ -15,7 +15,7 @@ use gpui::{
     FontWeight, KeyBinding, PathPromptOptions, SharedString, Task, Window,
 };
 
-use super::components::{Button, CheckState, Checkbox, IconButton};
+use super::components::{Button, CheckState, Checkbox, IconButton, Segment, SegmentedControl};
 use crate::db::{self, Connection, ReadHandle};
 use crate::export::{
     self, file_safe, Delimiter, Destination, Failure, Format, Item, Options, Progress, Report,
@@ -480,41 +480,15 @@ impl ExportSheet {
         list
     }
 
-    fn format_tabs(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .p(px(2.0))
-            .gap(px(2.0))
-            .rounded(px(6.0))
-            .bg(theme.surface_muted)
-            .border_1()
-            .border_color(theme.border)
-            .children(Format::ALL.into_iter().map(|format| {
-                let selected = format == self.format;
-                div()
-                    .id(SharedString::from(format!(
-                        "export-format-{}",
-                        format.extension()
-                    )))
-                    .flex_1()
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .focus(move |style| style.border_1().border_color(theme.focus_ring))
-                    .when(selected, |tab| tab.bg(theme.surface).text_color(theme.text))
-                    .when(!selected, |tab| {
-                        tab.text_color(theme.text_muted)
-                            .hover(move |style| style.text_color(theme.text))
-                    })
-                    .on_click(cx.listener(move |sheet, _, _, cx| sheet.set_format(format, cx)))
-                    .child(format.label())
-            }))
+    fn format_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        SegmentedControl::new().segments(Format::ALL.into_iter().map(|format| {
+            Segment::new(
+                SharedString::from(format!("export-format-{}", format.extension())),
+                format.label(),
+            )
+            .selected(format == self.format)
+            .on_click(cx.listener(move |sheet, _, _, cx| sheet.set_format(format, cx)))
+        }))
     }
 
     fn options(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -665,7 +639,7 @@ impl ExportSheet {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(self.format_tabs(theme, cx))
+                    .child(self.format_tabs(cx))
                     .child(self.options(theme, cx))
                     .child(div().flex().flex_col().gap_1()
                         .child(div().debug_selector(|| "export-redact".to_owned()).child(

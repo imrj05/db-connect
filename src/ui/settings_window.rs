@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::components::sql_highlights;
-use super::components::{matches, Checkbox, ListRow, SearchField};
+use super::components::{matches, Checkbox, ListRow, SearchField, Segment, SegmentedControl};
 use crate::keymap::{self, Command, COMMANDS};
 use crate::settings::{update_settings, Appearance, Settings, MONO_FONTS};
 use crate::theme::Theme;
@@ -637,31 +637,14 @@ impl SettingsWindow {
                 let (get, set) = (*get, *set);
                 let chosen = get(settings);
                 let segments = options.iter().enumerate().map(|(index, option)| {
-                    let on = index == chosen;
-                    div()
-                        .id(ElementId::Name(
+                    Segment::new(
+                        ElementId::Name(
                             format!("setting-{}-{}", item.id, option.to_lowercase()).into(),
-                        ))
-                        .px_2()
-                        .py(px(3.0))
-                        .rounded(px(5.0))
-                        .text_sm()
-                        .cursor_pointer()
-                        .when(on, |segment| {
-                            segment
-                                .bg(theme.accent)
-                                .text_color(theme.accent_text)
-                                .font_weight(FontWeight::MEDIUM)
-                        })
-                        .when(!on, |segment| {
-                            segment
-                                .text_color(theme.text)
-                                .hover(move |style| style.bg(theme.hover))
-                        })
-                        .on_click(move |_, _, cx| {
-                            update_settings(cx, |settings| set(settings, index))
-                        })
-                        .child(*option)
+                        ),
+                        *option,
+                    )
+                    .selected(index == chosen)
+                    .on_click(move |_, _, cx| update_settings(cx, |settings| set(settings, index)))
                 });
                 div()
                     .flex()
@@ -676,14 +659,8 @@ impl SettingsWindow {
                     )
                     .child(
                         div()
-                            .flex()
-                            .gap(px(2.0))
-                            .p(px(2.0))
-                            .rounded(px(7.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.surface)
-                            .children(segments),
+                            .min_w(px(220.0))
+                            .child(SegmentedControl::new().segments(segments)),
                     )
                     .into_any_element()
             }

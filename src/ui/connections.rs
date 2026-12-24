@@ -13,7 +13,8 @@ use gpui::{
 };
 
 use super::components::{
-    matches, Button, Cancelled, FocusNext, FocusPrevious, SearchField, Submitted, TextField,
+    matches, Button, Cancelled, FocusNext, FocusPrevious, SearchField, Segment, SegmentedControl,
+    Submitted, TextField,
 };
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
@@ -1721,55 +1722,18 @@ impl ConnectionForm {
                     .child("Environment"),
             )
             .child(
-                div()
-                    .flex()
-                    .p(px(2.0))
-                    .gap(px(2.0))
-                    .rounded(px(6.0))
-                    .bg(theme.surface_muted)
-                    .border_1()
-                    .border_color(theme.border)
-                    .children(Environment::ALL.into_iter().map(|environment| {
-                        let chosen = environment == self.environment;
-                        div()
-                            .id(ElementId::Name(
-                                format!("environment-{}", environment.word()).into(),
-                            ))
-                            .flex_1()
-                            .h(px(26.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .rounded(px(4.0))
-                            .border_2()
-                            .border_color(rgba(0x00000000))
-                            .tab_index(0)
-                            .focus(move |style| style.border_color(theme.focus_ring))
-                            .text_size(px(12.0))
-                            .when(chosen, |segment| {
-                                segment
-                                    .bg(theme.surface)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                            })
-                            .when(!chosen, |segment| {
-                                segment
-                                    .text_color(theme.text_muted)
-                                    .hover(move |style| style.text_color(theme.text))
-                            })
-                            .on_click(cx.listener(move |form, _, _, cx| {
-                                form.environment = environment;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .size(px(6.0))
-                                    .rounded_full()
-                                    .bg(environment_color(theme, environment)),
-                            )
-                            .child(environment.label())
-                    })),
+                SegmentedControl::new().segments(Environment::ALL.into_iter().map(|environment| {
+                    Segment::new(
+                        ElementId::Name(format!("environment-{}", environment.word()).into()),
+                        environment.label(),
+                    )
+                    .selected(environment == self.environment)
+                    .dot(environment_color(theme, environment))
+                    .on_click(cx.listener(move |form, _, _, cx| {
+                        form.environment = environment;
+                        cx.notify();
+                    }))
+                })),
             )
             .child(self.swatch_picker(theme, cx))
     }
