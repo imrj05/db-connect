@@ -1326,7 +1326,7 @@ impl QueryView {
                     .max_w(px(200.0))
                     .truncate()
                     .px(px(4.0))
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)

@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    actions, anchored, deferred, div, img, point, prelude::*, px, rgba, svg, App, Context,
-    ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, Rgba,
-    ScrollHandle, Subscription, Window,
+    actions, anchored, deferred, div, point, prelude::*, px, rgba, svg, App, Context, ElementId,
+    Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, Rgba, ScrollHandle,
+    SharedString, Subscription, Window,
 };
 
 use super::components::{
@@ -20,13 +20,13 @@ use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use crate::app::{focus_workspace, open_workspace};
 use crate::db::ssh::SshError;
 use crate::db::{self, ConfigError, Connection, ConnectionConfig, DbError, Engine, TlsMode};
-use crate::icons::{IconKind, IconTone, APP_ICON};
+use crate::icons::{IconKind, IconTone};
 use crate::profiles::{
     ssh_secret_account, Draft, Environment, Heading, Profile, ProfileOptions, Profiles,
     SshSettings, Swatch,
 };
 use crate::secrets::{self, Secrets};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_SM, RADIUS_XL};
 
 /// The disposable test database's settings, the same ones the integration
 /// tests fall back to (`tests/postgres.rs`). Pre-filled in debug builds only.
@@ -1461,16 +1461,19 @@ impl ConnectionForm {
                 list = list.child(
                     div()
                         .id(ElementId::Name(format!("profile-{id}").into()))
-                        .h(px(40.0))
+                        .h(px(44.0))
                         .flex_shrink_0()
                         .px(px(8.0))
                         .flex()
                         .items_center()
                         .gap_2()
-                        .rounded(px(4.0))
+                        .rounded(px(RADIUS_SM))
                         .cursor_pointer()
-                        .when(active, |row| row.bg(theme.selection))
-                        .when(selected && !active, |row| row.bg(theme.selection_muted))
+                        // coss never fills a list row with the primary colour:
+                        // a selected profile is a tint, and the tint deepens
+                        // while the list has the keyboard.
+                        .when(active, |row| row.bg(theme.selection_muted))
+                        .when(selected && !active, |row| row.bg(theme.sidebar_hover))
                         .when(!selected, |row| {
                             row.hover(move |style| style.bg(theme.sidebar_hover))
                         })
@@ -1508,24 +1511,17 @@ impl ConnectionForm {
                                 .child(
                                     div()
                                         .truncate()
-                                        .font_family("Menlo")
-                                        .text_size(px(12.0))
-                                        .text_color(if active {
-                                            theme.selection_text
-                                        } else {
-                                            theme.sidebar_text
-                                        })
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.sidebar_text)
                                         .child(profile.name.clone()),
                                 )
                                 .child(
                                     div()
                                         .truncate()
+                                        .font_family("Menlo")
                                         .text_size(px(11.0))
-                                        .text_color(if active {
-                                            theme.selection_text
-                                        } else {
-                                            theme.sidebar_text_muted
-                                        })
+                                        .text_color(theme.sidebar_text_muted)
                                         .child(if profile.host.is_empty() {
                                             // A file: where it is.
                                             profile.database.clone()
@@ -1539,27 +1535,19 @@ impl ConnectionForm {
                                 .flex_shrink_0()
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if active { theme.selection_text } else { color })
+                                .text_color(color)
                                 .child(word)
                         }))
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .px(px(4.0))
-                                .rounded(px(3.0))
+                                .rounded(px(4.0))
                                 .border_1()
-                                .border_color(if active {
-                                    theme.selection_text
-                                } else {
-                                    theme.border
-                                })
+                                .border_color(theme.border)
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if active {
-                                    theme.selection_text
-                                } else {
-                                    theme.sidebar_text_muted
-                                })
+                                .text_color(theme.sidebar_text_muted)
                                 .child(profile.options.engine.badge()),
                         ),
                 );
@@ -1567,7 +1555,7 @@ impl ConnectionForm {
         }
 
         div()
-            .w(px(264.0))
+            .w(px(272.0))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1575,7 +1563,15 @@ impl ConnectionForm {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .child(div().p_2().flex_shrink_0().child(self.search.clone()))
+            // There is no header: the traffic lights float over this space.
+            .child(div().h(px(44.0)).flex_shrink_0())
+            .child(
+                div()
+                    .px_2()
+                    .pb_2()
+                    .flex_shrink_0()
+                    .child(self.search.clone()),
+            )
             .child(list)
             .child(
                 div()
@@ -1665,10 +1661,10 @@ impl ConnectionForm {
                     .flex()
                     .p(px(2.0))
                     .gap(px(2.0))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .bg(theme.surface_muted)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(theme.border_subtle)
                     .children(
                         Engine::ALL
                             .into_iter()
@@ -1684,7 +1680,7 @@ impl ConnectionForm {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(4.0))
+                                    .rounded(px(6.0))
                                     .border_2()
                                     .border_color(rgba(0x00000000))
                                     .tab_index(0)
@@ -1692,7 +1688,7 @@ impl ConnectionForm {
                                     .text_size(px(12.0))
                                     .when(chosen, |segment| {
                                         segment
-                                            .bg(theme.surface)
+                                            .bg(theme.raised)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
                                     })
@@ -1813,7 +1809,7 @@ impl ConnectionForm {
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
-                .rounded(px(6.0))
+                .rounded(px(10.0))
                 .occlude()
                 .on_mouse_up_out(
                     MouseButton::Left,
@@ -1834,10 +1830,8 @@ impl ConnectionForm {
                         .when(index == current, |item| {
                             item.font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(index == highlighted, |item| {
-                            item.bg(theme.accent).text_color(theme.accent_text)
-                        })
-                        .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+                        .when(index == highlighted, |item| item.bg(theme.selection_muted))
+                        .hover(move |style| style.bg(theme.selection_muted))
                         .on_click(cx.listener(move |form, _, _, cx| {
                             form.select_tls_mode(mode);
                             form.tls_picker = None;
@@ -1892,9 +1886,13 @@ impl ConnectionForm {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .border_1()
-                    .border_color(if open { theme.accent } else { theme.border })
+                    .border_color(if open {
+                        theme.accent
+                    } else {
+                        theme.border_input
+                    })
                     .bg(theme.surface)
                     .hover(move |style| style.bg(theme.hover))
                     .child(
@@ -1968,9 +1966,13 @@ impl ConnectionForm {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .border_1()
-                    .border_color(if checked { theme.accent } else { theme.border })
+                    .border_color(if checked {
+                        theme.accent
+                    } else {
+                        theme.border_input
+                    })
                     .bg(if checked { theme.accent } else { theme.surface })
                     .when(checked, |box_| {
                         box_.child(
@@ -2031,35 +2033,60 @@ impl ConnectionForm {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .p_6()
-                    .gap_2()
-                    .child(img(APP_ICON).size(px(96.0)))
+                    .px_6()
+                    .py_8()
+                    .gap_1()
+                    // The app mark: a tile with the database glyph, drawn from
+                    // the icon set because this renderer paints one flat colour
+                    // per SVG (the bundled PNG doesn't decode).
                     .child(
                         div()
-                            .text_size(px(26.0))
+                            .size(px(64.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(16.0))
+                            .bg(theme.surface_muted)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                svg()
+                                    .path(IconKind::CircleStack.path(IconTone::Primary))
+                                    .size(px(28.0))
+                                    .text_color(theme.text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt_4()
+                            .text_size(px(22.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("DB Connect"),
                     )
                     .child(
                         div()
-                            .w(px(240.0))
-                            .pt_2()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_muted)
+                            .child("Pick up a saved connection, or start a new one."),
+                    )
+                    .child(
+                        div()
+                            .w(px(272.0))
+                            .pt_6()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_2()
                             .child(
-                                Button::new(
-                                    "create-connection",
-                                    format!("Create a connection   {shortcut}"),
-                                )
-                                .primary()
-                                .disabled(busy)
-                                .on_click(cx.listener(
-                                    |form, _, window, cx| form.show_sheet(Sheet::New, window, cx),
-                                )),
+                                Button::new("create-connection", "New connection")
+                                    .primary()
+                                    .hint(shortcut)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|form, _, window, cx| {
+                                        form.show_sheet(Sheet::New, window, cx)
+                                    })),
                             )
-                            .child(
-                                Button::new("open-recent", "Open recent…")
+                            .child({
+                                let open_recent = Button::new("open-recent", "Open recent…")
                                     .disabled(busy || recent.is_none())
                                     .on_click(cx.listener(|form, _, _, cx| {
                                         if let Some(id) =
@@ -2067,41 +2094,57 @@ impl ConnectionForm {
                                         {
                                             form.open_profile(id, cx);
                                         }
-                                    })),
-                            )
+                                    }));
+                                match recent.and_then(|profile| short_name(&profile.name)) {
+                                    Some(name) => open_recent.hint(name),
+                                    None => open_recent,
+                                }
+                            })
+                            // The two browsers a saved profile can't describe.
                             .child(
-                                Button::new("open-mongodb", "Browse MongoDB…")
-                                    .disabled(busy)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| super::mongo_browser::open(cx)),
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().child(
+                                            Button::new("open-mongodb", "MongoDB…")
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    super::mongo_browser::open(cx)
+                                                })),
+                                        ),
+                                    )
+                                    .child(
+                                        div().flex_1().child(
+                                            Button::new("open-redis", "Redis…")
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    super::redis_browser::open(cx)
+                                                })),
+                                        ),
                                     ),
-                            )
-                            .child(
-                                Button::new("open-redis", "Browse Redis…")
-                                    .disabled(busy)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| super::redis_browser::open(cx)),
-                                    ),
-                            )
-                            .when_some(recent, |actions, profile| {
-                                actions.child(
-                                    div()
-                                        .text_center()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_muted)
-                                        .truncate()
-                                        .child(profile.name.clone()),
-                                )
-                            }),
+                            ),
                     )
                     .child(
                         div()
-                            .w_full()
+                            .h(px(20.0))
+                            .pt_3()
                             .text_center()
                             .when(self.sheet.is_none(), |pane| {
                                 pane.child(self.status_line(theme, "welcome-status"))
                             }),
                     ),
+            )
+            // Welcome has no title bar: the top edge drags the window.
+            .child(
+                div()
+                    .id("welcome-drag")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(40.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
     }
 
@@ -2325,7 +2368,7 @@ impl ConnectionForm {
                     .max_h(px(488.0))
                     .flex()
                     .flex_col()
-                    .rounded(px(10.0))
+                    .rounded(px(RADIUS_XL))
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
@@ -2505,6 +2548,19 @@ fn delete_request(profile: &Profile) -> Request {
         verb: "Delete connection".to_string(),
         ..Default::default()
     }
+}
+
+/// A profile name trimmed to fit inside a button's hint.
+fn short_name(name: &str) -> Option<SharedString> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut shortened: String = name.chars().take(20).collect();
+    if name.chars().count() > 20 {
+        shortened.push('…');
+    }
+    Some(shortened.into())
 }
 
 /// Hints that fit `engine`: a file is named after itself.

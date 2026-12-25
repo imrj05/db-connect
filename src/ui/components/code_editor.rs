@@ -675,7 +675,7 @@ impl CodeEditor {
                 .items_center()
                 .gap_2()
                 .px(px(8.0))
-                .when(highlighted, |row| row.bg(theme.accent))
+                .when(highlighted, |row| row.bg(theme.selection_muted))
                 .when(!highlighted, |row| {
                     row.hover(move |style| style.bg(theme.hover))
                 })
@@ -735,7 +735,7 @@ impl CodeEditor {
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(6.0))
+            .rounded(px(10.0))
             .font_weight(FontWeight::NORMAL)
             .occlude()
             .children(rows);

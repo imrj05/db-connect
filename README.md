@@ -178,8 +178,15 @@ DB_CONNECT_AUTOCONNECT=1 DB_CONNECT_HOST=127.0.0.1 DB_CONNECT_PORT=55432 \
 cargo run
 ```
 
+`DB_CONNECT_OPEN_TABLE=schema.table` also opens that table in the new workspace,
+which is the quickest way to look at the grid after a styling change:
+
+```sh
+DB_CONNECT_OPEN_TABLE=public.customers DB_CONNECT_AUTOCONNECT=1 cargo run
+```
+
 The variables are `DB_CONNECT_HOST`, `DB_CONNECT_PORT`, `DB_CONNECT_DATABASE`,
-`DB_CONNECT_USER`, and `DB_CONNECT_PASSWORD`. All of this is compiled out of release
+`DB_CONNECT_USER`, `DB_CONNECT_PASSWORD`, and `DB_CONNECT_AUTOCONNECT`. All of this is compiled out of release
 builds: a shipped binary opens Welcome, never reads these variables, and does
 not contain the test credentials.
 
@@ -213,7 +220,13 @@ table in one preview tab, its title in italics, which the next single click
 replaces; double-click it (in the tree or on the tab), or edit a row, to keep it.
 The pop-up beside the database name in the sidebar footer limits the tree to
 one schema, or shows All Schemas; the choice is kept for each connection and
-database.
+database. The **+** beside it opens **New table**: a name, a schema, and one row
+per column (name, type, Not null, Key, default), with the `CREATE TABLE` they
+make shown below as you type. **Create table…** asks you to confirm that exact
+statement, the same way a Structure change does; the tree refreshes and the new
+table opens. Types and defaults are SQL as typed (`text`, `numeric(12,2)`,
+`now()`), so a type only MySQL has is refused by the server, and the dialog says
+why with the definition still in front of you.
 
 Each sidebar tab has its own search field. On Items it lists only the tables,
 views and functions whose names match, with their groups open; on Queries it

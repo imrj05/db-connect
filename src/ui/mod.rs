@@ -3,6 +3,7 @@ mod checks;
 mod components;
 mod confirm;
 mod connections;
+mod create_table;
 mod ddl;
 mod explorer;
 mod export_sheet;
@@ -35,6 +36,7 @@ pub use components::{
 pub use confirm::bind_keys as bind_confirm_keys;
 pub(crate) use connections::bind_keys as bind_welcome_keys;
 pub use connections::{ConnectionForm, Target};
+pub use create_table::{bind_keys as bind_create_table_keys, CreateTableEvent, CreateTableView};
 pub use explorer::Explorer;
 pub use export_sheet::bind_keys as bind_export_sheet_keys;
 pub use gallery::Gallery;

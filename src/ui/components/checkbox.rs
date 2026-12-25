@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_SM};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
@@ -107,7 +107,7 @@ impl RenderOnce for Checkbox {
 
         let mut row = div()
             .id(self.id)
-            .rounded(px(4.0))
+            .rounded(px(RADIUS_SM))
             .border_2()
             .border_color(rgba(0x00000000))
             .flex()
@@ -121,9 +121,13 @@ impl RenderOnce for Checkbox {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(RADIUS_SM))
                     .border_1()
-                    .border_color(if filled { theme.accent } else { theme.border })
+                    .border_color(if filled {
+                        theme.accent
+                    } else {
+                        theme.border_input
+                    })
                     .bg(if filled {
                         theme.accent
                     } else if self.disabled {

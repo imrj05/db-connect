@@ -5,6 +5,7 @@
 
 mod alter;
 mod constraints;
+mod create_table;
 mod ddl;
 mod engine;
 mod metadata;
@@ -31,6 +32,7 @@ mod write;
 
 pub use alter::{alter_column, create_index, drop_index, ColumnDraft, IndexDraft};
 pub use constraints::{Check, Trigger};
+pub use create_table::{create_table_statement, quote_for, NewColumn};
 pub use ddl::TableDdl;
 pub use engine::{Capabilities, Engine};
 pub use metadata::{

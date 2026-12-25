@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, SharedString, Window};
 
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_XL};
 
 #[derive(IntoElement)]
 pub struct Panel {
@@ -37,7 +37,7 @@ impl RenderOnce for Panel {
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(8.0))
+            .rounded(px(RADIUS_XL))
             .child(
                 div()
                     .text_sm()

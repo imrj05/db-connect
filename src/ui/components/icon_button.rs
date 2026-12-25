@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_MD};
 
 #[derive(IntoElement)]
 pub struct IconButton {
@@ -142,7 +142,7 @@ impl Render for Tooltip {
             .gap_2()
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_MD))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)

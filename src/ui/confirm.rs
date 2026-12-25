@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use super::components::{sql_highlights, Button, FocusNext, FocusPrevious};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_XL};
 
 actions!(confirm, [Cancel]);
 
@@ -125,6 +125,7 @@ impl Confirmation {
 
 /// The modal over its host: the window behind takes no clicks.
 pub fn overlay(confirmation: Entity<Confirmation>) -> impl IntoElement {
+    let theme = Theme::default();
     div()
         .absolute()
         .inset_0()
@@ -132,7 +133,7 @@ pub fn overlay(confirmation: Entity<Confirmation>) -> impl IntoElement {
         .justify_center()
         .items_start()
         .pt(px(96.0))
-        .bg(gpui::rgba(0x0f172a33))
+        .bg(theme.overlay_scrim)
         .occlude()
         .child(confirmation)
 }
@@ -152,7 +153,7 @@ impl Render for Confirmation {
                 .flex_col()
                 .gap_2()
                 .p_2()
-                .rounded(px(4.0))
+                .rounded(px(6.0))
                 .bg(theme.surface_muted)
                 .border_1()
                 .border_color(theme.border)
@@ -185,7 +186,7 @@ impl Render for Confirmation {
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_XL))
             .shadow_lg()
             .child(
                 div()

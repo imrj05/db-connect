@@ -20,6 +20,7 @@ use super::components::{Cancelled, Submitted};
 use super::components::{EmptyState, IconButton};
 use super::confirm::{self, ConfirmEvent, Confirmation, Request};
 use super::connections::{describe, environment_color, profile_config, Target, CONNECT_TIMEOUT};
+use super::create_table::{CreateTableEvent, CreateTableView};
 use super::ddl::DdlView;
 use super::explorer::OpenTable;
 use super::export_sheet::{CurrentView, ExportClosed, ExportSheet};
@@ -338,6 +339,8 @@ enum Subject {
     Kill(i32),
     /// A database to create from ⌘K's New….
     CreateDatabase(String),
+    /// The confirmed `CREATE TABLE` from the New Table dialog.
+    CreateTable(Entity<CreateTableView>),
 }
 
 /// The confirmation modal while it is open.
@@ -442,6 +445,8 @@ pub struct Workspace {
     database_task: Option<Task<()>>,
     /// The export sheet while it is open.
     export: Option<(Entity<ExportSheet>, Subscription)>,
+    /// The New Table dialog while it is open, and the events it raises.
+    new_table: Option<(Entity<CreateTableView>, Subscription)>,
     processes: Option<(Entity<ProcessList>, [Subscription; 2])>,
     /// A reconnect under way, done, or failed.
     link: Option<Link>,
@@ -642,6 +647,7 @@ impl Workspace {
             database_task: None,
             palette_return: None,
             export: None,
+            new_table: None,
             processes: None,
             link: None,
             link_task: None,
@@ -659,6 +665,14 @@ impl Workspace {
         };
         workspace.restore_tabs(cx);
         workspace.load_catalog(cx);
+        // Development only: DB_CONNECT_OPEN_TABLE=schema.table opens one table
+        // on launch, for looking at the grid without clicking through.
+        #[cfg(debug_assertions)]
+        #[cfg(debug_assertions)]
+        if let Ok(name) = std::env::var("DB_CONNECT_OPEN_TABLE") {
+            let (schema, table) = name.split_once('.').unwrap_or(("main", &name));
+            workspace.open_table(TableRef::new(schema, table), cx);
+        }
         workspace
     }
 
@@ -2129,6 +2143,57 @@ impl Workspace {
         }
     }
 
+    /// Opens the New Table dialog for the schema the tree is limited to, or the
+    /// engine's own (a MySQL connection's database, `main` for SQLite).
+    fn open_new_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_table.is_some() || !self.connection.capabilities().alter_structure {
+            return;
+        }
+        let schema = self
+            .explorer
+            .read(cx)
+            .only()
+            .map(str::to_string)
+            .unwrap_or_else(|| match self.connection.engine() {
+                db::Engine::Sqlite => db::sqlite::MAIN.to_string(),
+                db::Engine::MySql | db::Engine::MariaDb => self.target.database.clone(),
+                _ => "public".to_string(),
+            });
+        let view = cx.new(|cx| CreateTableView::new(self.connection.clone(), &schema, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |workspace, view, event: &CreateTableEvent, window, cx| match event {
+                CreateTableEvent::Held => {
+                    let Some((title, statements)) = view.read(cx).held() else {
+                        return;
+                    };
+                    if let Some(request) = workspace.ddl_request(title, statements, "Create table")
+                    {
+                        let view = view.clone();
+                        workspace.ask(request, Subject::CreateTable(view), window, cx);
+                    }
+                }
+                CreateTableEvent::Created(table) => {
+                    workspace.new_table = None;
+                    workspace
+                        .explorer
+                        .update(cx, |explorer, cx| explorer.refresh(cx));
+                    workspace.visit(table.clone(), cx);
+                    window.focus(&workspace.focus);
+                    cx.notify();
+                }
+                CreateTableEvent::Dismissed => {
+                    workspace.new_table = None;
+                    window.focus(&workspace.focus);
+                    cx.notify();
+                }
+            },
+        );
+        self.new_table = Some((view, subscription));
+        cx.notify();
+    }
+
     /// Opens the confirmation modal (design.md §9) over the window. Whatever
     /// it already asked is cancelled first; nothing is ever confirmed unseen.
     /// What the confirmation shows before a Structure edit runs. Changing a
@@ -2136,12 +2201,12 @@ impl Workspace {
     /// the statements without letting them run.
     fn alter_request(&self, view: &Entity<StructureView>, cx: &App) -> Option<Request> {
         let (title, statements) = view.read(cx).held()?;
-        self.ddl_request(title, statements)
+        self.ddl_request(title, statements, "Commit")
     }
 
     /// The confirmation for a change to a table's definition: `title`, and
-    /// `statements` as they will run.
-    fn ddl_request(&self, title: String, statements: Vec<String>) -> Option<Request> {
+    /// `statements` as they will run, confirmed with `verb`.
+    fn ddl_request(&self, title: String, statements: Vec<String>, verb: &str) -> Option<Request> {
         let statements: Vec<String> = statements
             .into_iter()
             .map(|statement| statement + ";")
@@ -2170,7 +2235,7 @@ impl Workspace {
                 format!("{what} Nothing has changed yet. Committing runs {running}.")
             },
             statements,
-            verb: format!("Commit to {database}"),
+            verb: format!("{verb} on {database}"),
             copy: true,
             blocked: (environment.write_guard(self.writes_unlocked) == WriteGuard::Locked)
                 .then(|| "Production is locked: unlock writes to commit".to_string()),
@@ -2266,6 +2331,11 @@ impl Workspace {
             Subject::Kill(_) => {}
             Subject::CreateDatabase(name) if confirmed => self.run_create_database(name, cx),
             Subject::CreateDatabase(_) => {}
+            Subject::CreateTable(view) if confirmed => {
+                view.update(cx, CreateTableView::create);
+            }
+            // Back to the dialog with the definition as it was.
+            Subject::CreateTable(view) => view.update(cx, CreateTableView::cancelled),
         }
     }
 
@@ -2664,7 +2734,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_2()
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .border_1()
             .border_color(border)
             .bg(background)
@@ -2691,7 +2761,7 @@ impl Workspace {
                     div()
                         .flex_shrink_0()
                         .px(px(5.0))
-                        .rounded(px(3.0))
+                        .rounded(px(4.0))
                         .border_1()
                         .border_color(theme.accent_text)
                         .font_family(MONO)
@@ -3255,7 +3325,7 @@ impl Workspace {
                                     let _ = this.update(cx, |workspace, cx| {
                                         let request =
                                             view.read(cx).held().and_then(|(title, statements)| {
-                                                workspace.ddl_request(title, statements)
+                                                workspace.ddl_request(title, statements, "Commit")
                                             });
                                         if let Some(request) = request {
                                             workspace.ask(
@@ -3578,7 +3648,7 @@ impl Workspace {
                 .px(px(6.0))
                 .py(px(3.0))
                 .ml(px(-6.0))
-                .rounded(px(4.0))
+                .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(theme.sidebar_hover))
                 .tooltip(|_, cx| {
@@ -3608,7 +3678,28 @@ impl Workspace {
             .justify_between()
             .gap_2()
             .child(database)
-            .child(self.schema_picker(theme, cx));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    // design.md §7: a table is defined without typing SQL, from
+                    // the tree it will appear in.
+                    .when(
+                        self.sidebar_tab == SidebarTab::Items
+                            && self.connection.capabilities().alter_structure,
+                        |row| {
+                            row.child(
+                                IconButton::new("new-table", IconKind::Plus, "New table").on_click(
+                                    cx.listener(|workspace, _, window, cx| {
+                                        workspace.open_new_table(window, cx)
+                                    }),
+                                ),
+                            )
+                        },
+                    )
+                    .child(self.schema_picker(theme, cx)),
+            );
 
         let search = self.sidebar_search[match self.sidebar_tab {
             SidebarTab::Items => 0,
@@ -3684,7 +3775,7 @@ impl Workspace {
             .px(px(6.0))
             .py(px(3.0))
             .mr(px(-6.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .cursor_pointer()
             .text_size(px(12.0))
             .text_color(theme.sidebar_text_muted)
@@ -3986,10 +4077,13 @@ impl Render for Workspace {
                         .flex()
                         .justify_center()
                         .pt(px(56.0))
-                        .bg(gpui::rgba(0x0f172a1f))
+                        .bg(theme.overlay_scrim)
                         .occlude()
                         .child(sheet.clone()),
                 )
+            })
+            .when_some(self.new_table.as_ref(), |root, (dialog, _)| {
+                root.child(dialog.clone())
             })
             .when_some(self.processes.as_ref(), |root, (list, _)| {
                 root.child(
@@ -3999,7 +4093,7 @@ impl Render for Workspace {
                         .flex()
                         .justify_center()
                         .pt(px(56.0))
-                        .bg(gpui::rgba(0x0f172a1f))
+                        .bg(theme.overlay_scrim)
                         .occlude()
                         .child(list.clone()),
                 )
@@ -4065,6 +4159,23 @@ mod window_tests {
             };
             Workspace::new(stores, Connection::unconnected(), target, window, cx)
         })
+    }
+
+    #[gpui::test]
+    fn the_sidebar_search_fills_the_sidebar_on_every_tab(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(crate::settings::Settings::default()));
+        let (view, cx) = test_workspace(cx, &dir);
+        for tab in SidebarTab::ALL {
+            view.update(cx, |view, cx| view.show_sidebar_tab(tab, cx));
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("search-field")
+                .expect("the search field is drawn");
+            let width = f32::from(bounds.size.width);
+            assert!(width > 180.0, "{tab:?}: the search field is {width} wide");
+        }
+        let _ = view;
     }
 
     #[gpui::test]

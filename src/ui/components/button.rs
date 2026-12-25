@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_MD};
 
 /// The hover group shared by a button's focus wrapper and its face.
 const GROUP: &str = "button";
@@ -51,6 +51,9 @@ pub struct Button {
     join: Join,
     /// Drawn after the label, such as a split button's chevron.
     icon: Option<IconKind>,
+    /// A shortcut or note after the label, faded like a keycap: coss's button
+    /// with a keyboard hint.
+    hint: Option<SharedString>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -67,6 +70,7 @@ impl Button {
             focus: None,
             join: Join::None,
             icon: None,
+            hint: None,
             on_click: None,
         }
     }
@@ -80,6 +84,12 @@ impl Button {
     /// An icon after the label; with an empty label, the icon alone.
     pub fn icon(mut self, icon: IconKind) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A muted note after the label, such as the shortcut that runs it.
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -131,11 +141,14 @@ impl RenderOnce for Button {
                     theme.accent_text,
                     theme.accent,
                 ),
-                (ButtonVariant::Danger, false) => {
-                    (theme.danger, theme.danger, theme.accent_text, theme.danger)
-                }
+                (ButtonVariant::Danger, false) => (
+                    theme.danger_solid,
+                    theme.danger_solid,
+                    theme.danger_solid_text,
+                    theme.danger_solid,
+                ),
                 (ButtonVariant::Secondary, false) => {
-                    (theme.surface, theme.hover, theme.text, theme.border)
+                    (theme.surface, theme.hover, theme.text, theme.border_input)
                 }
             };
 
@@ -154,11 +167,13 @@ impl RenderOnce for Button {
             .justify_center()
             .gap_1();
         let mut face = match self.join {
-            Join::None => face.rounded(px(6.0)),
-            Join::Left => face.rounded_l(px(6.0)),
-            Join::Right => face.rounded_r(px(6.0)),
+            Join::None => face.rounded(px(RADIUS_MD)),
+            Join::Left => face.rounded_l(px(RADIUS_MD)),
+            Join::Right => face.rounded_r(px(RADIUS_MD)),
         };
         face = face
+            .relative()
+            .overflow_hidden()
             .border_1()
             .border_color(border_color)
             .bg(background)
@@ -167,6 +182,13 @@ impl RenderOnce for Button {
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .when(!icon_only, |face| face.child(self.label))
+            .children(self.hint.map(|hint| {
+                // The label's own colour, faded, so it works on a fill as well
+                // as on a surface.
+                let mut hint_color = text_color;
+                hint_color.a *= 0.68;
+                div().text_color(hint_color).child(hint)
+            }))
             .children(self.icon.map(|icon| {
                 svg()
                     .path(icon.path(tone))
@@ -188,6 +210,19 @@ impl RenderOnce for Button {
                     .bg(seam),
             );
         }
+        // A filled button carries the 1px top highlight coss puts inside its
+        // primary and destructive fills.
+        if !self.disabled && self.variant != ButtonVariant::Secondary && self.join == Join::None {
+            face = face.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(rgba(0xffffff29)),
+            );
+        }
         if !self.disabled {
             face = face.group_hover(GROUP, move |style| style.bg(background_hover));
         }
@@ -200,7 +235,7 @@ impl RenderOnce for Button {
             .group(GROUP)
             .flex()
             .flex_col()
-            .rounded(px(8.0))
+            .rounded(px(RADIUS_MD + 2.0))
             .border_2()
             .border_color(rgba(0x00000000))
             // Each half's focus ring is outside its face: pull the right half

@@ -53,6 +53,7 @@ fn bind_all_keys(cx: &mut App) {
     crate::ui::bind_export_sheet_keys(cx);
     crate::ui::bind_process_list_keys(cx);
     crate::ui::bind_confirm_keys(cx);
+    crate::ui::bind_create_table_keys(cx);
     let keymap = crate::settings::current(cx).keymap;
     cx.set_global(BoundKeymap(keymap));
 }
@@ -275,15 +276,19 @@ fn open_welcome(launch: bool, cx: &mut App) -> Result<()> {
         return handle.update(cx, |_, window, _| window.activate_window());
     }
 
-    let welcome_size = size(px(720.0), px(460.0));
+    let welcome_size = size(px(780.0), px(500.0));
     let bounds = Bounds::centered(None, welcome_size, cx);
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(welcome_size),
+            window_min_size: Some(size(px(620.0), px(412.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some("DB Connect — Welcome".into()),
-                ..Default::default()
+                // Welcome has no header: the content starts at the top edge and
+                // the traffic lights float over the sidebar, as in a workspace.
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: cfg!(target_os = "macos")
+                    .then(|| point(px(16.0), px(15.0))),
             }),
             ..Default::default()
         },

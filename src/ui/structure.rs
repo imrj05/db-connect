@@ -567,7 +567,7 @@ impl StructureView {
             div()
                 .px(px(7.0))
                 .py(px(2.0))
-                .rounded(px(4.0))
+                .rounded(px(6.0))
                 .bg(theme.selection_muted)
                 .text_color(theme.accent)
                 .font_family(MONO)

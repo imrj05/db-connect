@@ -1468,29 +1468,14 @@ impl ResultGrid {
                     let content = match value {
                         None if default => div()
                             .italic()
-                            .text_color(if is_selected {
-                                theme.accent_text
-                            } else {
-                                theme.text_subtle
-                            })
+                            .text_color(theme.text_subtle)
                             .child("DEFAULT"),
                         Some(text) => div()
                             .truncate()
-                            .text_color(if is_selected {
-                                theme.accent_text
-                            } else {
-                                theme.text
-                            })
+                            .text_color(theme.text)
                             .child(model::display_text(text)),
                         // design.md §8: NULL is italic and muted, never blank.
-                        None => div()
-                            .italic()
-                            .text_color(if is_selected {
-                                theme.accent_text
-                            } else {
-                                theme.text_subtle
-                            })
-                            .child("NULL"),
+                        None => div().italic().text_color(theme.text_subtle).child("NULL"),
                     };
 
                     div()
@@ -1528,7 +1513,17 @@ impl ResultGrid {
                                 )
                         })
                         .when(matched.contains(&cell), |element| element.bg(match_bg))
-                        .when(is_selected, |cell| cell.bg(theme.accent))
+                        // design.md §8: the active cell is a tint of the
+                        // selected row with a 1px ring, not a filled block.
+                        .when(is_selected, |cell| {
+                            cell.bg(theme.selection_muted).child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .border_1()
+                                    .border_color(theme.accent),
+                            )
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -1562,13 +1557,9 @@ impl ResultGrid {
                                 })
                                 .flex_shrink_0()
                                 .px(px(4.0))
-                                .rounded(px(3.0))
+                                .rounded(px(4.0))
                                 .cursor_pointer()
-                                .text_color(if is_selected {
-                                    theme.accent_text
-                                } else {
-                                    theme.text_subtle
-                                })
+                                .text_color(theme.text_subtle)
                                 .hover(move |style| style.text_color(theme.accent))
                                 .tooltip(move |_, cx| {
                                     crate::ui::components::Tooltip::view(
@@ -1663,7 +1654,7 @@ impl ResultGrid {
                     .w(px(RESIZE_HANDLE_WIDTH))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .hover(move |style| style.bg(theme.selection_muted))
-                    .when(dragging, |handle| handle.bg(theme.accent))
+                    .when(dragging, |handle| handle.bg(theme.text_subtle))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &MouseDownEvent, window, cx| {

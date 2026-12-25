@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_LG, RADIUS_SM};
 
 /// Every row is this tall, so a list of one choice looks like a list of twenty.
 const ROW_HEIGHT: f32 = 24.0;
@@ -94,7 +94,7 @@ impl RenderOnce for Select {
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_LG))
             .shadow_lg()
             .occlude()
             .when_some(dismiss, |list, dismiss| {
@@ -171,11 +171,11 @@ impl RenderOnce for SelectItem {
             .flex()
             .items_center()
             .gap_2()
-            .rounded(px(4.0))
+            .rounded(px(RADIUS_SM))
             .text_size(px(12.0))
             .text_color(theme.text)
             .cursor_pointer()
-            .hover(move |style| style.bg(theme.accent).text_color(theme.accent_text))
+            .hover(move |style| style.bg(theme.selection_muted))
             .when_some(on_click, |row, on_click| {
                 row.on_click(move |event, window, cx| on_click(event, window, cx))
             })

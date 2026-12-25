@@ -228,7 +228,8 @@ fn hex(color: Rgba) -> String {
     )
 }
 
-/// The embedded welcome window artwork.
+/// The embedded welcome window artwork, as a PNG (used by tests and the app
+/// bundle).
 pub(crate) const APP_ICON: &str = "app-icon.png";
 
 /// The app's assets: the app icon and Heroicons tinted per surface.
@@ -304,7 +305,10 @@ mod tests {
 
         assert!(svg.starts_with("<svg"));
         assert!(!svg.contains("currentColor"));
-        assert!(svg.contains("#6b7280"), "muted icon colour: {svg}");
+        assert!(
+            svg.contains(&hex(Theme::light().text_muted)),
+            "muted icon colour: {svg}"
+        );
     }
 
     #[test]
@@ -312,8 +316,8 @@ mod tests {
         let primary = load("icons/primary/table-cells.svg");
         let muted = load("icons/muted/table-cells.svg");
 
-        assert!(primary.contains("#1c2230"), "{primary}");
-        assert!(muted.contains("#6b7280"), "{muted}");
+        assert!(primary.contains(&hex(Theme::light().text)), "{primary}");
+        assert!(muted.contains(&hex(Theme::light().text_muted)), "{muted}");
         assert_ne!(primary, muted);
     }
 

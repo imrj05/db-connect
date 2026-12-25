@@ -11,7 +11,7 @@ use gpui::{
     Window,
 };
 
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_MD, RADIUS_SM};
 
 /// Every segment is this tall, so two controls side by side line up.
 const HEIGHT: f32 = 24.0;
@@ -42,10 +42,10 @@ impl RenderOnce for SegmentedControl {
             .flex()
             .p(px(2.0))
             .gap(px(2.0))
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_MD))
             .bg(Theme::default().surface_muted)
             .border_1()
-            .border_color(Theme::default().border)
+            .border_color(Theme::default().border_subtle)
             .children(self.segments)
     }
 }
@@ -105,7 +105,7 @@ impl RenderOnce for Segment {
             .items_center()
             .justify_center()
             .gap_1()
-            .rounded(px(4.0))
+            .rounded(px(RADIUS_SM))
             .border_2()
             .border_color(gpui::rgba(0x00000000))
             .text_size(px(12.0))
@@ -114,7 +114,8 @@ impl RenderOnce for Segment {
             .focus(move |style| style.border_color(theme.focus_ring))
             .when(selected, |segment| {
                 segment
-                    .bg(theme.surface)
+                    .bg(theme.raised)
+                    .border_color(theme.border)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
             })

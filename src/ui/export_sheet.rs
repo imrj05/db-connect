@@ -22,7 +22,7 @@ use crate::export::{
     Source,
 };
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_XL};
 
 actions!(export_sheet, [Dismiss, Confirm]);
 
@@ -422,7 +422,7 @@ impl ExportSheet {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.0))
+                            .rounded(px(6.0))
                             .cursor_pointer()
                             .hover(move |style| style.bg(theme.hover))
                             .on_click(cx.listener(move |sheet, _, _, cx| {
@@ -847,7 +847,7 @@ impl Render for ExportSheet {
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_XL))
             .shadow_lg()
             .overflow_hidden()
             .child(
@@ -922,10 +922,10 @@ where
                 .flex()
                 .p(px(2.0))
                 .gap(px(2.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(theme.surface_muted)
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.border_subtle)
                 .children(choices.into_iter().enumerate().map(
                     move |(index, (text, selected, on_click))| {
                         let on_click: Choose = Box::new(on_click);
@@ -935,13 +935,13 @@ where
                             .px_3()
                             .flex()
                             .items_center()
-                            .rounded(px(4.0))
+                            .rounded(px(6.0))
                             .text_size(px(12.0))
                             .cursor_pointer()
                             .tab_index(0)
                             .focus(move |style| style.border_1().border_color(theme.focus_ring))
                             .when(selected, |choice| {
-                                choice.bg(theme.surface).text_color(theme.text)
+                                choice.bg(theme.raised).text_color(theme.text)
                             })
                             .when(!selected, |choice| choice.text_color(theme.text_muted))
                             .on_click(move |event, window, cx| on_click(event, window, cx))

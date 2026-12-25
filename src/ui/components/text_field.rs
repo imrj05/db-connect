@@ -21,7 +21,7 @@ use gpui::{
 
 use super::edit_menu::{self, MenuContext, MenuItem};
 use super::text_edit::{single_line, EditState};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
 actions!(
     text_field,
@@ -161,7 +161,7 @@ impl Render for DragPreview {
             .max_w(px(240.0))
             .px(px(6.0))
             .py(px(2.0))
-            .rounded(px(4.0))
+            .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)
@@ -469,7 +469,7 @@ impl TextField {
             .p(px(4.0))
             .flex()
             .flex_col()
-            .rounded(px(8.0))
+            .rounded(px(RADIUS_LG))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)
@@ -488,8 +488,6 @@ impl TextField {
 
             let (label_color, shortcut_color) = if !enabled {
                 (theme.text_subtle, theme.text_subtle)
-            } else if highlighted {
-                (theme.accent_text, theme.accent_text)
             } else {
                 (theme.text, theme.text_muted)
             };
@@ -501,7 +499,7 @@ impl TextField {
                 .flex()
                 .items_center()
                 .justify_between()
-                .rounded(px(4.0))
+                .rounded(px(RADIUS_SM))
                 .child(div().text_color(label_color).child(item.label()))
                 .child(
                     div()
@@ -511,7 +509,7 @@ impl TextField {
                 );
 
             if highlighted {
-                row = row.bg(theme.accent);
+                row = row.bg(theme.selection_muted);
             }
             if enabled {
                 row = row
@@ -1001,9 +999,13 @@ impl Render for TextField {
             .flex()
             .items_center()
             .overflow_hidden()
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(if focused { theme.accent } else { theme.border })
+            .border_color(if focused {
+                theme.accent
+            } else {
+                theme.border_input
+            })
             .bg(theme.surface)
             .text_size(px(13.0))
             .text_color(theme.text)
@@ -1022,7 +1024,7 @@ impl Render for TextField {
         // The focus ring sits outside the field, so focusing never shifts the
         // layout: the 2px border is always there and only its colour changes.
         div()
-            .rounded(px(8.0))
+            .rounded(px(RADIUS_MD + 2.0))
             .border_2()
             .border_color(if focused {
                 theme.focus_ring

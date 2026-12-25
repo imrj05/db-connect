@@ -29,7 +29,7 @@ visual tuning against a running window. Everything else comes from the existing 
 | Screen | What it fixes in our system |
 |---|---|
 | `pg_class` grid | Region order: toolbar → sidebar → filter bar → grid → status bar; grid with gutter, header, 1-based row numbers |
-| `reviews` grid | Cell states: selected (solid blue), pending edit (amber), search match (red ring), NULL (muted) |
+| `reviews` grid | Cell states: selected (a tint), pending edit (amber), search match (red ring), NULL (muted) |
 | Filters applied | Filter bar anatomy: enable checkbox, column, operator, value, "Applied", `+`/`−`, `Apply` / `Apply All`; range counter `1-56 of 56 rows` |
 | SQL overlay | Floating editor over the grid, line numbers, keyword colouring, `Discard` / `Commit`, `Open in Window` |
 | Alert-mode modal | Confirmation previews the exact statements, then `Cancel` / `Send` — no silent execution |
@@ -97,17 +97,23 @@ also a toolbar button at that side. Hiding a panel gives its width to the grid.
 ### Welcome window
 
 Each main window belongs to one connection, so the app opens to a small separate
-window that picks one (about 720×460, not resizable below that):
+window that picks one (780×500, not resizable below 620×412). It has **no title
+bar and no header**: the window's own content reaches the top edge, the traffic
+lights float over the sidebar at (16, 15), and the top 40px of the window drags
+it.
 
 ```
 ┌───────────────────────────┬──────────────────────────────┐
-│ 🔍 Search connections      │                              │
-│ ▾ LOCAL                    │        [app icon]            │
-│   ● db_connect_test  PG    │        DB Connect            │
-│ ▾ PRODUCTION               │                              │
-│   ● billing          PG    │   Create a connection  ⌘N    │
-│                            │   Open recent                │
-│ [Open]  [Edit]             │                              │
+│ ● ● ●                     │                              │
+│ 🔍 Search connections      │           [▣ mark]           │
+│ LOCAL                      │         DB Connect           │
+│   ● shop (SQLite)     SL   │  Pick up a saved connection, │
+│     /tmp/shop.db           │      or start a new one.     │
+│                            │                              │
+│                            │   [ New connection     ⌘N ]  │
+│                            │   [ Open recent…  shop   ]   │
+│                            │   [ MongoDB… ] [ Redis… ]    │
+│ [New]  [Edit]              │                              │
 └───────────────────────────┴──────────────────────────────┘
 ```
 
@@ -119,8 +125,8 @@ window that picks one (about 720×460, not resizable below that):
 - **Connection form:** a sheet over the welcome window with an environment picker
   (local / development / staging / production), and **Test** beside **Connect**.
 - **Built:** Welcome searches profiles by name, database, server, or environment.
-  **Create a connection** (⌘N) and **Edit** open the sheet; **Open recent** uses
-  the last saved profile opened. The sheet keeps the existing profile fields,
+  **New connection** (⌘N) and **Edit** open the sheet; **Open recent…** uses
+  the last saved profile opened, its name shown inside the button. The sheet keeps the existing profile fields,
   TLS selection, credential-store option, Test, Save, and Delete. Esc closes it.
   Import is not built.
 - **Workspace ownership:** each distinct target gets its own tabs, selection,
@@ -146,53 +152,65 @@ hiding the pane they belong to; a SQL query is its own tab in the tab strip.
 
 ## 4. Colour
 
-Semantics are the authority; the reference decides the *feel*. Blue owns selection and
-primary action, green owns local/connected, amber owns staging and unsaved changes, red
-owns production and destruction.
+The palette is coss UI's (<https://coss.com/ui/docs>): monochrome neutrals, with the
+primary action near-black on light and near-white on dark. Hue is reserved for status —
+green owns local/connected, amber owns staging and unsaved changes, red owns production
+and destruction. The *semantics* are still the app's own.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| `canvas` | `#F9F9FB` | `#1A1E26` | Window base |
-| `surface` | `#FFFFFF` | `#252A34` | Grid, panels, sidebar |
-| `surface_muted` | `#F2F3F6` | `#2C3240` | Toolbar, grid header, footers |
-| `border` | `#D5D8DE` | `#464B57` @65% | Structural hairline |
-| `border_subtle` | `#E4E6EA` | `#464B57` @30% | Cell dividers |
-| `text` | `#1C2230` | `#DCE0E5` | Primary text and data |
-| `text_muted` | `#6B7280` | `#A9AFBC` | Labels, headers, inactive |
-| `text_subtle` | `#9AA1AD` | `#6E7583` | Tertiary, placeholders |
-| `accent` | `#2F7CF6`† | `#74ADE8` | Primary button, selection, focus |
-| `accent_hover` | `#1F6AE8`† | `#8FBBEC` | Hover of the above |
-| `accent_text` | `#FFFFFF` | `#12161D` | Text on accent |
-| `danger` | `#B91C1C` | `#EF4444` | Error text, destructive intent |
-| `env_local` | `#10B981` | `#10B981` | Local environment, connected |
-| `env_staging` | `#F59E0B` | `#F59E0B` | Staging environment |
-| `env_prod` | `#EF4444` | `#EF4444` | Production environment |
-| `cell_dirty_bg` | `#FEF3C7` | `#3A2E14` | Pending edit background |
-| `cell_match` | `#EF4444` | `#EF4444` | Search match ring |
-| `overlay_scrim` | `#000` @22%† | `#0A0E16` @60% | Behind modals and sheets |
+| `canvas` | `#FFFFFF` | `#141414` | Window base (coss `--background`) |
+| `surface` | `#FFFFFF` | `#171717` | Panels, popovers, grid (coss `--card`) |
+| `surface_muted` | `#F5F5F5` | `#1D1D1D` | Toolbar, grid header, footers (coss `--muted`) |
+| `raised` | `#FFFFFF` | `#262626` | A control lifted off a `surface_muted` track (segmented tabs) |
+| `border` | `#EBEBEB` | `#222222` | Structural hairline (coss `--border`) |
+| `border_subtle` | `#F2F2F2` | `#1E1E1E` | Cell dividers inside a surface |
+| `border_input` | `#E4E4E4` | `#272727` | Fields and selects (coss `--input`) |
+| `text` | `#262626` | `#F5F5F5` | Primary text and data (coss `--foreground`) |
+| `text_muted` | `#686868` | `#818181` | Labels, headers, inactive (coss `--muted-foreground`) |
+| `text_subtle` | `#9C9C9C` | `#6B6B6B` | Tertiary, placeholders |
+| `hover` | `#F3F3F3` | `#232323` | Hover fill (coss `--accent`) |
+| `accent` | `#262626` | `#F5F5F5` | Primary button and focus border (coss `--primary`) |
+| `accent_hover` | `#3D3D3D` | `#F0F0F0` | Hover of the above |
+| `accent_text` | `#FAFAFA` | `#262626` | Text on `accent` |
+| `selection_muted` | `#F0F0F0` | `#272727` | Selected row, active cell, highlighted menu row |
+| `danger` | `#C10007` | `#FF6467` | Error text and destructive icons (coss `--destructive-foreground`) |
+| `danger_solid` | `#FB2C36` | `#FB414A` | Fill of a destructive button (coss `--destructive`) |
+| `env_local` | `#00BC7D` | `#00BC7D` | Local environment, connected (coss `success`) |
+| `env_staging` | `#FE9A00` | `#FE9A00` | Staging environment, unsaved changes (coss `warning`) |
+| `env_prod` | `#FB2C36` | `#FB414A` | Production environment (coss `destructive`) |
+| `cell_dirty_bg` | `#FFF3E0` | `#2A2418` | Pending edit background |
+| `cell_match` | `#FE9A00` | `#FE9A00` | Search match ring |
+| `overlay_scrim` | `#0A0A0A` @40% | `#000000` @60% | Behind modals and sheets |
+| `sidebar` | `#FAFAFA` | `#111111` | Sidebar (coss `--sidebar`) |
+| `code_keyword` | `#D73A49` | `#F97583` | SQL keywords, from the GitHub theme coss highlights with |
+| `code_string` | `#032F62` | `#9ECBFF` | SQL string literals, same source |
 
 Rules:
 
-- **Contrast:** body and control text ≥ 4.5:1; borders and icons ≥ 3:1. `danger` on
-  light is `#B91C1C` for that reason, while destructive *fills* use `env_prod`.
+- **Contrast:** body and control text ≥ 4.5:1; borders and icons ≥ 3:1. `danger` is the
+  darker red-700 exactly for that reason, while destructive *fills* use `danger_solid`.
 - **Environment pill:** always text + colour — `LOCAL`, `STAGING`, `PROD` — and its
   colour is inherited by the primary CTA when the environment is not local. It also
   names where you are (`schema.table`), as TablePlus's does. TablePlus shows no
   environment word at all, only the fill colour; ours keeps the word on purpose.
-- **Selection:** selected row and selected cell share one blue; the active cell adds a
-  1px inner ring of `accent`.
+- **Selection:** one tint, `selection_muted`, for a selected row, the active cell and a
+  highlighted menu row — coss never fills a row with the primary colour. The active cell
+  adds a 1px inner ring of `accent`.
 - **NULL** is `text_muted`, italic — never an empty-looking cell.
 - **Type icons** (table, view, function) may use category hues from the reference:
   table `accent`, view `#8B5CF6`†, function `#F97316`† — decorative only, never status.
 
 ### Resolved in `src/theme.rs`
 
-The app previously used the green `#2F6F57` as `accent`. Both product docs reserve blue
-for selection/primary and green for local/success, so the tokens now follow that:
-`accent` is blue `#2563EB` (5.3:1 on white, so control text passes AA), `selection`
-shares it, green lives in `env_local`, and the sidebar is light (`surface_muted`) with
-a hairline right border. The `env_*`, `selection`, `surface_muted`, `border_subtle`,
-and cell-state tokens are declared and ready for the grid.
+The palette follows coss UI rather than shadcn's blue: `accent` is neutral-800 on light
+and neutral-100 on dark, so a primary button is near-black in light and near-white in
+dark, and `accent_text` inverts with it. Hue survives only where it means something —
+`env_local`, `env_staging`, `env_prod`, `danger` and the syntax colours. Everything
+else is a step of neutral, which is what makes the surface hierarchy read as coss's.
+Two tokens exist because one role needed two colours: `border_input` (fields sit a shade
+stronger than `border`) and `danger_solid` (a destructive *fill* is red-500 while
+destructive *text* is red-700, so error text keeps its contrast).
 
 ## 5. Typography
 
@@ -210,17 +228,20 @@ and cell-state tokens are declared and ready for the grid.
 Rules: sentence case everywhere except section labels and environment badges; data is
 always monospace; hierarchy comes from weight and colour before size.
 
-**Font status:** the product docs specify Space Grotesk (UI) and JetBrains Mono (data).
-GPUI only renders fonts it has loaded — this app currently uses the platform default
-for both, so *data is not yet monospace*. Either bundle both fonts as assets or accept
-the system stack explicitly; decide before the grid is built.
+**Font status:** the product docs specify Space Grotesk (UI) and JetBrains Mono (data);
+coss uses Cal Sans and Paper Mono. GPUI only renders fonts it has loaded, so the app
+keeps the platform UI font and Menlo for data (Settings > Fonts & Themes picks the mono
+face). Bundling any of those families would change every metric at once; the coss *look*
+here comes from colour, radius and borders, not from its typeface.
 
 ## 6. Space, size, radius
 
 - **Spacing:** 4px base — 4, 8, 12, 16, 24, 32. No other gaps.
 - **Control heights:** `sm` 24, `md` 28, `lg` 32.
-- **Radius:** 4 (controls, badges, inputs), 6 (rows, buttons at `lg`), 8 (panels,
-  modals), 10 (window, sheets, tooltips).
+- **Radius:** from coss's `--radius` scale, one step tighter for a desktop app —
+  6 (`RADIUS_SM`: rows, chips, checkboxes), 8 (`RADIUS_MD`: buttons, inputs, selects),
+  10 (`RADIUS_LG`: panels, popovers, menus, tooltips), 12 (`RADIUS_XL`: modals, sheets,
+  cards, the cell viewer). They live in `src/theme.rs` as `RADIUS_*`.
 - **Borders:** 1px everywhere; selected cells add a 1px inner ring, not a second border.
 - **Elevation:** scrim only. No drop shadows in-app.
 
@@ -241,12 +262,13 @@ the system stack explicitly; decide before the grid is built.
 | Grid footer | actions left, counts and pagination right | idle / filtered / loading | `1 of 1,032 rows selected`; lives under the grid only |
 | Button | label | primary / secondary / ghost / destructive / disabled | 28px `md`, 24px `sm`; tab stop when enabled; Enter/Space click; focus ring from the keyboard only |
 | Text field | label? + input | idle / focus / invalid / disabled | 28px; focus ring 2px `accent` @60%; right-click menu (Undo, Redo, Cut, Copy, Paste, Select All); drag selected text within or between fields, a drop caret shows where it lands |
-| Context menu | items with shortcut hints, separators | item: idle / highlighted / disabled | 200px wide, 24px rows; highlighted row is `accent` with `accent_text`; border, no shadow (§6); opens at the pointer and flips at window edges; ↑↓ Enter Esc |
+| Context menu | items with shortcut hints, separators | item: idle / highlighted / disabled | 200px wide, 24px rows; highlighted row is a `selection_muted` fill with `text`; border, no shadow (§6); opens at the pointer and flips at window edges; ↑↓ Enter Esc |
 | Select | value + chevron | idle / open / disabled | Keyboard: ↑↓ to move, Enter to pick |
 | Checkbox | 14px box | unchecked / checked / mixed / disabled | Label is the hit target |
 | Segmented tabs | `Data · Structure · Index` | active / inactive | Active: accent text + 2px underline |
 | Badge / status dot | dot + label | success / warning / danger / neutral | Never colour alone |
 | Modal | header, body, footer | sm / md / lg | Scrim, focus trapped, `Esc` cancels |
+| New table | name + schema, then a row per column (name, type, Not null, Key, default), the statement it becomes, `+ Column` | invalid / valid / creating | Opened by `+` in the sidebar footer, for the tree's chosen schema; `Create table…` confirms the exact `CREATE TABLE` before it runs (§2); a failure keeps the definition on screen |
 | Sheet | two columns, header, footer | md / lg | `Export…`, `Import…` |
 | Command palette | query + result rows + footer hint | empty / results / loading | `⌘P`; fuzzy; icon + name + context; actions listed beside objects; shortcut hint right-aligned on each row |
 
@@ -264,9 +286,9 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   at once; the divider carries row rhythm instead.
 - **States:**
   - hover: `surface_muted`
-  - selected row: `accent` @12% + 2px left accent bar
-  - selected cell: solid `accent`, `accent_text`
-  - active cell (focused, single): 1px inner `accent` ring
+  - selected row: `selection_muted` + 2px left `accent` bar
+  - selected cell: `selection_muted`, with the row's tint behind it
+  - active cell (focused, single): 1px inner `accent` ring over `selection_muted`
   - dirty cell: `cell_dirty_bg` + 1px `env_staging` ring, plus an "edited" mark in the
     cell corner so the state survives colour-blindness
   - search match: 1px `cell_match` ring, not a fill
@@ -299,7 +321,7 @@ sighted users). All controls keep a visible focus ring — never `outline: none`
   return to page 1; a failed load leaves the last page visible. SQL results
   keep their original cap and non-sortable headers.
 - **Column resizing (2026-12-05):** a 6px handle on each header's right edge
-  (resize cursor, `selection_muted` on hover, `accent` while dragging) drags the
+  (resize cursor, `selection_muted` on hover, `text_subtle` while dragging) drags the
   width between 40 and 1,200px; a double-click fits the column to its header and
   sampled values, past the 320px default cap. `⌥⌘←` / `⌥⌘→` step 16px and `⌥⌘0`
   fits, on the selected cell's column or the focused header's. A press on the
@@ -539,7 +561,7 @@ Enter re-opens one in a new SQL tab, and nothing re-runs without `⌘↵`.
 | Header | count (`12 queries`, 11px muted) on the left, `Clear` on the right |
 | Row | 44px, 8px side padding, 4px radius; SQL's first non-blank line in mono 12px, then `1,000 rows · 12 ms · 5 min ago` at 11px |
 | Failed run | the second line starts `Failed`, in `danger`: the word carries it, not the colour |
-| Selected | `accent` with `accent_text` while the list has focus, `selection_muted` when it doesn't |
+| Selected | `selection_muted` while the list has focus, `sidebar_hover` when it doesn't |
 | Keys | ↑ ↓ move, Enter opens; a double click opens; a click selects and focuses |
 | Storage | one JSON line per run in the app's data folder, newest 500 kept |
 
@@ -584,7 +606,8 @@ an icon and a label, not colour alone. A toggle shows the raw text.
 
 1. ~~Chrome tone.~~ **Decided:** light-first; the dark theme will come later from the
    same tokens.
-2. ~~Accent.~~ **Decided:** blue `#2563EB` for selection/primary; green is `env_local`.
+2. ~~Accent.~~ **Decided:** coss UI's monochrome primary (neutral-800 on light, neutral-100
+   on dark) for primary/selection; green is `env_local`, and hue is status only.
 3. **Fonts.** Bundle Space Grotesk + JetBrains Mono (needed for the monospace data
    rule) or adopt the system stack and drop the product font spec. **Recommended:**
    the system UI font for chrome, with only JetBrains Mono bundled for data. One font

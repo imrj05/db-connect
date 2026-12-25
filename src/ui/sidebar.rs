@@ -140,10 +140,19 @@ impl RenderOnce for Sidebar {
             .border_color(theme.border)
             .text_color(theme.sidebar_text)
             .child(tabs)
-            .children(
-                self.search
-                    .map(|search| div().flex_shrink_0().px(px(8.0)).pt(px(8.0)).child(search)),
-            )
+            .children(self.search.map(|search| {
+                // A fixed height, so this row is never shrunk. With only
+                // `flex_shrink_0`, a sidebar whose body is an empty state (the
+                // Queries and History tabs) laid this row out at its content
+                // width, which left the field with no width to fill: a 46pt
+                // stub with no placeholder.
+                div()
+                    .h(px(44.0))
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .pt(px(8.0))
+                    .child(search)
+            }))
             .child(
                 // `min_h(0)` lets the body shrink below its content so it scrolls.
                 div()

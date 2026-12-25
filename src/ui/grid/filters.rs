@@ -320,9 +320,13 @@ impl FilterBar {
             .justify_between()
             .gap_1()
             .px(px(8.0))
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .border_1()
-            .border_color(if open { theme.accent } else { theme.border })
+            .border_color(if open {
+                theme.accent
+            } else {
+                theme.border_input
+            })
             .bg(theme.surface)
             .hover(move |style| style.bg(theme.hover))
             .on_click(cx.listener(move |bar, _, _, cx| bar.toggle_picker(row, picker, cx)))
@@ -358,9 +362,13 @@ impl FilterBar {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .border_1()
-            .border_color(if enabled { theme.accent } else { theme.border })
+            .border_color(if enabled {
+                theme.accent
+            } else {
+                theme.border_input
+            })
             .bg(if enabled { theme.accent } else { theme.surface })
             .on_click(cx.listener(move |bar, _, _, cx| {
                 if let Some(filter) = bar.rows.get_mut(row) {

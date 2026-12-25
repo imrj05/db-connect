@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{div, prelude::*, px, svg, App, ClickEvent, ElementId, SharedString, Window};
 
 use crate::icons::{IconKind, IconTone};
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_SM};
 
 /// Which surface the row sits on; picks the matching palette.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,7 @@ impl RenderOnce for ListRow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .hover(move |style| style.bg(hover))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -192,7 +192,7 @@ impl RenderOnce for ListRow {
             .px(px(8.0))
             .flex()
             .items_center()
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_SM))
             .bg(background)
             .child(content);
 

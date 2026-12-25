@@ -199,7 +199,7 @@ impl Inspector {
                             .min_h(px(28.0))
                             .px(px(8.0))
                             .py(px(5.0))
-                            .rounded(px(4.0))
+                            .rounded(px(6.0))
                             .border_1()
                             .border_color(if field.pending {
                                 theme.env_staging

@@ -248,6 +248,7 @@ See [Remaining work](#remaining-work) for NoSQL, import, schema tools and packag
 - [x] Edit fields in the inspector (S-007, 2026-12-06).
 - [x] Cancel a running query or a slow table load with ⌘. (S-008, 2026-12-06).
 - [x] Structure, Index and DDL views, with Checks and Triggers panels (S-010 to S-013, 2026-12-06).
+- [x] New table dialog: columns defined without SQL, statement preview, confirmed before it runs.
 - [x] Add or change a column from the Structure view (S-014, 2026-12-06).
 - [x] Add or drop an index from the Index view (S-015, 2026-12-06).
 - [x] Columns, functions and materialized views in the sidebar tree (S-020, 2026-12-06).

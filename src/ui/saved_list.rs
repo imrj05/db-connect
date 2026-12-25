@@ -250,11 +250,15 @@ impl SavedList {
                 let id = self.visible[index];
                 let query = self.get(id, cx)?;
                 let selected = self.selected == Some(id);
-                // Accent while the list has focus, quieter when it doesn't.
+                // Filled while the list has focus, quieter when it doesn't.
                 let (background, text, muted) = match (selected, focused) {
-                    (true, true) => (theme.accent, theme.accent_text, theme.accent_text),
-                    (true, false) => (
+                    (true, true) => (
                         theme.selection_muted,
+                        theme.sidebar_text,
+                        theme.sidebar_text_muted,
+                    ),
+                    (true, false) => (
+                        theme.sidebar_hover,
                         theme.sidebar_text,
                         theme.sidebar_text_muted,
                     ),
@@ -274,7 +278,7 @@ impl SavedList {
                         .flex_col()
                         .justify_center()
                         .gap(px(2.0))
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .bg(background)
                         .when(!selected, |row| {
                             row.hover(move |style| style.bg(theme.sidebar_hover))

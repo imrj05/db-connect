@@ -20,7 +20,7 @@ use model::{best, filter, Hit};
 
 use super::components::{Button, Cancelled, MenuDown, MenuUp, Submitted, TextField};
 use crate::icons::IconTone;
-use crate::theme::Theme;
+use crate::theme::{Theme, RADIUS_XL};
 
 /// design.md §9: about 560px wide, rows about 34px.
 const WIDTH: f32 = 560.0;
@@ -256,10 +256,10 @@ impl CommandPalette {
         let highlighted = index == self.highlighted;
         let (background, text, muted, tone) = if highlighted {
             (
-                theme.accent,
-                theme.accent_text,
-                theme.accent_text,
-                IconTone::OnAccent,
+                theme.selection_muted,
+                theme.text,
+                theme.text_muted,
+                IconTone::Primary,
             )
         } else {
             (theme.surface, theme.text, theme.text_muted, IconTone::Muted)
@@ -291,7 +291,7 @@ impl CommandPalette {
             .flex()
             .items_center()
             .gap_2()
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .bg(background)
             .when(!highlighted, |row| {
                 row.hover(move |style| style.bg(theme.hover))
@@ -495,7 +495,7 @@ impl Render for CommandPalette {
             .w(px(WIDTH))
             .flex()
             .flex_col()
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_XL))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface)

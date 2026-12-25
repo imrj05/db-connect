@@ -9,11 +9,14 @@ use gpui::{
 use crate::chart::{axis_label, Chart, ChartKind};
 use crate::theme::Theme;
 
-/// Series colours, in order; they repeat after the last.
-const COLORS: [u32; 6] = [0x2563eb, 0xf59e0b, 0x10b981, 0xef4444, 0x8b5cf6, 0x0ea5e9];
+/// Series colours, in order; they repeat after the last. coss's chart tokens,
+/// which are a different set on each appearance.
+const LIGHT: [u32; 5] = [0xf54a00, 0x0d9488, 0x104e64, 0xfcbb00, 0xfe9a00];
+const DARK: [u32; 5] = [0x1447e6, 0x00bc7d, 0xfe9a00, 0xad46ff, 0xff2056];
 
 pub fn series_color(index: usize) -> Hsla {
-    rgb(COLORS[index % COLORS.len()]).into()
+    let colors = if crate::theme::is_dark() { DARK } else { LIGHT };
+    rgb(colors[index % colors.len()]).into()
 }
 
 #[derive(IntoElement)]

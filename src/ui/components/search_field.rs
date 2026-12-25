@@ -74,6 +74,7 @@ impl Render for SearchField {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::default();
         div()
+            .debug_selector(|| "search-field".to_owned())
             .w_full()
             .min_w(px(0.0))
             .flex()
@@ -134,6 +135,43 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().child(self.search.clone())
         }
+    }
+
+    #[gpui::test]
+    fn a_field_fills_the_column_it_is_placed_in(cx: &mut TestAppContext) {
+        use gpui::{div, prelude::*, px, IntoElement, ParentElement};
+
+        struct Column {
+            search: Entity<SearchField>,
+        }
+
+        impl Render for Column {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // The sidebar's own structure: tabs, the search, a scrolling
+                // body, a footer.
+                let sidebar = crate::ui::sidebar::Sidebar::new(
+                    crate::ui::sidebar::SidebarTab::History,
+                    |_, _, _| {},
+                    crate::ui::EmptyState::new("No history yet")
+                        .description("Queries you run on this database are listed here.")
+                        .on_sidebar(),
+                    div().child("footer"),
+                )
+                .search(self.search.clone());
+                div().w(px(240.0)).h(px(400.0)).child(sidebar)
+            }
+        }
+
+        cx.update(crate::ui::components::bind_text_field_keys);
+        let (column, cx) = cx.add_window_view(|_, cx| Column {
+            search: cx.new(|cx| SearchField::new("Search history", cx)),
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("search-field").expect("the field is drawn");
+        let width = f32::from(bounds.size.width);
+        // 224 less the sidebar's 1px border.
+        assert!(width > 220.0, "the field fills the column: {width}");
+        let _ = column;
     }
 
     #[gpui::test]
